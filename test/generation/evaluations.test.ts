@@ -92,7 +92,7 @@ test('evaluation retains safe validation measurements beside failed model usage'
     assert.deepEqual(result.validation, { reason: 'character_limit', field: 'text', actual: 282, limit: 280 });
     assert.equal(result.usage.outputTokens, 40);
     assert.equal(result.model, 'resolved-evaluation-model');
-    assert.equal(result.promptVersion, 'short-posts-v5+length-correction-v2');
+    assert.equal(result.promptVersion, 'short-posts-v6+length-correction-v2');
     assert.equal(result.output, null);
     assert.equal(result.humanReview.status, 'pending');
   });
@@ -128,7 +128,7 @@ test('evaluation separates abstention, malformed provider output and visible for
       const raw = await readFile(path, 'utf8');
       const result = JSON.parse(raw).results[0];
       assert.equal(result.model, 'resolved-evaluation-model');
-      assert.equal(result.promptVersion, 'short-posts-v5');
+      assert.equal(result.promptVersion, 'short-posts-v6');
       assert.equal(result.humanReview.status, 'pending');
       if (scenario === 'insufficient') {
         assert.equal(result.outcome, 'insufficient_source');

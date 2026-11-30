@@ -10,7 +10,7 @@ import { APICallError, generateText, jsonSchema, NoObjectGeneratedError, Output,
 import { GenerationError, unknownUsage, type GenerationProviders, type GenerationUsage, type RateSnapshot } from './service.js';
 import { carouselLimits, carouselTextLimits, longFormLimits, shortVideoLimits, type GenerationConfig } from './config.js';
 import { eligibleTranscript, shortVideoBoundaries, prepareProviderShortVideoSelection, validateCarousel, validateLongForm, validateShortPost, validateXThread, validateTranscript } from './validation.js';
-import { buildShortPostPrompt, buildXThreadPrompt, shortPostPromptVersion } from './prompts/short-posts.js';
+import { buildShortPostPrompt, buildXThreadPrompt, shortPostPromptVersion, xThreadPromptVersion } from './prompts/short-posts.js';
 import { buildLongFormPrompt, longFormPromptVersion } from './prompts/long-form.js';
 import { buildCarouselPrompt, carouselPromptVersion } from './prompts/carousel.js';
 import { buildShortVideoPrompt, shortVideoPromptVersion } from './prompts/short-video.js';
@@ -135,7 +135,7 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
       });
       const selectedModel = isVideo ? config.videoModel : slot.feature === 'newsletters' ? config.newsletterModel : config.textModel;
       const snapshot = rates(selectedModel, isVideo ? config.videoRates : slot.feature === 'newsletters' ? config.newsletterRates : config.rates);
-      const basePromptVersion = threadSettings ? 'x-thread-v3' : isVideo ? shortVideoPromptVersion : isCarousel ? carouselPromptVersion : longFeature ? longFormPromptVersion : shortPostPromptVersion;
+      const basePromptVersion = threadSettings ? xThreadPromptVersion : isVideo ? shortVideoPromptVersion : isCarousel ? carouselPromptVersion : longFeature ? longFormPromptVersion : shortPostPromptVersion;
       const history = priorOutputContext(previousOutputs, slot.feature, now());
       const hasHistory = history.previous_outputs.length > 0;
       const promptVersion = basePromptVersion + (controls ? '+controls-v1' : '') + (writingBrand ? '+brand-v1' : '') + (hasHistory ? '+history-v1' : '');
