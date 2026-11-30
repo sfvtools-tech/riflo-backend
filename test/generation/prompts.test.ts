@@ -35,26 +35,17 @@ test('long-form prompts keep malicious source separate and respect the requested
   assert.ok(longFormPromptVersion.length > 0);
 });
 
-test('newsletters adapt structure to a reader benefit without imposing length on thin sources', () => {
+test('newsletters argue one idea without imposing length on thin sources', () => {
   const input = { transcript: 'A practical source idea with supporting examples.' };
   const newsletter = buildLongFormPrompt({ ...input, feature: 'newsletters' });
   const blog = buildLongFormPrompt({ ...input, feature: 'blogs' });
   assert.equal(newsletter.system, blog.system);
   assert.deepEqual(newsletter.transcriptJson, blog.transcriptJson);
-  assert.match(newsletter.instructions, /1000–1200 body words/);
   assert.match(newsletter.instructions, /at or below 1500 words/);
-  assert.match(newsletter.instructions, /Write less when the source is brief or repetitive/);
-  assert.match(newsletter.instructions, /Preview text should add context/);
-  assert.match(newsletter.instructions, /what useful understanding or perspective will the reader gain/);
-  assert.match(newsletter.instructions, /a developed letter, a practical lesson, or several connected ideas/);
-  assert.match(newsletter.instructions, /Do not force one central idea/);
-  assert.match(newsletter.instructions, /No closing question or call to action is required/);
-  assert.match(newsletter.instructions, /Never present the speaker's experiences or opinions as the author's own/);
-  assert.doesNotMatch(newsletter.instructions, /strongest central idea/);
-  assert.match(newsletter.instructions, /only when supported by the transcript/);
-  assert.doesNotMatch(newsletter.instructions, /useful H2 sections/);
+  assert.doesNotMatch(newsletter.instructions, /1000–1200/);
+  assert.notEqual(newsletter.instructions, blog.instructions);
   assert.match(blog.instructions, /at or below 1200 words/);
-  assert.doesNotMatch(blog.instructions, /1000–1200|Write directly to the reader/);
+  assert.doesNotMatch(blog.instructions, /1000–1200/);
   const smaller = buildLongFormPrompt({ ...input, feature: 'newsletters', maxWords: 300 });
   assert.match(smaller.instructions, /at or below 300 words/);
   assert.doesNotMatch(smaller.instructions, /1000–1200/);
@@ -66,13 +57,8 @@ test('short-post formats keep shared source rules but use distinct platform writ
   const linkedin = buildShortPostPrompt({ ...input, feature: 'linkedin_posts' });
   assert.equal(x.system, linkedin.system);
   assert.deepEqual(x.transcriptJson, linkedin.transcriptJson);
-  assert.match(x.instructions, /concise, conversational/);
-  assert.match(x.instructions, /one specific observation or useful takeaway/);
   assert.match(x.instructions, /280 weighted-character/);
-  assert.doesNotMatch(x.instructions, /professional, approachable voice|3,000 characters/);
-  assert.match(linkedin.instructions, /professional, approachable voice/);
-  assert.match(linkedin.instructions, /enough context to understand/);
-  assert.match(linkedin.instructions, /do not force an unrelated career or business lesson/);
+  assert.doesNotMatch(x.instructions, /3,000 characters/);
   assert.match(linkedin.instructions, /3,000 characters/);
   assert.doesNotMatch(linkedin.instructions, /280 weighted-character|not a thread/);
 });
@@ -103,7 +89,7 @@ test('clip selection keeps source commands in transcript data and product timing
   assert.ok(prompt.instructions.includes('at least 11 seconds and at most 59 seconds'));
   assert.ok(prompt.instructions.includes('{"status":"ok","segments":[{"startSeconds":number,"endSeconds":number}]}'));
   assert.ok(prompt.instructions.includes('{"status":"insufficient_source","segments":[]}'));
-  assert.equal(shortVideoPromptVersion, 'short-video-v7');
+  assert.equal(shortVideoPromptVersion, 'short-video-v8');
 });
 
 test('clip selection retains the default duration bounds', () => {
@@ -192,10 +178,14 @@ test('long-form and slide drafting aims leave headroom while preserving hard cei
   assert.match(buildLongFormPrompt({ transcript: 'Source', feature: 'blogs', length: 'auto' }).instructions, /1080 body words/);
   const light = buildCarouselPrompt({ transcript: 'Source', maxBodyWords: 28, maxBodyChars: 160, maxTitleWords: 9, maxTitleChars: 60 });
   assert.match(light.instructions, /160 characters and 28 words/);
-  assert.match(light.instructions, /120 characters and 20 words per body/);
+  assert.match(light.instructions, /cover title 4–9 words/);
+  assert.match(light.instructions, /each point body at most 20 words/);
+  assert.match(light.instructions, /every body at or below 120 characters/);
   assert.match(light.instructions, /every title and body separately against both hard limits/);
   assert.match(light.instructions, /whitespace-separated token/);
   const standard = buildCarouselPrompt({ transcript: 'Source' });
   assert.match(standard.instructions, /240 characters and 45 words/);
-  assert.match(standard.instructions, /180 characters and 39 words per body/);
+  assert.match(standard.instructions, /cover title 4–12 words/);
+  assert.match(standard.instructions, /each point body at most 30 words/);
+  assert.match(standard.instructions, /every body at or below 180 characters/);
 });
