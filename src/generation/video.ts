@@ -70,8 +70,8 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         ? await traceWorkerAwait('video.captions', () => prepareCaptions(plan, transcript, directory, signal), trace, false, 35_000) : undefined;
       if (captions) inputs.push('-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '0', '-i', captions.path);
       const selected = plan.segments.map((_segment, index) => `[v${index}][a${index}]`).join('');
-      filters.push(`${selected}concat=n=${plan.segments.length}:v=1:a=1[video][audio]`, `[video]scale=720:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[${captions ? 'scaled' : 'out'}]`);
-      if (captions) filters.push(`[${plan.segments.length}:v]fps=30[cap]`, '[scaled][cap]overlay=x=36:y=960:eof_action=pass:repeatlast=0[out]');
+      filters.push(`${selected}concat=n=${plan.segments.length}:v=1:a=1[video][audio]`, `[video]scale=${shortVideoLimits.width}:${shortVideoLimits.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${shortVideoLimits.width}:${shortVideoLimits.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[${captions ? 'scaled' : 'out'}]`);
+      if (captions) filters.push(`[${plan.segments.length}:v]fps=30[cap]`, '[scaled][cap]overlay=x=54:y=1440:eof_action=pass:repeatlast=0[out]');
       await traceWorkerAwait('video.encode', () => execute(ffmpegPath, [
         '-nostdin', '-v', 'error', ...inputs,
         '-filter_complex', filters.join(';'), '-map', '[out]', '-map', '[audio]',

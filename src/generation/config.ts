@@ -57,8 +57,8 @@ export const longFormLimits = {
   newsletters: { maxWords: 1500, maxCharacters: 21_000, subjectCharacters: 100, previewCharacters: 160 },
 };
 
-export const carouselLimits = { slides: 5, titleCharacters: 80, titleWords: 12, bodyCharacters: 240, bodyWords: 45, width: 1080, height: 1080, maxImageBytes: 5_000_000 };
+export const carouselLimits = { minSlides: 5, maxSlides: 10, titleCharacters: 80, titleWords: 12, bodyCharacters: 240, bodyWords: 45, width: 1080, height: 1080, maxImageBytes: 5_000_000 };
 const lightCarouselLimits = { titleCharacters: 60, titleWords: 9, bodyCharacters: 160, bodyWords: 28 };
 export const carouselTextLimits = (density?: 'auto' | 'standard' | 'light') => density === 'light' ? lightCarouselLimits : carouselLimits;
 
-export const shortVideoLimits = { minSeconds: 10, maxSeconds: 60, width: 720, height: 1280, framesPerSecond: 30, maxBytes: 100_000_000 };
+export const shortVideoLimits = { minSeconds: 10, maxSeconds: 60, width: 1080, height: 1920, framesPerSecond: 30, maxBytes: 100_000_000 };

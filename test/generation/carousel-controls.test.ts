@@ -42,7 +42,7 @@ test('Light provider bounds reject oversized model copy after one correction whi
   assert.equal(calls, 2);
   const slides = sent.output_config.format.schema.properties.slides;
   assert.equal(slides.maxItems, undefined);
-  assert.match(slides.description, /max items: 5/);
+  assert.match(slides.description, /max items: 10/);
   assert.equal(slides.items.properties.body.maxLength, undefined);
   assert.match(slides.items.properties.body.description, /max length: 160/);
   assert.match(slides.items.properties.title.description, /max length: 60/);

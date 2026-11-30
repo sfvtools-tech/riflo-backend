@@ -89,7 +89,7 @@ test('clip selection keeps source commands in transcript data and product timing
   assert.ok(prompt.instructions.includes('at least 11 seconds and at most 59 seconds'));
   assert.ok(prompt.instructions.includes('{"status":"ok","segments":[{"startSeconds":number,"endSeconds":number}]}'));
   assert.ok(prompt.instructions.includes('{"status":"insufficient_source","segments":[]}'));
-  assert.equal(shortVideoPromptVersion, 'short-video-v8');
+  assert.equal(shortVideoPromptVersion, 'short-video-v9');
 });
 
 test('clip selection retains the default duration bounds', () => {

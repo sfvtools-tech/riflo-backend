@@ -132,7 +132,7 @@ export function createGenerationStore(db: Firestore, storage?: { remove: (path: 
       const attempts = slot.status === 'ready' ? slot.attempts - 1 : slot.attempts;
       for (let attempt = 1; attempt <= attempts; attempt++) {
         if (slot.feature === 'short_videos') paths.push(videoPath(batch.uid, batch.projectId, slot.id, attempt));
-        else for (let slide = 1; slide <= carouselLimits.slides; slide++) paths.push(assetPath(batch.uid, batch.projectId, slot.id, attempt, slide));
+        else for (let slide = 1; slide <= carouselLimits.maxSlides; slide++) paths.push(assetPath(batch.uid, batch.projectId, slot.id, attempt, slide));
       }
     }
     queueStorageCleanup(transaction, db.collection('assetCleanup').doc(`${generationJobId(batch.projectId, batch.id)}-unused`), paths, now, batch.deadline);
@@ -624,7 +624,7 @@ export function createGenerationStore(db: Firestore, storage?: { remove: (path: 
       const thread = threadSettings ? validateXThread(result.value, threadSettings) : null;
       const text = thread?.text ?? video?.text ?? carousel?.text ?? longForm?.text ?? validatePost({ text: result.value }, feature as 'x_posts' | 'linkedin_posts');
       const content = { text, data: thread?.content ?? longForm?.content ?? carousel?.content ?? video?.content };
-      if (carousel && (!Array.isArray(result.assets) || result.assets.length !== carouselLimits.slides || result.assets.some((asset, index) => asset.id !== `slide-${index + 1}` || asset.storagePath !== assetPath(claim.project.uid, claim.project.id, claim.slot!.id, claim.attempt, index + 1) || asset.contentType !== 'image/png' || asset.width !== carouselLimits.width || asset.height !== carouselLimits.height || !Number.isSafeInteger(asset.bytes) || asset.bytes <= 0 || asset.bytes > carouselLimits.maxImageBytes))) throw new GenerationError(502, 'carousel_render_failed', 'All five carousel images are required before delivery.');
+      if (carousel && (!Array.isArray(result.assets) || result.assets.length !== carousel.content.slides.length || result.assets.some((asset, index) => asset.id !== `slide-${index + 1}` || asset.storagePath !== assetPath(claim.project.uid, claim.project.id, claim.slot!.id, claim.attempt, index + 1) || asset.contentType !== 'image/png' || asset.width !== carouselLimits.width || asset.height !== carouselLimits.height || !Number.isSafeInteger(asset.bytes) || asset.bytes <= 0 || asset.bytes > carouselLimits.maxImageBytes))) throw new GenerationError(502, 'carousel_render_failed', 'Every carousel image is required before delivery.');
       if (video && (!Array.isArray(result.assets) || result.assets.length !== 1 || result.assets.some((asset) => asset.id !== 'clip' || asset.storagePath !== videoPath(claim.project.uid, claim.project.id, claim.slot!.id, claim.attempt) || asset.contentType !== 'video/mp4' || asset.width !== shortVideoLimits.width || asset.height !== shortVideoLimits.height || !Number.isSafeInteger(asset.bytes) || asset.bytes <= 0 || asset.bytes >= shortVideoLimits.maxBytes || !Number.isFinite(asset.durationSeconds) || Math.abs(asset.durationSeconds! - shortVideoDuration(video.content)) > 0.1))) throw new GenerationError(502, 'video_render_failed', 'A validated video file is required before delivery.');
       return db.runTransaction(async (transaction) => {
         const jobRef = jobs.doc(generationJobId(claim.project.id, claim.batch.id));

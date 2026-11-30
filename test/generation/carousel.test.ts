@@ -27,10 +27,11 @@ function createRenderFixture(failure?: 'third-upload' | 'existing') {
   return { render, images, removed, uploads: () => uploads, existing };
 }
 
-test('carousel plans require exactly five bounded plain-text slides and one output per request', () => {
+test('carousel plans require five to ten bounded plain-text slides and one output per request', () => {
   assert.equal(validateCarousel(plan()).content.slides.length, 5);
+  assert.equal(validateCarousel({ ...plan(), slides: [...plan().slides, ...plan().slides] }).content.slides.length, 10);
   assert.throws(() => validateCarousel({ status: 'insufficient_source', slides: [] }), { code: 'insufficient_source', retryable: false });
-  for (const value of [null, { ...plan(), slides: plan().slides.slice(1) }, { ...plan(), extra: 'field' }, { ...plan(), slides: [...plan().slides, plan().slides[0]] }]) {
+  for (const value of [null, { ...plan(), slides: plan().slides.slice(1) }, { ...plan(), extra: 'field' }, { ...plan(), slides: [...plan().slides, ...plan().slides, plan().slides[0]] }]) {
     assert.throws(() => validateCarousel(value));
   }
   for (const title of ['x'.repeat(81), 'word '.repeat(13), '<img src=x>', 'https://evil.example', '**bold**', 'title\nline']) {
