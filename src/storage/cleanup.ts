@@ -11,7 +11,7 @@ export function cleanupOwner(paths: unknown): Owner | undefined {
   let owner: Owner | undefined;
   for (const path of paths) {
     if (typeof path !== 'string') return undefined;
-    const match = /^accounts\/([^/]+)\/projects\/([^/]+)\/(?:source\/attempt-[1-9]\d*\.(?:video|mp4|mov|webm|mkv|avi|mpeg|ogv|flv|asf|3gp|3g2|ts)|outputs\/[^/]+\/attempt-[1-9]\d*\/(?:slide-[1-5]\.png|clip\.mp4))$/.exec(path);
+    const match = /^accounts\/([^/]+)\/projects\/([^/]+)\/(?:source\/attempt-[1-9]\d*\.(?:video|mp4|mov|webm|mkv|avi|mpeg|ogv|flv|asf|3gp|3g2|ts)|outputs\/[^/]+\/attempt-[1-9]\d*\/(?:slide-(?:[1-9]|10)\.png|clip\.mp4))$/.exec(path);
     if (!match || [match[1], match[2]].some(id => id === '.' || id === '..')) return undefined;
     const next = { uid: match[1], projectId: match[2] };
     if (owner && (owner.uid !== next.uid || owner.projectId !== next.projectId)) return undefined;

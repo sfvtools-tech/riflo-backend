@@ -41,6 +41,8 @@ function fixture(initial: Record<string, Record<string, unknown>>) {
 test('cleanup validates every supported source extension and rejects cross-owner or malformed paths', () => {
   assert.deepEqual(cleanupOwner(sourceAttemptPaths('alice', 'project', 1)), { uid: 'alice', projectId: 'project' });
   assert.deepEqual(cleanupOwner(['accounts/alice/projects/project/outputs/slot/attempt-1/slide-5.png']), { uid: 'alice', projectId: 'project' });
+  assert.deepEqual(cleanupOwner(['accounts/alice/projects/project/outputs/slot/attempt-1/slide-10.png']), { uid: 'alice', projectId: 'project' });
+  assert.equal(cleanupOwner(['accounts/alice/projects/project/outputs/slot/attempt-1/slide-11.png']), undefined);
   for (const paths of [[], [path(1), path(1).replace('alice', 'bob')], ['drive/file'], [path(0)], [path(1).replace('alice', '..')], [path(1), null]]) assert.equal(cleanupOwner(paths), undefined);
   assert.equal(cleanupFailure({ code: 403 }).quarantine, true);
   assert.equal(cleanupFailure({ code: 503 }).quarantine, false);

@@ -119,7 +119,7 @@ test('identical final legacy clip ranges reject and durably queue rendered files
     await start({ x_posts: 1, linkedin_posts: 0, short_videos: 1 });
     assert.equal(await store.saveOutput(await next(), result('One written lesson.'), tick()), true);
     const clip = await next();
-    const rendered = { ...result({ status: 'ok' as const, segments: [{ startSeconds: 10, endSeconds: 20 }] }), assets: [{ id: 'clip', storagePath: videoPath(uid, project.id, clip.slot!.id, clip.attempt), contentType: 'video/mp4' as const, durationSeconds: 10, bytes: 50, width: 720, height: 1280 }] };
+    const rendered = { ...result({ status: 'ok' as const, segments: [{ startSeconds: 10, endSeconds: 20 }] }), assets: [{ id: 'clip', storagePath: videoPath(uid, project.id, clip.slot!.id, clip.attempt), contentType: 'video/mp4' as const, durationSeconds: 10, bytes: 50, width: 1080, height: 1920 }] };
     assert.equal(await store.saveOutput(clip, rendered, tick()), false);
     assert.equal((await store.batch(uid, project.id))!.status, 'partial');
     assert.equal((await intake.usage(uid, clock())).consumed.creationCredits, 1, 'The rejected clip adds no credits to the delivered post.');
