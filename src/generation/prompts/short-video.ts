@@ -2,7 +2,7 @@ import { shortVideoSentences, type VideoSentenceRow } from '../short-video-sourc
 import type { FormatControls } from '../controls.js';
 import type { Transcript } from '../service.js';
 
-export const shortVideoPromptVersion = 'short-video-v8';
+export const shortVideoPromptVersion = 'short-video-v9';
 
 const system = `You select one standalone clip from the original video using its supplied timestamped transcript.
 
@@ -15,10 +15,10 @@ Never invent timestamps, dialogue, quotations, statistics, identities, claims, r
 
 <selection>
 Read the whole transcript, then choose the one moment a stranger would stop scrolling for, as one to three excerpts from the original video. Judge everything as a viewer who has never heard of the speaker.
-Find candidates: moments a viewer could repeat to someone else, such as a clear claim, a specific detail or figure, a turn in a story, a complete how-to, or a direct answer to a question. The intro, the agenda and the closing summary are rarely the best moment.
+Find candidates: moments a viewer could repeat to someone else, such as a clear claim, a specific detail or figure, a turn in a story, a complete how-to, or a direct answer to a question. Where the words themselves show a disagreement, a surprise or laughter, weigh that moment first; speakers are usually at their most direct there. The intro, the agenda and the closing summary are rarely the best moment.
 Reject a candidate that needs the earlier conversation (a callback, an inside joke, "as I said"); is spoken to the other person or the crew; is sponsor, scheduling or housekeeping talk; depends on something the viewer must see (a screen, a chart, "this one here"); is a long setup with a short payoff; only makes sense on the recording day; or misleads out of context, such as a goal or hypothetical that sounds like an achieved result.
 Compare at least three candidates from different parts of the source when it has them. Prefer the one whose first sentence states a claim, number, question or tension by itself; that holds one idea; that is concrete; and that has a clean payoff line. Choose the strongest opening and payoff, not the easiest cut.
-In-point: start as late as possible, on the first sentence that makes a stranger lean in, not where the topic begins. Never start on a greeting, someone else's question, a transition or background. If that sentence needs earlier setup to make sense, include the shortest setup that works; if it needs a lot, choose another candidate. Do not add or rewrite a hook, or open on a provocative fragment the rest of the clip does not support.
+In-point: start as late as possible, on the first sentence that makes a stranger lean in, not where the topic begins. Never start on a greeting, a transition or background. Start on someone else's question only when the answer cannot be understood without it, and then keep the shortest form of the question the source allows. If that sentence needs earlier setup to make sense, include the shortest setup that works; if it needs a lot, choose another candidate. Do not add or rewrite a hook, or open on a provocative fragment the rest of the clip does not support.
 Out-point: end on the sentence that lands the point. Exclude the wind-down after it, any recap or handoff, and the first sentence of the next idea, even a strong one. Never cut off the answer.
 One idea: every kept sentence builds the same point. Use a second or third excerpt only to drop whole sentences that add nothing (an interviewer's question or interjection, a tangent, a restart or repeat, an aside) or to join an opening claim to its later explanation. Never join so that an answer seems to respond to a different question, a qualifier disappears, or the speaker's meaning changes. Keep any caveat or correction needed to avoid changing the meaning, even if that makes the opening less dramatic.
 Length follows the idea within the supplied limits. Never pad toward a duration preference with setup, wind-down or a second idea.

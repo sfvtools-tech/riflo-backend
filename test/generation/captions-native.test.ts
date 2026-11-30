@@ -20,7 +20,7 @@ async function frame(path: string, index: number) {
   return Buffer.from(stdout);
 }
 async function maskAgreement(image: Buffer, caption: Buffer) {
-  const actual = await sharp(image).extract({ left: 36, top: 960, width: 648, height: 160 }).removeAlpha().raw().toBuffer();
+  const actual = await sharp(image).extract({ left: 54, top: 1440, width: 972, height: 240 }).removeAlpha().raw().toBuffer();
   const expected = await sharp(caption).flatten({ background: '#000000' }).removeAlpha().raw().toBuffer();
   let intersection = 0, union = 0;
   for (let i = 0; i < actual.length; i += 3) {
@@ -71,9 +71,9 @@ test('native Clean captions follow fractional joins, show the final word, preser
     assert.ok(await maskAgreement(beforeJoin, captionImages[0]!) > 0.9);
     assert.ok(await maskAgreement(afterJoin, captionImages[1]!) > 0.9);
     assert.ok(await maskAgreement(final, captionImages.at(-1)!) > 0.9);
-    const gap = await sharp(await frame(paths.clean!, 150)).extract({ left: 36, top: 960, width: 648, height: 160 }).removeAlpha().raw().toBuffer();
+    const gap = await sharp(await frame(paths.clean!, 150)).extract({ left: 54, top: 1440, width: 972, height: 240 }).removeAlpha().raw().toBuffer();
     assert.ok(gap.every(value => value < 20), 'A caption gap must be transparent.');
-    const off = await sharp(await frame(paths.off!, 31)).extract({ left: 36, top: 960, width: 648, height: 160 }).removeAlpha().raw().toBuffer();
+    const off = await sharp(await frame(paths.off!, 31)).extract({ left: 54, top: 1440, width: 972, height: 240 }).removeAlpha().raw().toBuffer();
     assert.ok(off.every(value => value < 20), 'Off must not add burned captions.');
     const audio = [];
     for (const mode of ['off', 'clean']) {

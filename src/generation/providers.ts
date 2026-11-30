@@ -104,7 +104,7 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
         : isVideo
         ? buildShortVideoPrompt({ transcript: eligible, sentences: videoBoundaries!.sentences, actualDurationSeconds: actualDurationSeconds!, minSeconds: shortVideoLimits.minSeconds, maxSeconds: shortVideoLimits.maxSeconds, settings: controls?.formats.short_videos })
         : isCarousel
-        ? buildCarouselPrompt({ transcript: eligible.text, slideCount: carouselLimits.slides, maxTitleChars: carouselCopyLimits.titleCharacters, maxBodyChars: carouselCopyLimits.bodyCharacters, maxTitleWords: carouselCopyLimits.titleWords, maxBodyWords: carouselCopyLimits.bodyWords })
+        ? buildCarouselPrompt({ transcript: eligible.text, maxTitleChars: carouselCopyLimits.titleCharacters, maxBodyChars: carouselCopyLimits.bodyCharacters, maxTitleWords: carouselCopyLimits.titleWords, maxBodyWords: carouselCopyLimits.bodyWords })
         : longFeature
         ? buildLongFormPrompt({ transcript: eligible.text, feature: longFeature, maxWords: longFormLimits[longFeature].maxWords, length: controls?.formats[longFeature]?.length })
         : buildShortPostPrompt({ transcript: eligible.text, feature: slot.feature as 'x_posts' | 'linkedin_posts', ordinal: slot.ordinal, total: selection[slot.feature] ?? 1, length: controls?.formats[slot.feature as 'x_posts' | 'linkedin_posts']?.length });
@@ -125,7 +125,7 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
       } : isVideo ? {
         type: 'object', properties: { status: { type: 'string', enum: statuses }, segments: { type: 'array', maxItems: controls?.formats.short_videos?.editing === 'continuous' ? 1 : 3, items: { type: 'object', properties: { startSeconds: { type: 'number', enum: videoBoundaries!.startSeconds }, endSeconds: { type: 'number', enum: videoBoundaries!.endSeconds } }, required: ['startSeconds', 'endSeconds'], additionalProperties: false } } }, required: ['status', 'segments'], additionalProperties: false,
       } : isCarousel ? {
-        type: 'object', properties: { status: { type: 'string', enum: statuses }, slides: { type: 'array', maxItems: carouselLimits.slides, items: { type: 'object', properties: { title: { type: 'string', maxLength: carouselCopyLimits.titleCharacters }, body: { type: 'string', maxLength: carouselCopyLimits.bodyCharacters } }, required: ['title', 'body'], additionalProperties: false } } },
+        type: 'object', properties: { status: { type: 'string', enum: statuses }, slides: { type: 'array', maxItems: carouselLimits.maxSlides, items: { type: 'object', properties: { title: { type: 'string', maxLength: carouselCopyLimits.titleCharacters }, body: { type: 'string', maxLength: carouselCopyLimits.bodyCharacters } }, required: ['title', 'body'], additionalProperties: false } } },
         required: ['status', 'slides'], additionalProperties: false,
       } : {
         type: 'object',

@@ -37,7 +37,7 @@ export function createCarouselRenderer({ storage }: { storage: CarouselStorage }
         // Model text is escaped before the local text renderer sees it.
         const title = await fitText(slide.title, theme.title, 56, 44, 250, true);
         const body = await fitText(slide.body, theme.body, 42, 38, 500);
-        const counter = await sharp({ text: { text: `<span foreground="${theme.accent}">Riflo · ${index + 1}/${carouselLimits.slides}</span>`, font: 'sans-serif 28', dpi: 72, rgba: true } }).png().toBuffer();
+        const counter = await sharp({ text: { text: `<span foreground="${theme.accent}">Riflo · ${index + 1}/${plan.slides.length}</span>`, font: 'sans-serif 28', dpi: 72, rgba: true } }).png().toBuffer();
         const image = await sharp({ create: { width: carouselLimits.width, height: carouselLimits.height, channels: 4, background: theme.background } })
           .composite([{ input: title, top: 120, left: 90 }, { input: body, top: 420, left: 90 }, { input: counter, top: 980, left: 90 }])
           .png().toBuffer();

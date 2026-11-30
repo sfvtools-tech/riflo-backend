@@ -134,8 +134,8 @@ test('the real renderer makes a private portrait H264/AAC clip with fit padding 
     assert.ok(Math.abs(Number(metadata.format.duration) - 10) < 0.2);
     const video = metadata.streams.find((stream: any) => stream.codec_type === 'video');
     assert.equal(video.codec_name, 'h264');
-    assert.equal(video.width, 720);
-    assert.equal(video.height, 1280);
+    assert.equal(video.width, 1080);
+    assert.equal(video.height, 1920);
     assert.equal(metadata.streams.find((stream: any) => stream.codec_type === 'audio').codec_name, 'aac');
     const frame = join(directory, 'frame.png');
     await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-ss', '1', '-i', clip, '-frames:v', '1', frame]);

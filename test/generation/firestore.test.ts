@@ -73,7 +73,7 @@ test('delivery revalidates continuous mode and accepts a complete shorter clip u
     await store.saveTranscript(transcribe, result({ text: 'A complete spoken idea.', words: [{ text: 'Start', start: 0, end: 1 }, { text: 'end', start: 9, end: 10 }, { text: 'next', start: 15, end: 16 }, { text: 'end', start: 24, end: 25 }] }), now + 4);
     const claim = (await store.claim('video-worker', now + 5, 1000))!;
     await assert.rejects(store.saveOutput(claim, result({ status: 'ok' as const, segments: [{ startSeconds: 0, endSeconds: 10 }, { startSeconds: 15, endSeconds: 25 }] }), now + 6), (error: any) => error.code === 'invalid_generated_output' && error.validation.limit === 1);
-    const output = { ...result({ status: 'ok' as const, segments: [{ startSeconds: 0, endSeconds: 10 }] }), assets: [{ id: 'clip', storagePath: videoPath(uid, id, claim.slot!.id, claim.attempt), contentType: 'video/mp4' as const, bytes: 10, width: 720, height: 1280, durationSeconds: 10 }] };
+    const output = { ...result({ status: 'ok' as const, segments: [{ startSeconds: 0, endSeconds: 10 }] }), assets: [{ id: 'clip', storagePath: videoPath(uid, id, claim.slot!.id, claim.attempt), contentType: 'video/mp4' as const, bytes: 10, width: 1080, height: 1920, durationSeconds: 10 }] };
     assert.equal(await store.saveOutput(claim, output, now + 7), true);
     assert.equal((await store.outputs(uid, id, now + 8)).length, 1);
   });
@@ -892,7 +892,7 @@ test('a stitched clip validates its summed duration and consumes one video allow
       { startSeconds: 20, endSeconds: 25 },
       { startSeconds: 40, endSeconds: 45 },
     ] };
-    const asset = { id: 'clip', storagePath: videoPath(uid, id, claim.slot!.id, claim.attempt), contentType: 'video/mp4' as const, bytes: 123, width: 720, height: 1280, durationSeconds: 14 };
+    const asset = { id: 'clip', storagePath: videoPath(uid, id, claim.slot!.id, claim.attempt), contentType: 'video/mp4' as const, bytes: 123, width: 1080, height: 1920, durationSeconds: 14 };
     await assert.rejects(store.saveOutput(claim, { ...result(plan), assets: [{ ...asset, durationSeconds: 45 }] }, now + 6), { code: 'video_render_failed' });
     assert.equal((await intake.usage(uid, now + 6) as any).consumed.short_videos, 0);
     assert.equal(await store.saveOutput(claim, { ...result(plan), assets: [asset] }, now + 7), true);
@@ -919,7 +919,7 @@ test('a mixed video batch consumes one video allowance and keeps its private ass
       renderVideo: async (_plan, claim) => {
         const path = videoPath(uid, id, claim.slot!.id, claim.attempt);
         files.add(path);
-        return [{ id: 'clip', storagePath: path, contentType: 'video/mp4', bytes: 123, width: 720, height: 1280, durationSeconds: 10 }];
+        return [{ id: 'clip', storagePath: path, contentType: 'video/mp4', bytes: 123, width: 1080, height: 1920, durationSeconds: 10 }];
       },
       providers: {
         transcribe: async (_project, _signal, onRequest) => { await onRequest({ provider: 'deepgram', model: 'test-model', rates: null }); return result(videoTranscript, 'deepgram'); },
@@ -958,8 +958,8 @@ test('a video is not delivered until its validated private asset is ready and de
     const transcription = await store.claim('worker', now + 3, 1000);
     await store.saveTranscript(transcription!, result(videoTranscript, 'deepgram'), now + 4);
     const claim = await store.claim('worker', now + 5, 1000);
-    const asset = { id: 'clip', storagePath: videoPath(uid, id, claim!.slot!.id, claim!.attempt), contentType: 'video/mp4' as const, bytes: 123, width: 720, height: 1280, durationSeconds: 10 };
-    for (const assets of [[], [{ ...asset, width: 1080 }], [{ ...asset, durationSeconds: 11 }], [{ ...asset, storagePath: 'accounts/other/private.mp4' }]]) {
+    const asset = { id: 'clip', storagePath: videoPath(uid, id, claim!.slot!.id, claim!.attempt), contentType: 'video/mp4' as const, bytes: 123, width: 1080, height: 1920, durationSeconds: 10 };
+    for (const assets of [[], [{ ...asset, width: 720 }], [{ ...asset, durationSeconds: 11 }], [{ ...asset, storagePath: 'accounts/other/private.mp4' }]]) {
       await assert.rejects(store.saveOutput(claim!, { ...result(videoPlan()), assets }, now + 6), { code: 'video_render_failed' });
     }
     assert.equal((await intake.usage(uid, now + 6) as any).consumed.short_videos, 0);
@@ -1157,7 +1157,7 @@ test('video provider admission and result delivery stop exactly at source expiry
     assert.equal(await store.markProviderInvoked(claim!, { provider: 'anthropic', model: 'test', rates: null }, now + 19), true);
     assert.equal(await store.markProviderInvoked(claim!, { provider: 'anthropic', model: 'test', rates: null }, now + 20), false);
     assert.equal(await store.renew(claim!, now + 20, 1000), false);
-    assert.equal(await store.saveOutput(claim!, { ...result(videoPlan()), assets: [{ id: 'clip', storagePath: videoPath(uid, id, claim!.slot!.id, claim!.attempt), contentType: 'video/mp4', width: 720, height: 1280, bytes: 100, durationSeconds: 10 }], usage: { ...unknownUsage(), outputTokens: 20 } }, now + 20), false);
+    assert.equal(await store.saveOutput(claim!, { ...result(videoPlan()), assets: [{ id: 'clip', storagePath: videoPath(uid, id, claim!.slot!.id, claim!.attempt), contentType: 'video/mp4', width: 1080, height: 1920, bytes: 100, durationSeconds: 10 }], usage: { ...unknownUsage(), outputTokens: 20 } }, now + 20), false);
     assert.deepEqual(await store.outputs(uid, id, now + 20), []);
   });
 });

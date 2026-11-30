@@ -13,7 +13,7 @@ const fail = (): never => { throw new GenerationError(502, 'caption_render_faile
 
 // Fixed-size, manually wrapped lines keep Clean captions readable without automatic font shrinking.
 async function lineImage(text: string) {
-  return sharp({ limitInputPixels: 4_000_000, text: { text: `<span foreground="#ffffff">${escapeText(text)}</span>`, font: 'Noto Sans Bold 44', dpi: 72, rgba: true, wrap: 'none', align: 'centre', spacing: 8 } }).timeout({ seconds: 2 }).png().toBuffer({ resolveWithObject: true });
+  return sharp({ limitInputPixels: 4_000_000, text: { text: `<span foreground="#ffffff">${escapeText(text)}</span>`, font: 'Noto Sans Bold 66', dpi: 72, rgba: true, wrap: 'none', align: 'centre', spacing: 8 } }).timeout({ seconds: 2 }).png().toBuffer({ resolveWithObject: true });
 }
 
 export async function prepareCaptions(plan: ShortVideoContent, transcript: Transcript, directory: string, signal: AbortSignal) {
@@ -23,7 +23,7 @@ export async function prepareCaptions(plan: ShortVideoContent, transcript: Trans
     check();
     const image = await lineImage(text);
     check();
-    return image.info.width <= 600 && image.info.height <= 64;
+    return image.info.width <= 900 && image.info.height <= 96;
   };
   let wordsUsed = 0, charactersUsed = 0, offset = 0;
   const cues: CaptionCue[] = [];
@@ -119,16 +119,16 @@ export async function prepareCaptions(plan: ShortVideoContent, transcript: Trans
     await writeFile(join(directory, name), bytes, { flag: 'wx', signal });
     check();
   };
-  const blank = await sharp({ create: { width: 648, height: 160, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).timeout({ seconds: 2 }).png().toBuffer();
+  const blank = await sharp({ create: { width: 972, height: 240, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).timeout({ seconds: 2 }).png().toBuffer();
   await save('caption-blank.png', blank);
   for (const [index, cue] of cues.entries()) {
     check();
     // A soft line break keeps both manually wrapped lines in one bidi paragraph.
     const rendered = await lineImage(cue.lines.join('\u2028'));
     check();
-    if (rendered.info.width > 600 || rendered.info.height > (cue.lines.length === 1 ? 64 : 136)) fail();
-    const layer = { input: rendered.data, left: Math.floor((648 - rendered.info.width) / 2), top: Math.floor((160 - rendered.info.height) / 2) };
-    const bytes = await sharp({ create: { width: 648, height: 160, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0.82 } } }).composite([layer]).timeout({ seconds: 2 }).png().toBuffer();
+    if (rendered.info.width > 900 || rendered.info.height > (cue.lines.length === 1 ? 96 : 204)) fail();
+    const layer = { input: rendered.data, left: Math.floor((972 - rendered.info.width) / 2), top: Math.floor((240 - rendered.info.height) / 2) };
+    const bytes = await sharp({ create: { width: 972, height: 240, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0.82 } } }).composite([layer]).timeout({ seconds: 2 }).png().toBuffer();
     await save(`caption-${index}.png`, bytes);
   }
   const manifest = ['ffconcat version 1.0'];

@@ -306,12 +306,12 @@ test('both short-post formats use explicit source status and retain usage for in
 
 test('prompt identity is reported before each format request and response model survives validation failure', async () => {
   const formats = [
-    { feature: 'x_posts', promptVersion: 'short-posts-v6', answer: { status: 'insufficient_source', text: '' } },
-    { feature: 'linkedin_posts', promptVersion: 'short-posts-v6', answer: { status: 'insufficient_source', text: '' } },
-    { feature: 'blogs', promptVersion: 'long-form-v9', answer: { status: 'insufficient_source', title: '', bodyMarkdown: '' } },
-    { feature: 'newsletters', promptVersion: 'long-form-v9', answer: { status: 'insufficient_source', subject: '', previewText: '', bodyMarkdown: '' } },
-    { feature: 'carousels', promptVersion: 'carousel-v5', answer: { status: 'insufficient_source', slides: [] } },
-    { feature: 'short_videos', promptVersion: 'short-video-v8', answer: { status: 'insufficient_source', segments: [] } },
+    { feature: 'x_posts', promptVersion: 'short-posts-v7', answer: { status: 'insufficient_source', text: '' } },
+    { feature: 'linkedin_posts', promptVersion: 'short-posts-v7', answer: { status: 'insufficient_source', text: '' } },
+    { feature: 'blogs', promptVersion: 'long-form-v10', answer: { status: 'insufficient_source', title: '', bodyMarkdown: '' } },
+    { feature: 'newsletters', promptVersion: 'long-form-v10', answer: { status: 'insufficient_source', subject: '', previewText: '', bodyMarkdown: '' } },
+    { feature: 'carousels', promptVersion: 'carousel-v6', answer: { status: 'insufficient_source', slides: [] } },
+    { feature: 'short_videos', promptVersion: 'short-video-v9', answer: { status: 'insufficient_source', segments: [] } },
   ] as const;
   for (const format of formats) {
     let marked = false;

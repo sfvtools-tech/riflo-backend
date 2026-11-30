@@ -33,7 +33,7 @@ test('newsletter body targets and historical overshoots pass with exactly one pr
     const h = harness([candidate]);
     const result = await h.generate();
     assert.deepEqual(result.value, candidate);
-    assert.equal(result.promptVersion, 'long-form-v9');
+    assert.equal(result.promptVersion, 'long-form-v10');
     assert.equal(h.requests.length, 1);
     assert.equal(result.usage.inputTokens, 100);
     assert.equal(result.usage.outputTokens, 20);

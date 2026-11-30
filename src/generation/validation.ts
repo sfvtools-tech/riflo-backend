@@ -268,9 +268,9 @@ export function validateCarousel(value: unknown, controls?: ControlsSnapshot) {
   if (!plan || typeof plan !== 'object' || Array.isArray(plan) || Object.keys(plan).length !== 2 || !['ok', 'insufficient_source'].includes(plan.status) || !Array.isArray(plan.slides)) throw invalid('The carousel plan did not match the required format.', { reason: 'invalid_shape', field: 'slides' });
   if (plan.status === 'insufficient_source') {
     if (plan.slides.length !== 0) throw invalid('An insufficient source response must not invent slides.', { reason: 'insufficient_source_has_content', field: 'slides', actual: plan.slides.length, limit: 0 });
-    throw new GenerationError(422, 'insufficient_source', 'The source cannot support five useful slides.');
+    throw new GenerationError(422, 'insufficient_source', 'The source cannot support enough useful slides.');
   }
-  if (plan.slides.length !== carouselLimits.slides) throw invalid('The carousel must contain exactly five slides.', { reason: 'item_count', field: 'slides', actual: plan.slides.length, limit: carouselLimits.slides });
+  if (plan.slides.length < carouselLimits.minSlides || plan.slides.length > carouselLimits.maxSlides) throw invalid('The carousel must contain five to ten slides.', { reason: 'item_count', field: 'slides', actual: plan.slides.length, limit: plan.slides.length < carouselLimits.minSlides ? carouselLimits.minSlides : carouselLimits.maxSlides });
   // A length failure must not hide another field that makes correction ineligible.
   const lengths: GenerationError[] = [];
   const slides = plan.slides.map((slide, index) => {

@@ -155,7 +155,7 @@ test('promotion and renewal agree across saved reads, assets, history and transa
     const { project, ref } = await imported();
     const clip = await accepted(project.id, { x_posts: 0, linkedin_posts: 0, short_videos: 1 });
     const path = videoPath(uid, project.id, clip.slot!.id, clip.attempt);
-    assert.equal(await generation.saveOutput(clip, { ...result({ status: 'ok' as const, segments: [{ startSeconds: 0, endSeconds: 20 }] }), assets: [{ id: 'clip', storagePath: path, contentType: 'video/mp4', bytes: 9, durationSeconds: 20, width: 720, height: 1280 }] }, tick()), true);
+    assert.equal(await generation.saveOutput(clip, { ...result({ status: 'ok' as const, segments: [{ startSeconds: 0, endSeconds: 20 }] }), assets: [{ id: 'clip', storagePath: path, contentType: 'video/mp4', bytes: 9, durationSeconds: 20, width: 1080, height: 1920 }] }, tick()), true);
     const outputId = clip.slot!.id;
     const raw = (await ref.collection('outputs').doc(outputId).get()).data()!;
     assert.equal(raw.expiresAt, start + 30 * day);
@@ -172,7 +172,7 @@ test('promotion and renewal agree across saved reads, assets, history and transa
     assert.ok(await generation.transcript(uid, project.id, now()));
     assert.deepEqual(priorOutputContext(listed, 'short_videos', now()).previous_outputs, [{ segments: [{ startSeconds: 0, endSeconds: 20 }] }]);
     const duplicate = await accepted(project.id, { x_posts: 0, linkedin_posts: 0, short_videos: 1 });
-    assert.equal(await generation.saveOutput(duplicate, { ...result({ status: 'ok' as const, segments: [{ startSeconds: 0, endSeconds: 20 }] }), assets: [{ id: 'clip', storagePath: videoPath(uid, project.id, duplicate.slot!.id, duplicate.attempt), contentType: 'video/mp4', bytes: 9, durationSeconds: 20, width: 720, height: 1280 }] }, tick()), false);
+    assert.equal(await generation.saveOutput(duplicate, { ...result({ status: 'ok' as const, segments: [{ startSeconds: 0, endSeconds: 20 }] }), assets: [{ id: 'clip', storagePath: videoPath(uid, project.id, duplicate.slot!.id, duplicate.attempt), contentType: 'video/mp4', bytes: 9, durationSeconds: 20, width: 1080, height: 1920 }] }, tick()), false);
     assert.equal((await generation.batch(uid, project.id))!.slots[0]!.errorCode, 'duplicate_generated_output');
     assert.equal((await ref.collection('outputs').doc(outputId).get()).data()!.expiresAt, raw.expiresAt, 'Renewal must not rewrite stored output deadlines.');
   });
@@ -184,7 +184,7 @@ test('promotion racing an expiry pass never leaves a readable asset scheduled or
     const { project } = await imported();
     const claim = await accepted(project.id, { x_posts: 0, linkedin_posts: 0, short_videos: 1 });
     const path = videoPath(uid, project.id, claim.slot!.id, claim.attempt);
-    assert.equal(await generation.saveOutput(claim, { ...result({ status: 'ok' as const, segments: [{ startSeconds: 0, endSeconds: 20 }] }), assets: [{ id: 'clip', storagePath: path, contentType: 'video/mp4', bytes: 9, durationSeconds: 20, width: 720, height: 1280 }] }, tick()), true);
+    assert.equal(await generation.saveOutput(claim, { ...result({ status: 'ok' as const, segments: [{ startSeconds: 0, endSeconds: 20 }] }), assets: [{ id: 'clip', storagePath: path, contentType: 'video/mp4', bytes: 9, durationSeconds: 20, width: 1080, height: 1920 }] }, tick()), true);
     setNow(start + 30 * day - 1);
     await Promise.all([activate('activate_paid', start + 60 * day), generation.cleanup(start + 30 * day)]);
     // Cleanup has the exact-expiry observation; activation was accepted just before it.

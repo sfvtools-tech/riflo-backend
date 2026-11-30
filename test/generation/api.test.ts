@@ -159,7 +159,7 @@ test('output list and single JSON preserve content and public metadata while kee
     { feature: 'blogs', data: { status: 'ok', title: 'Title', bodyMarkdown: 'Saved article.' } },
     { feature: 'newsletters', data: { status: 'ok', subject: 'Subject', previewText: 'Preview', bodyMarkdown: 'Saved letter.' } },
     { feature: 'carousels', data: { status: 'ok', slides: [{ title: 'Title', body: 'Copy' }] }, assets: [{ id: 'slide-1', storagePath: 'private/slide.png', contentType: 'image/png', bytes: 120, width: 1080, height: 1080 }] },
-    { feature: 'short_videos', data: { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }] }, assets: [{ id: 'clip', storagePath: 'private/clip.mp4', contentType: 'video/mp4', bytes: 240, width: 720, height: 1280, durationSeconds: 12 }] },
+    { feature: 'short_videos', data: { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }] }, assets: [{ id: 'clip', storagePath: 'private/clip.mp4', contentType: 'video/mp4', bytes: 240, width: 1080, height: 1920, durationSeconds: 12 }] },
     { feature: 'short_videos', data: { status: 'ok', startSeconds: 0, endSeconds: 12 } },
   ];
   for (const variant of variants) {
@@ -338,7 +338,7 @@ test('carousel images download only through their owner endpoint without exposin
 
 test('MP4 downloads preserve private asset bytes and the correct filename and media type', async () => {
   const bytes = Buffer.from([0, 0, 0, 20, 102, 116, 121, 112, 105, 115, 111, 109]);
-  const output: Partial<GeneratedOutput> = { feature: 'short_videos', assets: [{ id: 'clip', storagePath: 'accounts/alice/private-clip.mp4', contentType: 'video/mp4', bytes: bytes.length, width: 720, height: 1280, durationSeconds: 10 }] };
+  const output: Partial<GeneratedOutput> = { feature: 'short_videos', assets: [{ id: 'clip', storagePath: 'accounts/alice/private-clip.mp4', contentType: 'video/mp4', bytes: bytes.length, width: 1080, height: 1920, durationSeconds: 10 }] };
   await withApi(async (request) => {
     const metadata = await request('/v1/projects/project-id/outputs/output-id', { token: 'alice' });
     assert.ok(!metadata.text.includes('accounts/alice'));

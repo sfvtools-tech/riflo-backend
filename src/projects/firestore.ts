@@ -308,7 +308,7 @@ export function createProjectStore(db: Firestore): ProjectStore {
             const attempts = sourceOnly && slot.status === 'ready' ? slot.attempts - 1 : slot.attempts;
             for (let attempt = 1; attempt <= attempts; attempt++) {
               if (slot.feature === 'short_videos') paths.push(videoPath(uid, id, slot.id, attempt));
-              else for (let slide = 1; slide <= carouselLimits.slides; slide++) paths.push(assetPath(uid, id, slot.id, attempt, slide));
+              else for (let slide = 1; slide <= carouselLimits.maxSlides; slide++) paths.push(assetPath(uid, id, slot.id, attempt, slide));
             }
           }
           const sourcePaths = [project.storagePath, ...Array.from({ length: project.attempts }, (_, index) => sourceAttemptPaths(uid, id, index + 1)).flat()].filter((path): path is string => path !== null);
