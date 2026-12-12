@@ -63,7 +63,7 @@ test('wrapped captions retain paragraph direction for Arabic, Hebrew and Latin c
       const { cues } = await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 2 }] }, { text, words }, directory, new AbortController().signal);
       assert.equal(cues.length, 1);
       assert.equal(cues[0]!.lines.length, 2);
-      const reference = await sharp({ text: { text: `<span foreground="#ffffff">${direction}${cues[0]!.lines[1]}</span>`, font: 'Noto Sans Bold 54', dpi: 72, rgba: true, wrap: 'none' } }).png().toBuffer();
+      const reference = await sharp({ text: { text: `<span foreground="#ffffff">${direction}${cues[0]!.lines[1]}</span>`, font: 'Noto Sans Bold 48', dpi: 72, rgba: true, wrap: 'none' } }).png().toBuffer();
       const expected = await whiteMask(reference);
       const actual = await whiteMask(await readFile(join(directory, 'caption-0.png')), expected.height);
       assert.equal(actual.width, expected.width);
