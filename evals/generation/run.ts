@@ -2,7 +2,7 @@ import { open } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { readGenerationConfig } from '../../src/generation/config.js';
 import { createGenerationProviders } from '../../src/generation/providers.js';
-import { safeValidationIssue, type ValidationIssue } from '../../src/generation/diagnostics.js';
+import { readValidationIssue, type ValidationIssue } from '../../src/generation/diagnostics.js';
 import { GenerationError, generationFeatures, unknownUsage, type GenerationFeature, type ProviderRequest, type ShortVideoContent } from '../../src/generation/service.js';
 import { corpusVersion, evaluationCases } from './cases.js';
 
@@ -49,7 +49,7 @@ export async function runEvaluation(options: EvaluationOptions, { env = process.
   if (!options.output) throw new Error('Paid evaluation requires a new report path.');
   if (!env.ANTHROPIC_API_KEY?.trim()) throw new Error('Paid evaluation requires ANTHROPIC_API_KEY.');
   // These providers are never invoked; evaluation starts from synthetic transcripts.
-  const config = readGenerationConfig({ ...env, DEEPGRAM_API_KEY: 'unused-by-evaluation', FFMPEG_PATH: 'unused-by-evaluation' })!;
+  const config = readGenerationConfig({ ...env, DEEPGRAM_API_KEY: 'unused-by-evaluation', FFMPEG_PATH: '/unused-by-evaluation' })!;
   const reportFile = await open(options.output, 'wx', 0o600);
   try {
     const providers = createGenerationProviders({ config, request, audio: async () => { throw new Error('Evaluation must not extract or transcribe audio.'); } });
@@ -74,7 +74,7 @@ export async function runEvaluation(options: EvaluationOptions, { env = process.
         if (error instanceof GenerationError) {
           usage = error.usage;
           metadata.model = error.model ?? metadata.model;
-          validation = safeValidationIssue(Object.getOwnPropertyDescriptor(error, 'validation')?.value) ?? null;
+          validation = readValidationIssue(error) ?? null;
         }
       }
       const segments = feature === 'short_videos' && outcome === 'ok' ? (output as ShortVideoContent).segments : null;

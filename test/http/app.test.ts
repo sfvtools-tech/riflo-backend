@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { spawnSync } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { AuthenticationError, createHandler } from '../../src/http/app.js';
+import { createProjectService, ProjectError, type ProjectStore } from '../../src/projects/service.js';
+import { createGenerationService, GenerationError, type GenerationStore } from '../../src/generation/service.js';
 import { featureIds, quotaKeys, generationBatchLimits } from '../../src/access/policy.js';
 
 const now = new Date('2026-10-18T12:00:00Z');
@@ -174,4 +176,340 @@ test('source readiness comes from the backend and does not hide existing project
   assert.deepEqual(result.body.data.services.sources, { drive: { configured: false }, youtube: { configured: true } });
   assert.equal(result.body.data.services.intake.configured, false);
   assert.equal(result.body.data.subscription.active, false);
+});
+
+test('asset download reports mid-stream errors to onError when client has not disconnected', async () => {
+  const reported: unknown[] = [];
+  const streamError = new Error('storage_read_broken');
+  const server = createServer(createHandler({
+    verifyToken: async () => ({ uid: 'alice' }),
+    loadGrant: async () => grant(),
+    now: () => now,
+    generation: { asset: async () => ({ id: 'clip', storagePath: 'clip.mp4', contentType: 'video/mp4' }) } as unknown as Parameters<typeof createHandler>[0]['generation'],
+    readOutputAsset: async (_path, signal) => {
+      assert.ok(signal instanceof AbortSignal);
+      return {
+        contentType: 'video/mp4',
+        body: new ReadableStream<Uint8Array>({
+          start(controller) { controller.enqueue(new Uint8Array([1, 2, 3])); },
+          pull() { throw streamError; },
+        }),
+      };
+    },
+    onError: error => reported.push(error),
+  }));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/projects/p/outputs/o/assets/clip/download`, {
+      headers: { authorization: 'Bearer alice' },
+    });
+    assert.equal(response.status, 200);
+    await assert.rejects(response.arrayBuffer());
+    assert.ok(reported.includes(streamError));
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('asset download bounds per-account concurrency, avoids premature 200 on first-chunk errors, and releases slots', async () => {
+  const reported: unknown[] = [];
+  const pending: Array<() => void> = [];
+  let mode: 'hold' | 'not_found' | 'timeout' | 'ok' = 'hold';
+  const server = createServer(createHandler({
+    verifyToken: async token => ({ uid: token }),
+    loadGrant: async () => grant(),
+    now: () => now.getTime(),
+    generation: { asset: async () => ({ id: 'clip', storagePath: 'clip.mp4', contentType: 'video/mp4' }) } as unknown as Parameters<typeof createHandler>[0]['generation'],
+    readOutputAsset: async () => ({
+      contentType: 'video/mp4',
+      body: new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (mode === 'not_found') throw Object.assign(new Error('404'), { code: 404 });
+          if (mode === 'timeout') throw Object.assign(new Error('storage_read_timeout'), { code: 'storage_read_timeout' });
+          if (mode === 'hold') await new Promise<void>(resolve => pending.push(resolve));
+          controller.enqueue(new Uint8Array([9, 8, 7]));
+          controller.close();
+        },
+      }),
+    }),
+    onError: error => reported.push(error),
+  }));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const download = (uid: string) => fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/projects/p/outputs/o/assets/clip/download`, {
+    headers: { authorization: `Bearer ${uid}` },
+  });
+  try {
+    const first = download('alice');
+    const second = download('alice');
+    while (pending.length < 2) await new Promise(resolve => setTimeout(resolve, 5));
+    const third = await download('alice');
+    assert.equal(third.status, 429);
+    assert.equal(third.headers.get('retry-after'), '5');
+    assert.equal((await third.json() as any).error.code, 'asset_download_busy');
+    while (pending.length) pending.shift()!();
+    assert.deepEqual(new Uint8Array(await (await first).arrayBuffer()), new Uint8Array([9, 8, 7]));
+    assert.deepEqual(new Uint8Array(await (await second).arrayBuffer()), new Uint8Array([9, 8, 7]));
+
+    mode = 'not_found';
+    const missing = await download('alice');
+    assert.equal(missing.status, 404);
+    assert.equal((await missing.json() as any).error.code, 'asset_not_found');
+
+    mode = 'timeout';
+    const timedOut = await download('alice');
+    assert.equal(timedOut.status, 503);
+    assert.equal(timedOut.headers.get('retry-after'), '5');
+    assert.equal((await timedOut.json() as any).error.code, 'service_unavailable');
+
+    mode = 'ok';
+    const recovered = await download('alice');
+    assert.equal(recovered.status, 200);
+    assert.deepEqual(new Uint8Array(await recovered.arrayBuffer()), new Uint8Array([9, 8, 7]));
+    assert.equal(reported.length, 0);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('generation defaults compute real availability and thread availability, and programming bugs map to 500', async () => {
+  const defaults = { get: async () => null, replace: async () => ({}) } as unknown as NonNullable<Parameters<typeof createHandler>[0]['generationDefaults']>;
+  const inactive = await request({
+    verifyToken: async () => ({ uid: 'alice' }),
+    loadGrant: async () => null,
+    generationDefaults: defaults,
+    now: () => now.getTime(),
+  }, '/v1/generation-defaults', 'Bearer alice');
+  assert.equal(inactive.status, 200);
+  assert.equal(inactive.body.data.controls.available, false);
+  assert.equal(inactive.body.data.controls.threadAvailable, false);
+
+  const unconfigured = await request({
+    verifyToken: async () => ({ uid: 'alice' }),
+    loadGrant: async () => grant(),
+    generationDefaults: defaults,
+    generationConfigured: false,
+    now: () => now.getTime(),
+  }, '/v1/generation-defaults', 'Bearer alice');
+  assert.equal(unconfigured.status, 200);
+  assert.equal(unconfigured.body.data.controls.available, false);
+
+  const sharedCredits = await request({
+    verifyToken: async () => ({ uid: 'alice' }),
+    loadGrant: async () => ({
+      status: 'active', startsAt: '2026-10-01T00:00:00Z', expiresAt: '2026-11-01T00:00:00Z',
+      accounting: 'shared_credits', allowancePeriodId: 'period-1',
+      features: [...featureIds], limits: { sourceSeconds: 600, creationCredits: 10 },
+    }),
+    generationDefaults: defaults,
+    now: () => now.getTime(),
+  }, '/v1/generation-defaults', 'Bearer alice');
+  assert.equal(sharedCredits.status, 200);
+  assert.equal(sharedCredits.body.data.controls.available, true);
+  assert.equal(sharedCredits.body.data.controls.threadAvailable, true);
+
+  const bug = await request({
+    verifyToken: async () => ({ uid: 'alice' }),
+    loadGrant: async () => { throw new TypeError('cannot read properties of undefined'); },
+  }, '/v1/capabilities', 'Bearer alice');
+  assert.equal(bug.status, 500);
+  assert.equal(bug.body.error.code, 'internal_error');
+});
+
+test('protocol-relative URLs, chunked empty bodies, non-streaming SSE accept, callback cookie clearing, and shutdown asset aborts behave safely', async () => {
+  const reported: unknown[] = [];
+  const shutdown = new AbortController();
+  let readerCancelled = false;
+  let releaseRead!: () => void;
+  const reading = new Promise<void>(resolve => { releaseRead = resolve; });
+  const server = createServer(createHandler({
+    verifyToken: async () => ({ uid: 'alice' }),
+    loadGrant: async () => grant(),
+    now: () => now.getTime(),
+    shutdown: shutdown.signal,
+    drive: {
+      authorize: async () => ({ authorizationUrl: 'https://example.test/auth' }),
+      complete: async () => { throw Object.assign(new Error('denied'), { status: 400, code: 'drive_consent_denied' }); },
+      status: async () => ({ configured: true, connected: false }),
+      disconnect: async () => ({ configured: true, connected: false, revocation: 'not_needed' }),
+    } as unknown as NonNullable<Parameters<typeof createHandler>[0]['drive']>,
+    generation: { asset: async () => ({ id: 'clip', storagePath: 'clip.mp4', contentType: 'video/mp4' }) } as unknown as Parameters<typeof createHandler>[0]['generation'],
+    readOutputAsset: async () => ({
+      contentType: 'video/mp4',
+      body: new ReadableStream<Uint8Array>({
+        pull() { releaseRead(); return new Promise(() => {}); },
+        async cancel() { await new Promise(resolve => setTimeout(resolve, 10)); readerCancelled = true; },
+      }),
+    }),
+    onError: error => reported.push(error),
+  }));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  const raw = (path: string, method = 'GET', headers: Record<string, string> = {}, body?: string) => new Promise<{ status: number; body: any; setCookie: string | string[] | undefined }>((resolve, reject) => {
+    const req = httpRequest({ host: '127.0.0.1', port, path, method, headers }, res => {
+      const chunks: Buffer[] = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(Buffer.concat(chunks).toString('utf8')), setCookie: res.headers['set-cookie'] }));
+    });
+    req.on('error', reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+  try {
+    const badUrl = await raw('//evil.example/health');
+    assert.equal(badUrl.status, 400);
+    assert.equal(badUrl.body.error.code, 'invalid_request');
+    assert.equal(reported.length, 0);
+
+    const chunkedOk = await raw('/v1/drive/connection/authorize', 'POST', {
+      authorization: 'Bearer alice',
+      accept: 'text/event-stream',
+      'content-type': 'application/json',
+      'transfer-encoding': 'chunked',
+    }, '{}');
+    assert.equal(chunkedOk.status, 200);
+
+    const chunkedNonEmpty = await raw('/v1/drive/connection/authorize', 'POST', {
+      authorization: 'Bearer alice',
+      'content-type': 'application/json',
+      'transfer-encoding': 'chunked',
+    }, '{"extra":1}');
+    assert.equal(chunkedNonEmpty.status, 400);
+
+    const token = 'a'.repeat(43);
+    const failedCallback = await raw(`/v1/drive/connection/callback?state=${token}&error=access_denied`, 'GET', { cookie: `riflo_drive_oauth=${token}` });
+    assert.equal(failedCallback.status, 503);
+    assert.match(String(failedCallback.setCookie), /riflo_drive_oauth=.*Max-Age=0/);
+
+    const downloadPromise = fetch(`http://127.0.0.1:${port}/v1/projects/p/outputs/o/assets/clip/download`, {
+      headers: { authorization: 'Bearer alice' },
+    });
+    await reading;
+    shutdown.abort();
+    const download = await downloadPromise;
+    assert.equal(download.status, 503);
+    assert.equal((await download.json() as any).error.code, 'service_unavailable');
+    assert.equal(readerCancelled, true);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('idempotencyNotCommitted is set only on server-proven post-lookup HttpError rejections', async () => {
+  let projectLookupError: Error | null = null;
+  let projectCreateError: Error | null = null;
+  let generationLookupError: Error | null = null;
+  let generationStartError: Error | null = null;
+
+  const projects = createProjectService({
+    now: () => now.getTime(),
+    store: {
+      lookup: async () => { if (projectLookupError) throw projectLookupError; return null; },
+      lookupRetry: async () => { if (projectLookupError) throw projectLookupError; return null; },
+      get: async () => null,
+      create: async () => { if (projectCreateError) throw projectCreateError; throw new Error('unexpected'); },
+      retry: async () => { if (projectCreateError) throw projectCreateError; throw new Error('unexpected'); },
+    } as unknown as ProjectStore,
+    validateSource: async () => ({ source: 'youtube', videoId: 'abcdefghijk', name: 'Test', mimeType: 'video/mp4', bytes: null, durationSeconds: 30, requiresProbe: true }),
+  });
+
+  const generation = createGenerationService({
+    now: () => now.getTime(),
+    store: {
+      lookup: async () => { if (generationLookupError) throw generationLookupError; return null; },
+      start: async () => { if (generationStartError) throw generationStartError; throw new Error('unexpected'); },
+    } as unknown as GenerationStore,
+  });
+
+  const server = createServer(createHandler({
+    verifyToken: async token => {
+      if (token === 'bad') throw new AuthenticationError();
+      return { uid: 'alice' };
+    },
+    loadGrant: async () => grant(),
+    now: () => now.getTime(),
+    projects,
+    generation,
+    onError: () => {},
+  }));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  const post = async (path: string, { token = 'alice', key = 'idempotent_key_01', body }: { token?: string; key?: string; body?: string } = {}) => {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(key !== undefined ? { 'idempotency-key': key } : {}),
+        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      },
+      ...(body !== undefined ? { body } : {}),
+    });
+    return { status: response.status, body: await response.json() as { error: Record<string, unknown> } };
+  };
+
+  try {
+    // Post-lookup HttpError rejections across all 5 idempotent commands carry idempotencyNotCommitted: true.
+    projectCreateError = new ProjectError(403, 'allowance_exceeded', 'No allowance.');
+    const createDenied = await post('/v1/projects', { body: '{"source":"youtube","videoId":"abcdefghijk"}' });
+    assert.equal(createDenied.status, 403);
+    assert.equal(createDenied.body.error.idempotencyNotCommitted, true);
+
+    const retryMissing = await post('/v1/projects/p1/retry-import');
+    assert.equal(retryMissing.status, 404);
+    assert.equal(retryMissing.body.error.idempotencyNotCommitted, true);
+
+    const restoreMissing = await post('/v1/projects/p1/restore-source');
+    assert.equal(restoreMissing.status, 404);
+    assert.equal(restoreMissing.body.error.idempotencyNotCommitted, true);
+
+    generationStartError = new GenerationError(409, 'generation_in_progress', 'Already running.');
+    const startBusy = await post('/v1/projects/p1/generate', { body: '{"outputs":{"x_posts":1}}' });
+    assert.equal(startBusy.status, 409);
+    assert.equal(startBusy.body.error.idempotencyNotCommitted, true);
+
+    generationStartError = new GenerationError(409, 'transcription_not_failed', 'Not failed.');
+    const retryTx = await post('/v1/projects/p1/retry-transcription');
+    assert.equal(retryTx.status, 409);
+    assert.equal(retryTx.body.error.idempotencyNotCommitted, true);
+
+    // 401 never carries idempotencyNotCommitted.
+    const unauth = await post('/v1/projects', { token: 'bad', body: '{"source":"youtube","videoId":"abcdefghijk"}' });
+    assert.equal(unauth.status, 401);
+    assert.equal(unauth.body.error.idempotencyNotCommitted, undefined);
+
+    // Pre-lookup validation (invalid key) never carries idempotencyNotCommitted.
+    const badKey = await post('/v1/projects', { key: 'short', body: '{"source":"youtube","videoId":"abcdefghijk"}' });
+    assert.equal(badKey.status, 400);
+    assert.equal(badKey.body.error.idempotencyNotCommitted, undefined);
+
+    // 409 request_unresolved and 409 idempotency_conflict never carry idempotencyNotCommitted (pre- or post-lookup).
+    for (const code of ['request_unresolved', 'idempotency_conflict'] as const) {
+      projectLookupError = new ProjectError(409, code, 'Conflict.');
+      const fromLookup = await post('/v1/projects', { body: '{"source":"youtube","videoId":"abcdefghijk"}' });
+      assert.equal(fromLookup.status, 409);
+      assert.equal(fromLookup.body.error.idempotencyNotCommitted, undefined);
+      projectLookupError = null;
+
+      generationStartError = new GenerationError(409, code, 'Conflict during commit.');
+      const fromCommit = await post('/v1/projects/p1/generate', { body: '{"outputs":{"x_posts":1}}' });
+      assert.equal(fromCommit.status, 409);
+      assert.equal(fromCommit.body.error.idempotencyNotCommitted, undefined);
+    }
+
+    // Non-HttpError (500 / 503 ambiguous commit errors) never carry idempotencyNotCommitted.
+    generationStartError = new TypeError('unexpected internal bug');
+    const bug = await post('/v1/projects/p1/generate', { body: '{"outputs":{"x_posts":1}}' });
+    assert.equal(bug.status, 500);
+    assert.equal(bug.body.error.idempotencyNotCommitted, undefined);
+
+    projectCreateError = new Error('DEADLINE_EXCEEDED');
+    const ambiguous = await post('/v1/projects', { body: '{"source":"youtube","videoId":"abcdefghijk"}' });
+    assert.equal(ambiguous.status, 503);
+    assert.equal(ambiguous.body.error.idempotencyNotCommitted, undefined);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });

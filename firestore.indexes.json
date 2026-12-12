@@ -13,12 +13,32 @@
           "order": "ASCENDING"
         }
       ]
+    },
+    {
+      "collectionGroup": "outputs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "feature",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "createdAt",
+          "order": "DESCENDING"
+        }
+      ]
     }
   ],
   "fieldOverrides": [
     {
       "collectionGroup": "trialAbuseRates",
       "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "driveOAuthSessions",
+      "fieldPath": "cleanupAt",
       "ttl": true,
       "indexes": []
     },
@@ -88,7 +108,7 @@
     },
     {
       "collectionGroup": "projects",
-      "fieldPath": "payloadCleanupPending",
+      "fieldPath": "deletedAt",
       "indexes": [
         {
           "order": "ASCENDING",

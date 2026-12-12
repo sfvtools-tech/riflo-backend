@@ -106,3 +106,14 @@ test('unrecognized containers are rejected even if probe output claims a valid v
     await assert.rejects(createSourcePreparer(executable)(join(directory, 'video.mp4'), new AbortController().signal), { code: 'unsupported_video', retryable: false });
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test('packet scan ignores empty pts and dts lines instead of coercing them to zero', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'riflo-packet-empty-test-'));
+  try {
+    const executable = join(directory, 'probe');
+    await writeFile(executable, `#!${process.execPath}\nif(process.argv.includes('-show_packets')){process.stdout.write('1000,1000,1\\n,,1\\nN/A,,1\\n1009,1009,1\\n');}else{process.stdout.write(JSON.stringify({streams:[{codec_type:'video',width:32,height:32,avg_frame_rate:'30/1',r_frame_rate:'30/1'}],format:{duration:'10',format_name:'mov',tags:{major_brand:'isom'}}}));}\n`);
+    await chmod(executable, 0o700);
+    const prepared = await createSourcePreparer(executable)(join(directory, 'video.mp4'), new AbortController().signal, { maxSourceSeconds: 20, maxSourceBytes: 1000 });
+    assert.equal(prepared.durationSeconds, 10);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});

@@ -1,35 +1,31 @@
-import { parentPort, workerData } from 'node:worker_threads';
+import { parentPort } from 'node:worker_threads';
 import { createReadStream } from 'node:fs';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { applicationDefault, initializeApp } from 'firebase-admin/app';
-import { getStorage } from 'firebase-admin/storage';
 import { safeWorkerCode } from '../worker-health.js';
+import { initStorageWorkerBucket, isNumericWorkerCode, storageFailure, type StorageBucket, type StorageIORequest, type StorageIOResponse } from './thread.js';
 
-type Operation = { id: number; op?: string; path: string; body?: unknown; localPath?: string; metadata?: Record<string, unknown> };
-export function serveStorageIO(run: (operation: Operation) => Promise<void>) {
+type IdentifiedStorageIORequest = StorageIORequest & { id: number };
+export function serveStorageIO(run: (operation: IdentifiedStorageIORequest) => Promise<void>) {
   if (!parentPort) throw new Error('Storage I/O requires a worker.');
   const port = parentPort;
+  const send = (response: StorageIOResponse) => port.postMessage(response);
   let busy = false;
   port.on('message', async (message: unknown) => {
-    const value = message as Operation | null;
+    const value = message as IdentifiedStorageIORequest | null;
     if (!value || !Number.isSafeInteger(value.id) || typeof value.path !== 'string') return;
-    if (busy) { port.postMessage({ id: value.id, ok: false, code: 'storage_cleanup_busy' }); return; }
+    if (busy) { send({ id: value.id, ok: false, code: 'storage_cleanup_busy', numericCode: false }); return; }
     busy = true;
-    try { await run(value); port.postMessage({ id: value.id, ok: true }); }
+    try { await run(value); send({ id: value.id, ok: true }); }
     catch (error) {
-      const code = (error as { code?: unknown } | null)?.code;
-      port.postMessage({ id: value.id, ok: false, code: safeWorkerCode(error), numericCode: typeof code === 'number' && Number.isSafeInteger(code) });
+      send({ id: value.id, ok: false, code: safeWorkerCode(error), numericCode: isNumericWorkerCode(error) });
     }
     finally { busy = false; }
   });
 }
-export function serveStorageDeletion(remove: (path: string) => Promise<void>) {
-  serveStorageIO(async operation => remove(operation.path));
-}
 
-export function storageOperation(bucket: ReturnType<ReturnType<typeof getStorage>['bucket']>) {
-  return async (operation: Operation) => {
+export function storageOperation(bucket: StorageBucket) {
+  return async (operation: IdentifiedStorageIORequest) => {
     // Keep a live, empty barrier: delayed create-only uploads must never find an absent path.
     if (operation.op === 'fence') {
       await bucket.file(operation.path).save(Buffer.alloc(0), {
@@ -38,12 +34,12 @@ export function storageOperation(bucket: ReturnType<ReturnType<typeof getStorage
       });
       return;
     }
-    if (operation.op !== 'upload') throw Object.assign(new Error('invalid_storage_operation'), { code: 'invalid_storage_operation' });
-    const source = operation.localPath ? createReadStream(operation.localPath)
+    if (operation.op !== 'upload') throw storageFailure('invalid_storage_operation');
+    const source = 'localPath' in operation ? createReadStream(operation.localPath)
       : operation.body instanceof Uint8Array ? Readable.from([operation.body])
-        : Readable.fromWeb(operation.body as import('node:stream/web').ReadableStream);
+        : Readable.fromWeb(operation.body);
     let transferredBytes = 0, lastProgress = 0;
-    const report = () => { parentPort?.postMessage({ id: operation.id, transferredBytes }); lastProgress = Date.now(); };
+    const report = () => { parentPort?.postMessage({ id: operation.id, transferredBytes } satisfies StorageIOResponse); lastProgress = Date.now(); };
     // Counts bytes handed to the SDK, not bytes acknowledged by Cloud Storage.
     const meter = new Transform({ transform(chunk: Buffer, _encoding, callback) {
       transferredBytes += chunk.length;
@@ -56,9 +52,5 @@ export function storageOperation(bucket: ReturnType<ReturnType<typeof getStorage
   };
 }
 
-if (workerData?.rifloStorageIO === true && workerData.projectId && workerData.bucketName) {
-  const app = initializeApp({ projectId: workerData.projectId, credential: applicationDefault() });
-  const bucket = getStorage(app).bucket(workerData.bucketName);
-  bucket.storage.retryOptions.autoRetry = false;
-  serveStorageIO(storageOperation(bucket));
-}
+const bucket = initStorageWorkerBucket('rifloStorageIO');
+if (bucket) serveStorageIO(storageOperation(bucket));

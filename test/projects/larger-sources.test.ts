@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { createSourcePreparer } from '../../src/projects/adapters.js';
 import { createAudioExtractor } from '../../src/generation/audio.js';
 import { createVideoRenderer } from '../../src/generation/video.js';
+import { shortVideoLimits } from '../../src/generation/config.js';
 import { sourcePlanLimits, sourceAudioBytes } from '../../src/access/source-limits.js';
 import type { Project } from '../../src/projects/service.js';
 import type { GenerationClaim } from '../../src/generation/service.js';
@@ -42,7 +43,7 @@ test('a tiny one-hour source keeps its full timeline, extracts full bounded audi
     } finally { await audio.cleanup(); }
     let uploaded = false;
     const renderer = createVideoRenderer({ ffmpegPath: process.env.FFMPEG_PATH!, ffprobePath: process.env.FFPROBE_PATH!, readSource: () => createReadStream(path), storage: {
-      uploadFile: async (_storage, local) => { assert.ok(Math.abs(await duration(local) - 10) <= 0.1); uploaded = true; }, remove: async () => undefined,
+      uploadFile: async (_storage, local) => { const rendered = await duration(local); assert.ok(rendered >= 9.9 && rendered <= 10 + 2 * shortVideoLimits.maxCutPaddingSeconds + 0.1); uploaded = true; }, remove: async () => undefined,
     } });
     const transcript = { text: 'This is the late excerpt.', words: [{ text: 'This', start: 3500, end: 3501 }, { text: 'excerpt.', start: 3509, end: 3510 }] };
     const assets = await renderer({ status: 'ok', segments: [{ startSeconds: 3500, endSeconds: 3510 }] }, { project, slot: { id: 'late-clip' }, attempt: 1 } as GenerationClaim, transcript, signal());

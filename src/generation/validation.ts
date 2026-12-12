@@ -1,10 +1,14 @@
 import { shortVideoSentences, transcriptWordSeparators, type VideoSentenceRow } from './short-video-source.js';
 /// <reference lib="es2024.string" />
 import twitterText from 'twitter-text';
-import { GenerationError, type LongFormContent, type Transcript, type CarouselContent, type XThreadContent } from './service.js';
-import { carouselLimits, carouselTextLimits, longFormLimits, shortVideoLimits } from './config.js';
+import { isRecord } from '../shared/id.js';
+import { GenerationError, type LongFormContent, type SuggestedMoment, type Transcript, type XThreadContent } from './service.js';
+import { carouselLimits, carouselTextLimits, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, threadLimits, transcriptLimits } from './config.js';
 import type { ValidationIssue, LengthViolation } from './diagnostics.js';
-import { validateControlsWindow, type ControlsSnapshot, type FormatControls } from './controls.js';
+import { isValidRange, validateControlsWindow, type ControlsSnapshot, type ThreadControls } from './controls.js';
+
+const forbiddenMarkup = /<[^>]+>|!\[|\]\(|https?:\/\/|www\.|```|\u0000/i;
+const forbiddenSlideMarkup = /[\x00-\x09\x0b-\x1f\x7f-\u009f]|\*\*|__|^#{1,6}\s/m;
 
 function invalid(message: string, validation: ValidationIssue, code = 'invalid_generated_output') {
   const error = new GenerationError(502, code, message);
@@ -96,8 +100,8 @@ export function prepareShortVideoSelection(value: unknown, transcript: Transcrip
 
 function checkShortVideo(value: unknown, transcript: Transcript, actualDurationSeconds: number, checkTranscript: boolean, controls?: ControlsSnapshot) {
   if (controls?.sourceWindow) validateControlsWindow(controls, actualDurationSeconds);
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid('The clip selection is invalid.', { reason: 'invalid_shape', field: 'segments' });
-  const plan = value as Record<string, unknown>;
+  if (!isRecord(value)) throw invalid('The clip selection is invalid.', { reason: 'invalid_shape', field: 'segments' });
+  const plan = value;
   const legacy = Object.keys(plan).length === 3 && Object.hasOwn(plan, 'status') && Object.hasOwn(plan, 'startSeconds') && Object.hasOwn(plan, 'endSeconds');
   if (!legacy && (Object.keys(plan).length !== 2 || !Object.hasOwn(plan, 'status') || !Array.isArray(plan.segments))) throw invalid('The clip selection is invalid.', { reason: 'invalid_shape', field: 'segments' });
   // Saved single-range plans predate the segment list; normalize only at this boundary.
@@ -107,19 +111,18 @@ function checkShortVideo(value: unknown, transcript: Transcript, actualDurationS
     throw new GenerationError(422, 'insufficient_source', 'The source does not contain a suitable clip.');
   }
   if (plan.status !== 'ok') throw invalid('The clip selection is invalid.', { reason: 'invalid_status', field: 'status' });
-  const maxSegments = controls?.formats.short_videos?.editing === 'continuous' ? 1 : 3;
+  const maxSegments = controls?.formats.short_videos?.editing === 'continuous' ? 1 : shortVideoLimits.maxSegments;
   if (segments.length < 1 || segments.length > maxSegments) throw invalid('The clip selection does not match the accepted editing choice.', { reason: 'item_count', field: 'segments', actual: segments.length, limit: maxSegments });
   if (!Number.isFinite(actualDurationSeconds) || actualDurationSeconds <= 0) throw invalid('The clip selection is invalid.', { reason: 'invalid_source_duration', field: 'sourceDuration' });
   if (checkTranscript) transcript = validateTranscript(transcript, actualDurationSeconds);
   let previousEnd = -1;
   let previousWord = -1;
   const selectedSegments = segments.map((value, index) => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid('The clip selection is invalid.', { reason: 'invalid_shape', field: 'segment', index });
-    const segment = value as Record<string, unknown>;
-    const { startSeconds, endSeconds } = segment;
-    if (Object.keys(segment).length !== 2 || typeof startSeconds !== 'number' || typeof endSeconds !== 'number' || !Number.isFinite(startSeconds) || !Number.isFinite(endSeconds) || startSeconds < 0 || endSeconds <= startSeconds || endSeconds > actualDurationSeconds) throw invalid('The clip ranges must be within the source and in their original order.', { reason: 'invalid_timestamps', field: 'segment', index });
-    const start = startSeconds;
-    const end = endSeconds;
+    if (!isRecord(value)) throw invalid('The clip selection is invalid.', { reason: 'invalid_shape', field: 'segment', index });
+    const { startSeconds, endSeconds } = value;
+    if (Object.keys(value).length !== 2 || !isValidRange(startSeconds, endSeconds, actualDurationSeconds)) throw invalid('The clip ranges must be within the source and in their original order.', { reason: 'invalid_timestamps', field: 'segment', index });
+    const start = startSeconds as number;
+    const end = endSeconds as number;
     const window = controls?.sourceWindow;
     if (window && (start < window.startSeconds || end > window.endSeconds)) throw invalid('The selected clip must stay inside the source window.', { reason: 'invalid_timestamps', field: 'segment', index }, 'source_window_conflict');
     if (start < previousEnd) throw invalid('The clip ranges must be within the source and in their original order.', { reason: 'out_of_order', field: 'segment', index });
@@ -147,29 +150,28 @@ function checkShortVideo(value: unknown, transcript: Transcript, actualDurationS
 }
 
 export function validateShortPost(value: unknown, feature: 'x_posts' | 'linkedin_posts') {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid('The generated post did not match the required format.', { reason: 'invalid_shape', field: 'post' });
-  const content = value as Record<string, unknown>;
-  if (Object.keys(content).length !== 2 || !['ok', 'insufficient_source'].includes(content.status as string) || typeof content.text !== 'string') throw invalid('The generated post did not match the required format.', { reason: 'invalid_shape', field: 'post' });
-  if (content.status === 'insufficient_source') {
-    if (content.text !== '') throw invalid('An insufficient source response must not invent content.', { reason: 'insufficient_source_has_content', field: 'text' });
+  if (!isRecord(value)) throw invalid('The generated post did not match the required format.', { reason: 'invalid_shape', field: 'post' });
+  if (Object.keys(value).length !== 2 || !['ok', 'insufficient_source'].includes(value.status as string) || typeof value.text !== 'string') throw invalid('The generated post did not match the required format.', { reason: 'invalid_shape', field: 'post' });
+  if (value.status === 'insufficient_source') {
+    if (value.text !== '') throw invalid('An insufficient source response must not invent content.', { reason: 'insufficient_source_has_content', field: 'text' });
     throw new GenerationError(422, 'insufficient_source', 'The source does not contain enough material for this post.');
   }
-  return validatePost({ text: content.text }, feature);
+  return checkPost(value.text, feature);
 }
 
 export function validatePost(value: unknown, feature: 'x_posts' | 'linkedin_posts') {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 1 || typeof (value as { text?: unknown }).text !== 'string') throw invalid('The generated post did not match the required format.', { reason: 'invalid_shape', field: 'post' });
-  return checkPost(value, feature);
+  if (!isRecord(value) || Object.keys(value).length !== 1 || typeof value.text !== 'string') throw invalid('The generated post did not match the required format.', { reason: 'invalid_shape', field: 'post' });
+  return checkPost(value.text, feature);
 }
 
-function checkPost(value: unknown, feature: 'x_posts' | 'linkedin_posts', lengths?: GenerationError[]) {
-  if (!value || typeof value !== 'object' || typeof (value as { text?: unknown }).text !== 'string') throw invalid('The generated post did not match the required format.', { reason: 'invalid_shape', field: 'post' });
-  const text = (value as { text: string }).text.trim().normalize('NFC');
+function checkPost(raw: unknown, feature: 'x_posts' | 'linkedin_posts', lengths?: GenerationError[]) {
+  if (typeof raw !== 'string') throw invalid('The generated post did not match the required format.', { reason: 'invalid_shape', field: 'post' });
+  const text = raw.trim().normalize('NFC');
   if (!text) throw invalid('The generated post does not meet the platform limits.', { reason: 'empty_text', field: 'text' });
   if (text.includes('\u0000') || !text.isWellFormed() || (feature === 'x_posts' && twitterText.hasInvalidCharacters(text))) throw invalid('The generated post does not meet the platform limits.', { reason: 'invalid_characters', field: 'text' });
   if (text.startsWith('```')) throw invalid('The generated post does not meet the platform limits.', { reason: 'unsupported_markup', field: 'text' });
-  const measured = feature === 'x_posts' ? twitterText.parseTweet(text) : { weightedLength: text.length, valid: text.length <= 3000 };
-  const limit = feature === 'x_posts' ? 280 : 3000;
+  const limit = shortPostLimits[feature];
+  const measured = feature === 'x_posts' ? twitterText.parseTweet(text) : { weightedLength: text.length, valid: text.length <= limit };
   if (measured.weightedLength > limit) {
     const error = invalid('The generated post does not meet the platform limits.', { reason: 'character_limit', field: 'text', actual: measured.weightedLength, limit });
     if (lengths) lengths.push(error); else throwLengthErrors([error]);
@@ -178,10 +180,10 @@ function checkPost(value: unknown, feature: 'x_posts' | 'linkedin_posts', length
   return text;
 }
 
-export function validateXThread(value: unknown, settings: FormatControls['x_posts']) {
-  if (!Number.isInteger(settings.maxPosts) || settings.maxPosts! < 2 || settings.maxPosts! > 10 || !['include', 'exclude'].includes(settings.numbering!)) throw new GenerationError(502, 'invalid_generation_controls', 'The accepted thread settings are invalid.');
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid('The thread did not match the required format.', { reason: 'invalid_shape', field: 'post' });
-  const input = value as Record<string, unknown>;
+export function validateXThread(value: unknown, settings: Pick<ThreadControls, 'maxPosts' | 'numbering'>) {
+  if (!Number.isInteger(settings.maxPosts) || settings.maxPosts < threadLimits.minPosts || settings.maxPosts > threadLimits.maxPosts || !['include', 'exclude'].includes(settings.numbering)) throw new GenerationError(502, 'invalid_generation_controls', 'The accepted thread settings are invalid.');
+  if (!isRecord(value)) throw invalid('The thread did not match the required format.', { reason: 'invalid_shape', field: 'post' });
+  const input = value;
   const normalized = Object.hasOwn(input, 'kind') || Object.hasOwn(input, 'numbering');
   const keys = normalized ? ['status', 'kind', 'posts', 'numbering'] : ['status', 'posts'];
   if (Object.keys(input).length !== keys.length || keys.some(key => !Object.hasOwn(input, key)) || !Array.isArray(input.posts) || (normalized && (input.kind !== 'thread' || input.numbering !== settings.numbering))) throw invalid('The thread did not match the required format.', { reason: 'invalid_shape', field: 'post' });
@@ -190,22 +192,22 @@ export function validateXThread(value: unknown, settings: FormatControls['x_post
     throw new GenerationError(422, 'insufficient_source', 'The source does not support a coherent thread.');
   }
   if (input.status !== 'ok') throw invalid('The thread status is invalid.', { reason: 'invalid_status', field: 'status' });
-  if (input.posts.length < 1 || input.posts.length > settings.maxPosts!) throw invalid('The thread exceeds its requested maximum.', { reason: 'item_count', field: 'post', actual: input.posts.length, limit: settings.maxPosts });
+  if (input.posts.length < 1 || input.posts.length > settings.maxPosts) throw invalid('The thread exceeds its requested maximum.', { reason: 'item_count', field: 'post', actual: input.posts.length, limit: settings.maxPosts });
   // A length failure must not hide another field that makes correction ineligible.
   const lengths: GenerationError[] = [];
   const posts = input.posts.map(post => {
-    const text = checkPost({ text: post }, 'x_posts', []);
+    const text = checkPost(post, 'x_posts', []);
     if (/^\d+\/\d+\s/u.test(text)) throw invalid('Thread numbering is added automatically; return unnumbered posts.', { reason: 'unsupported_markup', field: 'text' });
     return text;
   });
   const rendered = posts.map((post, index) => {
     const before = lengths.length;
-    const text = checkPost({ text: settings.numbering === 'include' ? `${index + 1}/${posts.length} ${post}` : post }, 'x_posts', lengths);
+    const text = checkPost(settings.numbering === 'include' ? `${index + 1}/${posts.length} ${post}` : post, 'x_posts', lengths);
     if (lengths.length > before) lengths[before]!.validation!.index = index;
     return text;
   });
   throwLengthErrors(lengths, settings.numbering, posts.length);
-  const content: XThreadContent = { status: 'ok', kind: 'thread', posts, numbering: settings.numbering! };
+  const content: XThreadContent = { status: 'ok', kind: 'thread', posts, numbering: settings.numbering };
   return { content, text: rendered.join('\n\n') };
 }
 
@@ -213,39 +215,40 @@ export function validateTranscript(value: unknown, durationSeconds: number): Tra
   const transcript = value as Transcript | null;
   if (!transcript || typeof transcript.text !== 'string' || !Array.isArray(transcript.words)) throw invalid('The source could not be transcribed into usable text.', { reason: 'invalid_shape', field: 'transcript' }, 'invalid_transcript');
   if (!transcript.text.trim()) throw invalid('The source could not be transcribed into usable text.', { reason: 'empty_text', field: 'text' }, 'invalid_transcript');
-  if (transcript.text.length > 100_000) throw invalid('The source could not be transcribed into usable text.', { reason: 'character_limit', field: 'text', actual: transcript.text.length, limit: 100_000 }, 'invalid_transcript');
-  if (transcript.words.length === 0 || transcript.words.length > 12_000) throw invalid('The source could not be transcribed into usable text.', { reason: 'item_count', field: 'words', actual: transcript.words.length, limit: 12_000 }, 'invalid_transcript');
+  if (transcript.text.length > transcriptLimits.maxCharacters) throw invalid('The source could not be transcribed into usable text.', { reason: 'character_limit', field: 'text', actual: transcript.text.length, limit: transcriptLimits.maxCharacters }, 'invalid_transcript');
+  if (transcript.words.length === 0 || transcript.words.length > transcriptLimits.maxWords) throw invalid('The source could not be transcribed into usable text.', { reason: 'item_count', field: 'words', actual: transcript.words.length, limit: transcriptLimits.maxWords }, 'invalid_transcript');
   let previousStart = -1;
   for (const [index, word] of transcript.words.entries()) {
     if (!word || typeof word.text !== 'string') throw invalid('The transcript timing is invalid.', { reason: 'invalid_shape', field: 'wordText', index }, 'invalid_transcript');
     if (!word.text) throw invalid('The transcript timing is invalid.', { reason: 'empty_text', field: 'wordText', index }, 'invalid_transcript');
-    if (word.text.length > 200) throw invalid('The transcript timing is invalid.', { reason: 'character_limit', field: 'wordText', index, actual: word.text.length, limit: 200 }, 'invalid_transcript');
+    if (word.text.length > transcriptLimits.maxWordCharacters) throw invalid('The transcript timing is invalid.', { reason: 'character_limit', field: 'wordText', index, actual: word.text.length, limit: transcriptLimits.maxWordCharacters }, 'invalid_transcript');
     if (!Number.isFinite(word.start) || !Number.isFinite(word.end) || word.start < previousStart || word.end < word.start || word.start < 0 || word.end > durationSeconds + 1) throw invalid('The transcript timing is invalid.', { reason: 'invalid_timestamps', field: 'wordTiming', index }, 'invalid_transcript');
     previousStart = word.start;
   }
   const result = { text: transcript.text.trim(), words: transcript.words.map(({ text, start, end }) => ({ text, start, end })) };
   const bytes = Buffer.byteLength(JSON.stringify(result));
-  if (bytes > 750_000) throw invalid('The transcript exceeds the supported size.', { reason: 'byte_limit', field: 'transcript', actual: bytes, limit: 750_000 }, 'invalid_transcript');
+  if (bytes > transcriptLimits.maxJsonBytes) throw invalid('The transcript exceeds the supported size.', { reason: 'byte_limit', field: 'transcript', actual: bytes, limit: transcriptLimits.maxJsonBytes }, 'invalid_transcript');
   return result;
 }
 
 export function validateLongForm(value: unknown, feature: 'blogs' | 'newsletters') {
-  const keys = feature === 'blogs' ? ['status', 'title', 'bodyMarkdown'] : ['status', 'subject', 'previewText', 'bodyMarkdown'];
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid('The generated content did not match the required format.', { reason: 'invalid_shape', field: 'bodyMarkdown' });
-  const content = value as Record<string, unknown>;
-  if (Object.keys(content).length !== keys.length || keys.some((key) => typeof content[key] !== 'string') || Object.keys(content).some((key) => !keys.includes(key)) || !['ok', 'insufficient_source'].includes(content.status as string)) throw invalid('The generated content did not match the required format.', { reason: 'invalid_shape', field: 'bodyMarkdown' });
-  const fields = keys.filter((key) => key !== 'status');
-  if (content.status === 'insufficient_source') {
-    if (fields.some((key) => content[key] !== '')) throw invalid('An insufficient source response must not invent content.', { reason: 'insufficient_source_has_content', field: 'bodyMarkdown' });
+  const fields = longFormFields[feature];
+  const keys: readonly string[] = ['status', ...fields];
+  if (!isRecord(value)) throw invalid('The generated content did not match the required format.', { reason: 'invalid_shape', field: 'bodyMarkdown' });
+  if (Object.keys(value).length !== keys.length || keys.some((key) => typeof value[key] !== 'string') || Object.keys(value).some((key) => !keys.includes(key)) || !['ok', 'insufficient_source'].includes(value.status as string)) throw invalid('The generated content did not match the required format.', { reason: 'invalid_shape', field: 'bodyMarkdown' });
+  if (value.status === 'insufficient_source') {
+    if (fields.some((key) => value[key] !== '')) throw invalid('An insufficient source response must not invent content.', { reason: 'insufficient_source_has_content', field: 'bodyMarkdown' });
     throw new GenerationError(422, 'insufficient_source', 'The source does not contain enough material for this format.');
   }
-  const normalized = Object.fromEntries(keys.map((key) => [key, (content[key] as string).trim().normalize('NFC')])) as Record<string, string>;
+  const normalized = Object.fromEntries(keys.map((key) => [key, (value[key] as string).trim().normalize('NFC')])) as Record<string, string>;
   const body = normalized.bodyMarkdown!;
   const limits = longFormLimits[feature];
   const wordCount = body.split(/\s+/u).filter(Boolean).length;
-  for (const field of fields as Array<'title' | 'subject' | 'previewText' | 'bodyMarkdown'>) {
-    if (!normalized[field]) throw invalid('The generated content exceeds the format limits or contains unsupported markup.', { reason: 'empty_text', field });
-    if (/<[^>]+>|!\[|\]\(|https?:\/\/|www\.|\u0000/i.test(normalized[field]!)) throw invalid('The generated content exceeds the format limits or contains unsupported markup.', { reason: 'unsupported_markup', field });
+  for (const field of fields) {
+    const text = normalized[field]!;
+    if (!text.isWellFormed()) throw invalid('The generated content contains invalid characters.', { reason: 'invalid_characters', field });
+    if (!text) throw invalid('The generated content exceeds the format limits or contains unsupported markup.', { reason: 'empty_text', field });
+    if (forbiddenMarkup.test(text)) throw invalid('The generated content exceeds the format limits or contains unsupported markup.', { reason: 'unsupported_markup', field });
   }
   const lengths: GenerationError[] = [];
   if (body.length > limits.maxCharacters) lengths.push(invalid('The generated content exceeds the format limits or contains unsupported markup.', { reason: 'character_limit', field: 'bodyMarkdown', actual: body.length, limit: limits.maxCharacters }));
@@ -264,30 +267,106 @@ export function validateLongForm(value: unknown, feature: 'blogs' | 'newsletters
 
 export function validateCarousel(value: unknown, controls?: ControlsSnapshot) {
   const limits = carouselTextLimits(controls?.formats.carousels?.density);
-  const plan = value as CarouselContent | null;
-  if (!plan || typeof plan !== 'object' || Array.isArray(plan) || Object.keys(plan).length !== 2 || !['ok', 'insufficient_source'].includes(plan.status) || !Array.isArray(plan.slides)) throw invalid('The carousel plan did not match the required format.', { reason: 'invalid_shape', field: 'slides' });
-  if (plan.status === 'insufficient_source') {
-    if (plan.slides.length !== 0) throw invalid('An insufficient source response must not invent slides.', { reason: 'insufficient_source_has_content', field: 'slides', actual: plan.slides.length, limit: 0 });
+  if (!isRecord(value) || Object.keys(value).length !== 2 || !['ok', 'insufficient_source'].includes(value.status as string) || !Array.isArray(value.slides)) throw invalid('The carousel plan did not match the required format.', { reason: 'invalid_shape', field: 'slides' });
+  if (value.status === 'insufficient_source') {
+    if (value.slides.length !== 0) throw invalid('An insufficient source response must not invent slides.', { reason: 'insufficient_source_has_content', field: 'slides', actual: value.slides.length, limit: 0 });
     throw new GenerationError(422, 'insufficient_source', 'The source cannot support enough useful slides.');
   }
-  if (plan.slides.length < carouselLimits.minSlides || plan.slides.length > carouselLimits.maxSlides) throw invalid('The carousel must contain five to ten slides.', { reason: 'item_count', field: 'slides', actual: plan.slides.length, limit: plan.slides.length < carouselLimits.minSlides ? carouselLimits.minSlides : carouselLimits.maxSlides });
+  if (value.slides.length < carouselLimits.minSlides || value.slides.length > carouselLimits.maxSlides) throw invalid('The carousel must contain five to ten slides.', { reason: 'item_count', field: 'slides', actual: value.slides.length, limit: value.slides.length < carouselLimits.minSlides ? carouselLimits.minSlides : carouselLimits.maxSlides });
   // A length failure must not hide another field that makes correction ineligible.
   const lengths: GenerationError[] = [];
-  const slides = plan.slides.map((slide, index) => {
-    if (!slide || typeof slide !== 'object' || Array.isArray(slide) || Object.keys(slide).length !== 2 || typeof slide.title !== 'string' || typeof slide.body !== 'string') throw invalid('The slide content is invalid.', { reason: 'invalid_shape', field: 'slides', index });
+  const slides = value.slides.map((slide, index) => {
+    if (!isRecord(slide) || Object.keys(slide).length !== 2 || typeof slide.title !== 'string' || typeof slide.body !== 'string') throw invalid('The slide content is invalid.', { reason: 'invalid_shape', field: 'slides', index });
     const title = slide.title.trim().normalize('NFC');
     const body = slide.body.trim().normalize('NFC');
-    const unsupported = /<[^>]+>|[\x00-\x1f\x7f]|https?:\/\/|www\.|!\[|\]\(|```|\*\*|__|^#{1,6}\s/m;
     for (const [field, text, characters, words] of [['slideTitle', title, limits.titleCharacters, limits.titleWords], ['slideBody', body, limits.bodyCharacters, limits.bodyWords]] as const) {
       if (!text.isWellFormed()) throw invalid('The slide text contains invalid characters.', { reason: 'invalid_characters', field, index });
       if (!text) throw invalid('The slide text exceeds the supported limits.', { reason: 'empty_text', field, index });
       if (text.length > characters) lengths.push(invalid('The slide text exceeds the supported limits.', { reason: 'character_limit', field, index, actual: text.length, limit: characters }));
       const count = text.split(/\s+/u).length;
       if (count > words) lengths.push(invalid('The slide text exceeds the supported limits.', { reason: 'word_limit', field, index, actual: count, limit: words }));
-      if (unsupported.test(text)) throw invalid('The slide text exceeds the supported limits.', { reason: 'unsupported_markup', field, index });
+      if (forbiddenMarkup.test(text) || forbiddenSlideMarkup.test(text) || (field === 'slideTitle' && text.includes('\n'))) throw invalid('The slide text exceeds the supported limits.', { reason: 'unsupported_markup', field, index });
     }
     return { title, body };
   });
   throwLengthErrors(lengths);
   return { content: { status: 'ok' as const, slides }, text: slides.map((slide, index) => `${index + 1}. ${slide.title}\n${slide.body}`).join('\n\n') };
+}
+
+const momentTextFields = [
+  ['title', suggestedMomentLimits.titleCharacters],
+  ['hook', suggestedMomentLimits.hookCharacters],
+  ['payoff', suggestedMomentLimits.payoffCharacters],
+  ['summary', suggestedMomentLimits.summaryCharacters],
+] as const;
+
+function cleanMomentText(value: unknown, maxCharacters: number): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim().normalize('NFC');
+  if (!text || text.length > maxCharacters || !text.isWellFormed() || text.includes('\n') || forbiddenMarkup.test(text) || forbiddenSlideMarkup.test(text)) return null;
+  return text;
+}
+
+export function validateSuggestedMoments(
+  value: unknown,
+  transcript: Transcript,
+  actualDurationSeconds: number,
+  boundaries?: ReturnType<typeof shortVideoBoundaries>,
+): SuggestedMoment[] {
+  const items = Array.isArray(value) ? value : isRecord(value) && Array.isArray(value.moments) ? value.moments : null;
+  if (!items || !items.length || !Number.isFinite(actualDurationSeconds) || actualDurationSeconds < suggestedMomentLimits.minSeconds) return [];
+  const allowed = boundaries ?? shortVideoBoundaries(transcript, actualDurationSeconds);
+  const starts = new Set(allowed.startSeconds);
+  const ends = new Set(allowed.endSeconds);
+  const candidates: Array<Omit<SuggestedMoment, 'id'>> = [];
+  for (const item of items) {
+    if (!isRecord(item)) continue;
+    const startSeconds = item.startSeconds;
+    const endSeconds = item.endSeconds;
+    if (typeof startSeconds !== 'number' || typeof endSeconds !== 'number' || !starts.has(startSeconds) || !ends.has(endSeconds)) continue;
+    if (!isValidRange(startSeconds, endSeconds, actualDurationSeconds)) continue;
+    const span = endSeconds - startSeconds;
+    if (span < suggestedMomentLimits.minSeconds - 1e-9 || span > suggestedMomentLimits.maxSeconds + 1e-9) continue;
+    const fields = Object.fromEntries(momentTextFields.map(([field, limit]) => [field, cleanMomentText(item[field], limit)]));
+    if (Object.values(fields).some(text => text === null)) continue;
+    candidates.push({
+      title: fields.title!,
+      hook: fields.hook!,
+      payoff: fields.payoff!,
+      summary: fields.summary!,
+      startSeconds,
+      endSeconds,
+    });
+  }
+  candidates.sort((left, right) => left.startSeconds - right.startSeconds || left.endSeconds - right.endSeconds);
+  const kept: SuggestedMoment[] = [];
+  for (const candidate of candidates) {
+    const previous = kept[kept.length - 1];
+    if (previous && candidate.startSeconds < previous.endSeconds) continue;
+    kept.push({ id: `moment-${kept.length + 1}`, ...candidate });
+    if (kept.length >= suggestedMomentLimits.maxCount) break;
+  }
+  return kept;
+}
+
+export function readSavedMoments(value: unknown): SuggestedMoment[] | undefined {
+  if (!Array.isArray(value) || !value.length) return undefined;
+  const moments: SuggestedMoment[] = [];
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(item.id)) continue;
+    if (typeof item.startSeconds !== 'number' || typeof item.endSeconds !== 'number' || !Number.isFinite(item.startSeconds) || !Number.isFinite(item.endSeconds) || item.startSeconds < 0 || item.endSeconds <= item.startSeconds) continue;
+    const fields = Object.fromEntries(momentTextFields.map(([field, limit]) => [field, cleanMomentText(item[field], limit)]));
+    if (Object.values(fields).some(text => text === null)) continue;
+    moments.push({
+      id: item.id,
+      title: fields.title!,
+      hook: fields.hook!,
+      payoff: fields.payoff!,
+      summary: fields.summary!,
+      startSeconds: item.startSeconds,
+      endSeconds: item.endSeconds,
+    });
+    if (moments.length >= suggestedMomentLimits.maxCount) break;
+  }
+  return moments.length ? moments : undefined;
 }

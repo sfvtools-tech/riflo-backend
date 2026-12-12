@@ -144,7 +144,7 @@ test('one correction reuses private source data and reports both calls without c
   assert.deepEqual(result.usage.textCalls?.map(call => call.purpose), ['create', 'length_repair']);
   assert.equal(result.usage.inputTokens, 200);
   assert.equal(result.usage.outputTokens, 40);
-  const rates = { model: config.textModel, capturedAt: 'fixture', inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheWriteMicrosPerMillion: 0, transcriptionMicrosPerMinute: null };
+  const rates = { model: config.textModel, inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheWriteMicrosPerMillion: 0, transcriptionMicrosPerMinute: null };
   assert.equal(estimateCost(result.usage, rates, 'generate').amountMicros, 240);
   assert.deepEqual(result.usage.textCalls!.map(call => estimateCost(call.usage, rates, 'generate').amountMicros), [120, 120]);
   assert.equal(estimateCost({ ...result.usage, outputTokens: null }, rates, 'generate').amountMicros, null);

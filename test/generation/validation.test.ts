@@ -56,9 +56,29 @@ test('generation stays unconfigured without keys and never assumes missing rates
   assert.equal(config.rates.inputMicrosPerMillion, 2_000_000);
   assert.equal(config.rates.cacheWriteMicrosPerMillion, null);
   assert.ok(Object.values(readGenerationConfig({ ...env, ANTHROPIC_TEXT_MODEL: 'custom-model' })!.rates).every((rate) => rate === null));
-  for (const additions of [{ ANTHROPIC_TEXT_MODEL: '../../model' }, { GENERATION_STAGE_TIMEOUT_MS: '0' }, { GENERATION_MAX_OUTPUT_TOKENS: '9000' }, { ANTHROPIC_INPUT_MICROS_PER_MILLION: '-1' }]) {
+  for (const additions of [
+    { ANTHROPIC_TEXT_MODEL: '../../model' },
+    { ANTHROPIC_TEXT_MODEL: '   ' },
+    { FFMPEG_PATH: 'ffmpeg' },
+    { GENERATION_STAGE_TIMEOUT_MS: '0' },
+    { GENERATION_STAGE_TIMEOUT_MS: '   ' },
+    { GENERATION_MAX_OUTPUT_TOKENS: '9000' },
+    { ANTHROPIC_INPUT_MICROS_PER_MILLION: '-1' },
+    { ANTHROPIC_INPUT_MICROS_PER_MILLION: '   ' },
+    { DEEPGRAM_MICROS_PER_MINUTE: '   ' },
+  ]) {
     assert.throws(() => readGenerationConfig({ ...env, ...additions }));
   }
+  const trimmed = readGenerationConfig({
+    ANTHROPIC_API_KEY: '  test-key  ',
+    DEEPGRAM_API_KEY: '  deepgram-key  ',
+    FFMPEG_PATH: '  /test/ffmpeg  ',
+    ANTHROPIC_TEXT_MODEL: '  claude-sonnet-5-5  ',
+  })!;
+  assert.equal(trimmed.anthropicKey, 'test-key');
+  assert.equal(trimmed.deepgramKey, 'deepgram-key');
+  assert.equal(trimmed.ffmpegPath, '/test/ffmpeg');
+  assert.equal(trimmed.textModel, 'claude-sonnet-5-5');
 });
 
 test('generation selection enforces the batch limits advertised by capabilities', () => {
@@ -100,6 +120,7 @@ test('validation failures identify the rule without retaining private content', 
   check(() => validateLongForm({ status: 'ok', title: 'Title', bodyMarkdown: `${'word '.repeat(1200)}extra` }, 'blogs'), { reason: 'word_limit', field: 'bodyMarkdown', actual: 1201, limit: 1200 });
   check(() => validateLongForm({ status: 'ok', subject: 's'.repeat(101), previewText: 'Preview', bodyMarkdown: 'Body' }, 'newsletters'), { reason: 'character_limit', field: 'subject', actual: 101, limit: 100 });
   check(() => validateLongForm({ status: 'ok', title: 'Title', bodyMarkdown: `<b>${privateText}</b>` }, 'blogs'), { reason: 'unsupported_markup', field: 'bodyMarkdown' });
+  check(() => validateLongForm({ status: 'ok', title: 'Title', bodyMarkdown: `\`\`\`\n${privateText}\n\`\`\`` }, 'blogs'), { reason: 'unsupported_markup', field: 'bodyMarkdown' });
   check(() => validateCarousel({ status: 'ok', slides: [] }), { reason: 'item_count', field: 'slides', actual: 0, limit: 5 });
   const slides = Array.from({ length: 5 }, () => ({ title: 'Title', body: 'Body' }));
   check(() => validateCarousel({ status: 'ok', slides: [{ title: 'Title', body: 'x'.repeat(241) }, ...slides.slice(1)] }), { reason: 'character_limit', field: 'slideBody', index: 0, actual: 241, limit: 240 });

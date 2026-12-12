@@ -50,7 +50,7 @@ async function setup(credits: number) {
   const generations = createGenerationStore(db);
   const usage = account.collection('allowances').doc(grantPeriod(grant));
   const imported = async (importedAt = now + 2) => {
-    const project = await imports.create({ uid, id: randomUUID(), key: randomUUID(), now: importedAt - 2, input: { fileId: 'source-file' }, source: { fileId: 'source-file', name: 'source.mp4', mimeType: 'video/mp4', bytes: 9, durationSeconds: 30, requiresProbe: true } });
+    const project = await imports.create({ uid, id: randomUUID(), key: randomUUID(), now: importedAt - 2, input: { source: 'drive', fileId: 'source-file' }, source: { fileId: 'source-file', name: 'source.mp4', mimeType: 'video/mp4', bytes: 9, durationSeconds: 30, requiresProbe: true } });
     const claim = await imports.claim('importer', importedAt - 1, 1000) ?? await imports.claim('importer', importedAt - 1, 1000);
     assert.ok(claim);
     assert.equal(claim.project.id, project.id);
@@ -87,10 +87,9 @@ test('catalogue and shared grant validation keep stable identity separate from m
   assert.equal(capability.operationalLimits.maxSourceBytes, 2 * 1024 ** 3);
 });
 
-test('counter validation preserves legacy fractions and fails closed for malformed active meters', () => {
+test('counter validation requires integer meters and fails closed for malformed active meters', () => {
   const counters = emptyCounters();
-  counters.reserved.sourceSeconds = 1.25;
-  assert.equal(readCounters(counters, true).reserved.sourceSeconds, 1.25);
+  assert.throws(() => readCounters({ ...counters, reserved: { ...counters.reserved, sourceSeconds: 1.25 } }, true));
   for (const invalid of [NaN, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
     assert.throws(() => readCounters({ ...counters, consumed: { ...counters.consumed, creationCredits: invalid } }, true));
   }
@@ -348,8 +347,12 @@ test('malformed shared slot snapshots never authorize a provider call', local, a
       const { id, batch } = await accepted();
       batch.slots[0]!.charge!.credits = credits;
       await db.collection('accounts').doc(uid).collection('projects').doc(id).collection('generation').doc('batch').update({ slots: batch.slots });
-      // Fail closed before claiming provider work; malformed historical charges cannot be inferred.
-      await assert.rejects(generations.claim('invalid-worker', now + 6, 1000), /Invalid accepted credit charge/);
+      // Fail closed and retire the poisoned batch before claiming provider work so the worker never spins forever.
+      assert.equal(await generations.claim('invalid-worker', now + 6, 1000), null);
+      const retired = (await db.collection('accounts').doc(uid).collection('projects').doc(id).collection('generation').doc('batch').get()).data();
+      assert.equal(retired?.status, 'failed');
+      assert.equal(retired?.errorCode, 'corrupt_slot_charge');
+      assert.equal((await db.collection('generationJobs').doc(`${id}-${batch.id}`).get()).exists, false);
     });
   }
 });

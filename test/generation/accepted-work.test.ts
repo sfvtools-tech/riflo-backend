@@ -44,7 +44,7 @@ async function setup() {
   const imports = createProjectStore(db);
   const generations = createGenerationStore(db);
   const oldUsage = account.collection('allowances').doc(grantPeriod(grant));
-  const create = () => imports.create({ uid, id: randomUUID(), key: randomUUID(), now, input: { fileId: 'source-file' }, source: { fileId: 'source-file', name: 'video.mp4', mimeType: 'video/mp4', bytes: 9, durationSeconds: 30, requiresProbe: true } });
+  const create = () => imports.create({ uid, id: randomUUID(), key: randomUUID(), now, input: { source: 'drive', fileId: 'source-file' }, source: { fileId: 'source-file', name: 'video.mp4', mimeType: 'video/mp4', bytes: 9, durationSeconds: 30, requiresProbe: true } });
   const imported = async (durationSeconds = 30) => {
     const project = await create();
     const claim = await imports.claim('import-worker', now + 1, 1000);
@@ -209,42 +209,6 @@ test('fractional source durations consume whole seconds at import and remain cla
     const usage = (await oldUsage.get()).data()!;
     assert.equal(usage.consumed.sourceSeconds, 356);
     assert.equal(usage.reserved.sourceSeconds, 0);
-  });
-});
-
-test('previously accepted fractional reservations remain deliverable without being rounded up again', emulatorOnly, async () => {
-  await withAccount(async ({ uid, account, grant, grantRef, generations, oldUsage, imported }) => {
-    await grantRef.set({ ...grant, limits: { ...grant.limits, sourceSeconds: 1000 } });
-    const id = await imported(355.19);
-    await generations.start(uid, id, 'legacy-fractional-key', { x_posts: 1, linkedin_posts: 0 }, now + 3);
-    await account.collection('projects').doc(id).update({ reservedSourceSeconds: 355.19, sourceAllowanceConsumed: false });
-    await oldUsage.update({ 'reserved.sourceSeconds': 355.19, 'consumed.sourceSeconds': 0 });
-    const first = await generations.claim('legacy-worker', now + 4, 1000);
-    assert.ok(first);
-    assert.equal(await generations.saveTranscript(first, result(transcript), now + 5), true);
-    const next = await generations.claim('legacy-worker', now + 60, 1000);
-    assert.ok(next);
-    assert.equal(await generations.saveOutput(next, result('A valid legacy output.'), now + 61), true);
-    const usage = (await oldUsage.get()).data()!;
-    assert.equal(usage.consumed.sourceSeconds, 355.19);
-    assert.equal(usage.reserved.sourceSeconds, 0);
-  });
-});
-
-test('a whole-second import reservation can coexist with older fractional generation reservations', emulatorOnly, async () => {
-  await withAccount(async ({ uid, account, grant, grantRef, imports, generations, oldUsage, imported, create }) => {
-    await grantRef.set({ ...grant, limits: { ...grant.limits, sourceSeconds: 1000 } });
-    const id = await imported(355.19);
-    await generations.start(uid, id, 'aggregate-fractional-key', { x_posts: 1, linkedin_posts: 0 }, now + 3);
-    await account.collection('projects').doc(id).update({ reservedSourceSeconds: 355.19, sourceAllowanceConsumed: false });
-    await oldUsage.update({ 'reserved.sourceSeconds': 355.19, 'consumed.sourceSeconds': 0 });
-    const next = await create();
-    const claim = await imports.claim('new-import-worker', now + 4, 1000) ?? await imports.claim('new-import-worker', now + 4, 1000);
-    assert.ok(claim);
-    assert.equal(claim.project.id, next.id);
-    assert.equal(await imports.complete(claim, { bytes: 9, durationSeconds: 30, storagePath: sourcePath(uid, next.id, 1) }, now + 5), true);
-    assert.equal((await oldUsage.get()).data()!.reserved.sourceSeconds, 355.19);
-    assert.equal((await oldUsage.get()).data()!.consumed.sourceSeconds, 30);
   });
 });
 

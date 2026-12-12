@@ -10,7 +10,10 @@ const paid = (plan: 'lower' | 'higher') => transitionLifecycle(trial(), { type: 
 
 test('source caps follow active paid authorization independently of trial-first funding and next plan', () => {
   assert.deepEqual(resolveSourceLimits(null, now), sourcePlanLimits.trial);
+  assert.deepEqual(resolveSourceLimits(null, now, false), legacySourceLimits);
+  assert.equal(buildCapabilities(null, now, [], false).operationalLimits.maxSourceBytes, legacySourceLimits.maxSourceBytes);
   assert.deepEqual(resolveSourceLimits(trial(), now), sourcePlanLimits.trial);
+  assert.deepEqual(resolveSourceLimits(trial(), now, false), sourcePlanLimits.trial);
   for (const plan of ['lower', 'higher'] as const) {
     const record = paid(plan);
     assert.deepEqual(resolveSourceLimits(record, now), sourcePlanLimits[plan]);
@@ -25,14 +28,16 @@ test('source caps follow active paid authorization independently of trial-first 
     record.paid!.grant.expiresAt = new Date(now + 3000).toISOString();
     assert.deepEqual(resolveSourceLimits(record, now + 1000), sourcePlanLimits.trial);
   }
-  assert.deepEqual(resolveSourceLimits({ ...trial(), withdrawn: true }, now), legacySourceLimits);
+  assert.deepEqual(resolveSourceLimits({ ...trial(), withdrawnAt: new Date(now).toISOString() }, now), legacySourceLimits);
   assert.deepEqual(resolveSourceLimits(trial(), now + 7 * 86400000), legacySourceLimits);
   assert.deepEqual(resolveSourceLimits(trial().trial, now), legacySourceLimits, 'manual grants cannot infer a paid tier from allowance totals');
 });
 
 test('historical caps stay fixed and corrupt explicit accepted caps fail closed', () => {
   assert.deepEqual(acceptedSourceLimits({}), legacySourceLimits);
-  for (const value of [null, {}, [], { maxSourceSeconds: 3601, maxSourceBytes: 1 }, { maxSourceSeconds: 1, maxSourceBytes: 6000000001 }, { maxSourceSeconds: 1.5, maxSourceBytes: 1 }, { ...sourcePlanLimits.higher, injected: true }]) assert.throws(() => acceptedSourceLimits({ sourceLimits: value as any }));
+  for (const value of [null, {}, [], { maxSourceSeconds: 7201, maxSourceBytes: 1 }, { maxSourceSeconds: 1, maxSourceBytes: 6 * 1024 ** 3 + 1 }, { maxSourceSeconds: 1.5, maxSourceBytes: 1 }, { ...sourcePlanLimits.higher, injected: true }]) assert.throws(() => acceptedSourceLimits({ sourceLimits: value as any }));
+  const historical = { maxSourceSeconds: 5400, maxSourceBytes: 6_000_000_000 };
+  assert.deepEqual(acceptedSourceLimits({ sourceLimits: historical }), historical);
   const snapshot = { ...sourcePlanLimits.higher };
   assert.deepEqual(acceptedSourceLimits({ sourceLimits: snapshot }), snapshot);
   assert.equal(sourceAudioBytes(snapshot), 115264000);

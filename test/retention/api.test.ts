@@ -39,7 +39,7 @@ test('actual paid output producers expose finite private HTTP contracts through 
   try {
     await lifecycle.transition(uid, randomUUID(), { type: 'activate_paid', expectedRevision: 0, plan: 'lower', periodId: randomUUID(), startsAt: new Date(clock).toISOString(), expiresAt: new Date(paidEnd).toISOString() });
     const id = randomUUID();
-    await projects.create({ uid, id, key: randomUUID(), now: ++clock, input: { fileId: 'fixture-source' }, source: { fileId: 'fixture-source', name: 'Private source', mimeType: 'video/mp4', bytes: 9, durationSeconds: 30, requiresProbe: true } });
+    await projects.create({ uid, id, key: randomUUID(), now: ++clock, input: { source: 'drive', fileId: 'fixture-source' }, source: { fileId: 'fixture-source', name: 'Private source', mimeType: 'video/mp4', bytes: 9, durationSeconds: 30, requiresProbe: true } });
     const intake = (await projects.claim('api-importer', ++clock, 60_000))!;
     const source = { bytes: 9, durationSeconds: 30, storagePath: sourcePath(uid, id, intake.attempt), sourceSha256: 'a'.repeat(64) };
     const transcription = (await store.claimImport!(intake, source, ++clock))!;

@@ -251,7 +251,7 @@ test('disconnect invalidates callbacks already exchanging tokens and keeps other
   assert.equal((await fixture.drive.status('alice')).connected, false);
   assert.equal((await fixture.drive.status('bob')).connected, true);
   assert.deepEqual(await fixture.drive.disconnect('bob'), { connected: false, revocation: 'revoked' });
-  assert.deepEqual(fixture.revoked, ['bob-token']);
+  assert.deepEqual(fixture.revoked, ['private-refresh-token', 'bob-token']);
 });
 
 test('expired subscribers can disconnect even when Google revocation fails', async () => {
@@ -299,6 +299,14 @@ test('Drive configuration is optional but complete configuration requires safe r
     assert.throws(() => readDriveConfig({ ...env, GOOGLE_DRIVE_REDIRECT_URI: uri }));
   }
   assert.equal(readDriveConfig({ ...env, NODE_ENV: 'development', GOOGLE_DRIVE_REDIRECT_URI: 'http://localhost/v1/drive/connection/callback' })?.secureCookie, false);
+  const trimmed = readDriveConfig({
+    NODE_ENV: 'production',
+    GOOGLE_DRIVE_CLIENT_ID: `  ${config.clientId}  `,
+    GOOGLE_DRIVE_CLIENT_SECRET: `  ${config.clientSecret}  `,
+    GOOGLE_DRIVE_REDIRECT_URI: `  ${config.redirectUri}  `,
+    DRIVE_TOKEN_ENCRYPTION_KEY: `  ${key}  `,
+  });
+  assert.deepEqual(trimmed, config);
 });
 
 test('Google adapter requests only per-file offline access and exchanges with PKCE', async () => {

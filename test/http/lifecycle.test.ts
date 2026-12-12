@@ -73,7 +73,7 @@ test('malformed, revoked, expired and withdrawn accounts cannot use trial prepar
 });
 
 test('inactive and unstarted accounts retain project and usage reads without activating trial', async () => {
-  const project: Project = { id: 'saved-project', uid: 'alice', status: 'source_expired', input: { fileId: 'source-file' }, source: { fileId: 'source-file', name: 'Saved source', mimeType: 'video/mp4', bytes: 9, durationSeconds: 30, requiresProbe: false }, createdAt: now - 1000, updatedAt: now, deadline: now + 1000, sourceExpiresAt: now, storagePath: null, attempts: 1, errorCode: null, period: 'saved-period', reservedSourceSeconds: 0 };
+  const project: Project = { id: 'saved-project', uid: 'alice', status: 'source_expired', input: { source: 'drive', fileId: 'source-file' }, source: { fileId: 'source-file', name: 'Saved source', mimeType: 'video/mp4', bytes: 9, durationSeconds: 30, requiresProbe: false }, createdAt: now - 1000, updatedAt: now, deadline: now + 1000, sourceExpiresAt: now, storagePath: null, attempts: 1, errorCode: null, period: 'saved-period', reservedSourceSeconds: 0 };
   const saved = publicProject(project, now);
   const usage = { limits: {}, reserved: {}, consumed: {}, remaining: {} };
   const unexpected = async (): Promise<never> => assert.fail('A read must not invoke a command');

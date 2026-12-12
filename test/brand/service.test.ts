@@ -36,11 +36,11 @@ test('brand validation rejects malformed values before saving and accepts exact 
   const { service, saved } = fixture();
   const bounds = { name: 120, description: 2000, audience: 1000, voice: 1000, language: 80, spelling: 80, writingExample: 8000 };
   const invalid: unknown[] = [null, [], 'profile', 1, { uid: 'bob' }, { owner: 'bob' }, { unknown: true },
-    { name: null }, { name: 3 }, { name: 'bad\u0000value' }, { writingExample: 'bad\u007fvalue' },
+    { name: null }, { name: 3 }, { name: 'bad\u0000value' }, { name: 'lone\uD800surrogate' }, { writingExample: 'bad\u007fvalue' },
     { avoidPhrases: 'one' }, { avoidPhrases: [1] }, { avoidPhrases: [null] },
     { avoidPhrases: ['x'.repeat(121)] }, { avoidPhrases: Array(31).fill('x') },
     { colours: ['red'] }, { colours: ['#123'] }, { colours: ['#12345678'] }, { colours: ['#GGGGGG'] },
-    { colours: Array(9).fill('#123456') }, { fonts: Array(6).fill('Font') }, { fonts: ['x'.repeat(101)] },
+    { colours: Array(9).fill('#123456') }, { fonts: ['Inter', 'Poppins'] }, { fonts: ['NotInCatalog'] }, { fonts: ['x'.repeat(101)] },
     { fonts: [false] }, { colours: null }, { fonts: {} },
     ...Object.entries(bounds).map(([field, max]) => ({ [field]: 'x'.repeat(max + 1) })),
   ];
@@ -50,13 +50,15 @@ test('brand validation rejects malformed values before saving and accepts exact 
   assert.equal(saved.size, 0);
   const atLimit = Object.fromEntries(Object.entries(bounds).map(([field, max]) => [field, 'x'.repeat(max)]));
   assert.deepEqual(await service.replace('alice', atLimit), atLimit);
-  await service.replace('alice', { avoidPhrases: Array(30).fill('x'.repeat(120)), colours: Array(8).fill('#123456'), fonts: Array(5).fill('x'.repeat(100)) });
+  await service.replace('alice', { avoidPhrases: Array(30).fill('x'.repeat(120)), colours: Array(8).fill('#123456'), fonts: ['Plus Jakarta Sans'] });
 });
 
-test('saved internal metadata is excluded from brand reads', async () => {
+test('saved internal metadata, invalid fields and unlisted/excess fonts are dropped leniently on brand reads', async (context) => {
+  const warnings = context.mock.method(console, 'warn', () => {});
   const service = createBrandService({
-    read: async () => ({ name: 'Example', privateToken: 'never-return', uid: 'other' }) as BrandProfile,
+    read: async () => ({ name: 'Example', voice: 42, fonts: ['Comic Sans', 'Inter', 'Poppins'], privateToken: 'never-return', uid: 'other' }) as unknown as BrandProfile,
     save: async () => { throw Error('Read must not write.'); },
   });
-  assert.deepEqual(await service.get('alice'), { name: 'Example' });
+  assert.deepEqual(await service.get('alice'), { name: 'Example', fonts: ['Inter'] });
+  assert.ok(warnings.mock.calls.some(call => String(call.arguments[1]).includes('brand.stored_fields_dropped')));
 });

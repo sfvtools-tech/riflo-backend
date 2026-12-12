@@ -35,7 +35,7 @@ async function fixture() {
     return lifecycle.transition(uid, randomUUID(), { type, expectedRevision: current?.revision ?? 0, plan: 'lower', periodId: randomUUID(), startsAt: iso(clock), expiresAt: iso(endsAt) });
   };
   const imported = async () => {
-    const project = await projects.create({ uid, id: randomUUID(), key: randomUUID(), now: tick(), input: { fileId: 'fixture-source' }, source: { fileId: 'fixture-source', name: 'Private original', mimeType: 'video/mp4', bytes: 9, durationSeconds: 30, requiresProbe: true } });
+    const project = await projects.create({ uid, id: randomUUID(), key: randomUUID(), now: tick(), input: { source: 'drive', fileId: 'fixture-source' }, source: { fileId: 'fixture-source', name: 'Private original', mimeType: 'video/mp4', bytes: 9, durationSeconds: 30, requiresProbe: true } });
     const claim = await projects.claim('retention-importer', tick(), 60_000);
     assert.ok(claim);
     assert.equal(claim.project.id, project.id);

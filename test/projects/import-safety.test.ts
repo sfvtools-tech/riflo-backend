@@ -52,7 +52,14 @@ test('failed scratch cleanup cannot replace a completed result or original failu
     if (fail) await assert.rejects(operation(), error => error === original);
     else assert.equal(await operation(), 'committed-storage-path');
   }
-  assert.deepEqual(warnings, [['[worker] source_scratch_cleanup_failed'], ['[worker] source_scratch_cleanup_failed']]);
+  assert.equal(warnings.length, 2);
+  for (const args of warnings) {
+    assert.equal(args[0], '[worker]');
+    const payload = JSON.parse(String(args[1])) as Record<string, unknown>;
+    assert.equal(payload.event, 'source.scratch_cleanup_failed');
+    assert.equal(payload.code, 'unknown');
+    assert.ok(!JSON.stringify(args).includes('secret-local-path'));
+  }
   t.mock.method(console, 'warn', () => { throw Error('logging failed'); });
   await cleanupSourceScratch('secret-local-path', remove);
 });

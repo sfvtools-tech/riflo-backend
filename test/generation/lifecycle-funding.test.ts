@@ -170,7 +170,7 @@ async function setup() {
   const paidRef = account.collection('allowances').doc('shared-paid_period_0001');
   const imports = createProjectStore(db);
   const generations = createGenerationStore(db);
-  const create = (key: string = randomUUID(), seconds = 50) => imports.create({ uid, id: randomUUID(), key, now: now + 1, input: { fileId: 'source-file' }, source: { fileId: 'source-file', name: 'source.mp4', mimeType: 'video/mp4', bytes: 9, durationSeconds: seconds, requiresProbe: true } });
+  const create = (key: string = randomUUID(), seconds = 50) => imports.create({ uid, id: randomUUID(), key, now: now + 1, input: { source: 'drive', fileId: 'source-file' }, source: { fileId: 'source-file', name: 'source.mp4', mimeType: 'video/mp4', bytes: 9, durationSeconds: seconds, requiresProbe: true } });
   const seedRemainders = async (trialSeconds: number, trialCredits: number, paidSeconds = 18000, paidCredits = 120) => {
     const trialUsage = emptyCounters(), paidUsage = emptyCounters();
     trialUsage.consumed.sourceSeconds = 2700 - trialSeconds;
@@ -453,7 +453,7 @@ for (const succeeds of [true, false]) {
     try {
       let paid = await lifecycle.transition(uid, randomUUID(), { type: 'activate_paid', expectedRevision: 0, plan: 'lower', periodId: randomUUID(), startsAt: iso(clock), expiresAt: iso(clock + 30 * day) });
       const imported = async (at: number) => {
-        const project = await imports.create({ uid, id: randomUUID(), key: randomUUID(), now: at, input: { fileId: 'source' }, source: { fileId: 'source', name: 'Video', mimeType: 'video/mp4', bytes: 9, durationSeconds: 30, requiresProbe: true } });
+        const project = await imports.create({ uid, id: randomUUID(), key: randomUUID(), now: at, input: { source: 'drive', fileId: 'source' }, source: { fileId: 'source', name: 'Video', mimeType: 'video/mp4', bytes: 9, durationSeconds: 30, requiresProbe: true } });
         const claim = (await imports.claim('importer', at + 1, 1000))!;
         const source = { bytes: 9, durationSeconds: 30, sourceSha256: 'a'.repeat(64), storagePath: `accounts/${uid}/projects/${project.id}/source/attempt-${claim.attempt}.video` };
         const transcription = (await generations.claimImport!(claim, source, at + 2))!;

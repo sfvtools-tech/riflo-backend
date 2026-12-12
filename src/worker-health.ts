@@ -1,7 +1,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-export type WorkerFields = Partial<Record<'projectId' | 'batchId' | 'slotId' | 'stage' | 'attempt' | 'worked' | 'status' | 'code' | 'iteration' | 'elapsedMilliseconds' | 'phase' | 'validationReason' | 'validationField' | 'backlog' | 'dueAgeMilliseconds', string | number | boolean>>;
-const fieldNames = new Set(['projectId', 'batchId', 'slotId', 'stage', 'attempt', 'worked', 'status', 'code', 'iteration', 'elapsedMilliseconds', 'phase', 'validationReason', 'validationField', 'backlog', 'dueAgeMilliseconds']);
+const fieldNames = [
+  'projectId', 'batchId', 'slotId', 'stage', 'attempt', 'worked', 'status', 'code',
+  'iteration', 'elapsedMilliseconds', 'phase', 'validationReason', 'validationField',
+  'backlog', 'dueAgeMilliseconds',
+] as const;
+export type WorkerFields = Partial<Record<(typeof fieldNames)[number], string | number | boolean>>;
+const allowedFieldNames = new Set<string>(fieldNames);
+export const safeWorkerCodePattern = /^[a-zA-Z0-9_/-]{1,60}$/;
+export const workerValuePattern = /^[a-zA-Z0-9_ /.-]{1,100}$/;
 type Pending = { parent?: symbol; phase: string; fields: WorkerFields; started: number; expectedMilliseconds: number; reported: boolean };
 const context = new AsyncLocalStorage<{ pending: Map<symbol, Pending>; parent?: symbol }>();
 
@@ -9,18 +16,32 @@ export function safeWorkerCode(error: unknown) {
   try {
     const code = (error as { code?: unknown } | null)?.code;
     if (typeof code === 'number' && Number.isSafeInteger(code)) return String(code);
-    if (typeof code === 'string' && /^[a-zA-Z0-9_/-]{1,60}$/.test(code)) return code;
+    if (typeof code === 'string' && safeWorkerCodePattern.test(code)) return code;
   } catch { /* Logging must preserve the original error. */ }
   return 'unknown';
 }
 
-export function workerEvent(event: string, fields: WorkerFields = {}, level: 'info' | 'warn' | 'error' = 'info') {
+export function emitWorkerLog(
+  prefix: string,
+  event: string,
+  fields: Record<string, unknown>,
+  level: 'info' | 'warn' | 'error' = 'info',
+  allowedKeys?: ReadonlySet<string>,
+) {
   try {
-    const safe = Object.fromEntries(Object.entries(fields).filter(([key, value]) => fieldNames.has(key) && (
-      typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value)
-      || typeof value === 'string' && /^[a-zA-Z0-9_ /.-]{1,100}$/.test(value))));
-    console[level]('[worker]', JSON.stringify({ at: new Date().toISOString(), event, ...safe }));
+    const safe = Object.fromEntries(Object.entries(fields).filter(([key, value]) =>
+      (!allowedKeys || allowedKeys.has(key)) && (
+        typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value)
+        || typeof value === 'string' && workerValuePattern.test(value))));
+    console[level](prefix, JSON.stringify({ at: new Date().toISOString(), event, ...safe }));
   } catch { /* Operational output must not change processing. */ }
+}
+
+let defaultLogPrefix = '[worker]';
+export function setLogPrefix(prefix: string) { defaultLogPrefix = prefix; }
+
+export function workerEvent(event: string, fields: WorkerFields = {}, level: 'info' | 'warn' | 'error' = 'info') {
+  emitWorkerLog(defaultLogPrefix, event, fields, level, allowedFieldNames);
 }
 
 export async function withWorkerHealth(run: () => Promise<void>, signal: AbortSignal) {

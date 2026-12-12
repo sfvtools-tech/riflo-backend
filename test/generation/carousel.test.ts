@@ -39,11 +39,14 @@ test('carousel plans require five to ten bounded plain-text slides and one outpu
     invalid.slides[0]!.title = title;
     assert.throws(() => validateCarousel(invalid));
   }
-  for (const body of ['x'.repeat(241), 'word '.repeat(46), '[link](/path)', '![asset](image.png)', 'body\u0000text']) {
+  for (const body of ['x'.repeat(241), 'word '.repeat(46), '[link](/path)', '![asset](image.png)', 'body\u0000text', 'body\u0085text']) {
     const invalid = plan();
     invalid.slides[0]!.body = body;
     assert.throws(() => validateCarousel(invalid));
   }
+  const multiline = plan();
+  multiline.slides[0]!.body = 'First short line.\nSecond short line.';
+  assert.equal(validateCarousel(multiline).content.slides[0]!.body, 'First short line.\nSecond short line.');
   assert.deepEqual(parseSelection({ carousels: 1 }), { x_posts: 0, linkedin_posts: 0, carousels: 1 });
   assert.throws(() => parseSelection({ carousels: 2 }));
 });
@@ -82,6 +85,33 @@ test('an aborted carousel does not upload any images', async () => {
   const fixture = createRenderFixture();
   const controller = new AbortController();
   controller.abort();
-  await assert.rejects(fixture.render(plan(), claim(), controller.signal));
+  await assert.rejects(fixture.render(plan(), claim(), controller.signal), { code: 'generation_interrupted', retryable: true });
   assert.equal(fixture.uploads(), 0);
+});
+
+test('carousel footer uses brand name with XML escaping and fits max-length names without overflowing', async () => {
+  const withBrand = (name?: string) => ({
+    ...claim(),
+    batch: name === undefined ? undefined : { brand: { status: 'applied', writingStatus: 'none', visualStatus: 'applied', profile: { name } } },
+  }) as GenerationClaim;
+
+  const noBrand = createRenderFixture();
+  const noBrandAssets = await noBrand.render(plan(), withBrand(undefined), new AbortController().signal);
+  const specialBrand = createRenderFixture();
+  const specialAssets = await specialBrand.render(plan(), withBrand('A & B <Co>'), new AbortController().signal);
+  const longBrand = createRenderFixture();
+  const longAssets = await longBrand.render(plan(), withBrand('W'.repeat(120)), new AbortController().signal);
+
+  const noBrandSlide = noBrand.images.get(noBrandAssets[0]!.storagePath)!;
+  const specialSlide = specialBrand.images.get(specialAssets[0]!.storagePath)!;
+  const longSlide = longBrand.images.get(longAssets[0]!.storagePath)!;
+
+  for (const bytes of [noBrandSlide, specialSlide, longSlide]) {
+    const metadata = await sharp(bytes).metadata();
+    assert.equal(metadata.format, 'png');
+    assert.equal(metadata.width, 1080);
+    assert.equal(metadata.height, 1080);
+  }
+  assert.notEqual(Buffer.compare(noBrandSlide, specialSlide), 0, 'Brand name must visibly render in the slide footer.');
+  assert.notEqual(Buffer.compare(noBrandSlide, longSlide), 0, 'Long brand name must visibly render truncated in the slide footer.');
 });

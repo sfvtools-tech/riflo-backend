@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseBrandRequest, resolveGenerationBrand, type GenerationBrandContext } from '../../src/brand/generation.js';
+import { audienceContext, parseBrandRequest, resolveGenerationBrand, writingBrandProfile, type GenerationBrandContext } from '../../src/brand/generation.js';
 import { createGenerationService, type GenerationBatch, type GenerationStore } from '../../src/generation/service.js';
 import { generationRequestFingerprint } from '../../src/generation/firestore.js';
 
@@ -13,14 +13,18 @@ test('writing overrides are normalized, bounded and distinguish clearing from in
 });
 
 test('saved defaults combine with one-time choices and failures never force setup', async () => {
-  const saved = { name: 'Example', audience: 'Creators', voice: 'Warm', colours: ['#ffffff'] };
+  const saved = { name: 'Example', audience: 'Creators', voice: 'Warm', colours: ['#ffffff'], fonts: ['Inter'] };
   const read = async (uid: string) => { assert.equal(uid, 'alice'); return saved; };
-  assert.deepEqual(await resolveGenerationBrand(parseBrandRequest({ mode: 'saved', overrides: { voice: '', audience: 'Teachers' } }), true, read, 'alice'), { status: 'applied', profile: { name: 'Example', audience: 'Teachers' } });
+  assert.deepEqual(await resolveGenerationBrand(parseBrandRequest({ mode: 'saved', overrides: { voice: '', audience: 'Teachers' } }), read, 'alice'), { status: 'applied', writingStatus: 'applied', visualStatus: 'applied', profile: { name: 'Example', audience: 'Teachers', colours: ['#ffffff'], fonts: ['Inter'] } });
   assert.equal(saved.voice, 'Warm');
-  assert.deepEqual(await resolveGenerationBrand({ mode: 'none' }, true, async () => assert.fail('Must bypass lookup'), 'alice'), { status: 'none' });
-  assert.deepEqual(await resolveGenerationBrand({ mode: 'saved' }, false, async () => assert.fail('Videos do not use writing style'), 'alice'), { status: 'not_applicable' });
-  assert.deepEqual(await resolveGenerationBrand({ mode: 'saved' }, true, async () => null, 'alice'), { status: 'none' });
-  assert.deepEqual(await resolveGenerationBrand({ mode: 'saved' }, true, async () => { throw Error('private'); }, 'alice'), { status: 'unavailable' });
+  const noneWithVisual = await resolveGenerationBrand({ mode: 'none' }, read, 'alice');
+  assert.deepEqual(noneWithVisual, { status: 'applied', writingStatus: 'none', visualStatus: 'applied', profile: { name: 'Example', colours: ['#ffffff'], fonts: ['Inter'] } });
+  assert.equal(writingBrandProfile(noneWithVisual), undefined);
+  assert.equal(audienceContext(noneWithVisual), undefined);
+  assert.deepEqual(await resolveGenerationBrand({ mode: 'none' }, async () => ({ voice: 'Warm' }), 'alice'), { status: 'none', writingStatus: 'none', visualStatus: 'none' });
+  assert.deepEqual(await resolveGenerationBrand({ mode: 'none' }, async () => { throw Error('private'); }, 'alice'), { status: 'unavailable', writingStatus: 'unavailable', visualStatus: 'unavailable' });
+  assert.deepEqual(await resolveGenerationBrand({ mode: 'saved' }, async () => null, 'alice'), { status: 'none', writingStatus: 'none', visualStatus: 'none' });
+  assert.deepEqual(await resolveGenerationBrand({ mode: 'saved' }, async () => { throw Error('private'); }, 'alice'), { status: 'unavailable', writingStatus: 'unavailable', visualStatus: 'unavailable' });
 });
 
 test('fingerprints preserve legacy requests and include normalized explicit preferences', () => {
@@ -42,7 +46,7 @@ test('accepted preferences are snapshotted and replay does not consult a changed
   const profile = { voice: 'Warm', writingExample: 'private sample' };
   const service = createGenerationService({ store, readBrand: async uid => { assert.equal(uid, 'alice'); reads++; return profile; } });
   const first = await service.start('alice', 'project', { outputs: { x_posts: 1 } }, 'request-key');
-  assert.deepEqual(first.brand, { status: 'applied' });
+  assert.deepEqual(first.brand, { status: 'applied', writingStatus: 'applied', visualStatus: 'none' });
   assert.doesNotMatch(JSON.stringify(first), /private sample|Warm/);
   profile.voice = 'New voice';
   assert.equal(context!.snapshot.profile!.voice, 'Warm');

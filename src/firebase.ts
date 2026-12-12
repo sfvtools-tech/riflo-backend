@@ -1,6 +1,6 @@
 import { createGenerationDefaultsService, createGenerationDefaultsStore } from './generation/controls.js';
 import { resolveSourceLimits } from './access/source-limits.js';
-import { applicationDefault, initializeApp } from 'firebase-admin/app';
+import { applicationDefault, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import { readStorageFile } from './storage/read.js';
@@ -9,12 +9,11 @@ import { AuthenticationError, type Dependencies } from './http/app.js';
 import { firestoreOperations } from './http/operations.js';
 import { createDriveService } from './sources/drive/service.js';
 import { createDriveCodec } from './sources/drive/tokens.js';
-import { createDriveOAuth } from './sources/drive/google.js';
+import { createDriveFilesGoogle, createDriveOAuth } from './sources/drive/google.js';
 import type { DriveConfig } from './sources/drive/config.js';
 import { createFirebaseDriveStore } from './sources/drive/firestore.js';
 import { createDriveFileService } from './sources/drive/files.js';
-import { createDriveFilesGoogle } from './sources/drive/files-google.js';
-import { createProjectService } from './projects/service.js';
+import { createProjectService, matchesImportReceipt } from './projects/service.js';
 import { createProjectStore } from './projects/firestore.js';
 import { createIntakeWorker } from './projects/worker.js';
 import { createSourceImporter, SourceImportError } from './projects/source.js';
@@ -25,7 +24,7 @@ import { createGenerationService, generationFeatures, GenerationError } from './
 import { createGenerationProviders } from './generation/providers.js';
 import { createGenerationWorker } from './generation/worker.js';
 import { createAudioExtractor } from './generation/audio.js';
-import type { GenerationConfig } from './generation/config.js';
+import { anthropicDefaults, type GenerationConfig } from './generation/config.js';
 import { createVideoRenderer } from './generation/video.js';
 import { createCarouselRenderer } from './generation/carousel.js';
 import { createOutputStorage } from './generation/assets.js';
@@ -36,101 +35,141 @@ import { createBrandStore } from './brand/firestore.js';
 import { createLifecycleStore } from './access/lifecycle-firestore.js';
 import { resolveAccess } from './access/lifecycle.js';
 import { createTrialAbuseStore, trialSubjectKey } from './access/trial-abuse.js';
+import { safeWorkerCode, workerEvent } from './worker-health.js';
 
-function createFirebaseSources(database: () => ReturnType<typeof getFirestore>, driveConfig?: DriveConfig, youtubeConfig?: YouTubeConfig) {
-  const drive = driveConfig ? {
-    store: { read: (uid: string) => createFirebaseDriveStore(database()).read(uid) },
-    codec: createDriveCodec(driveConfig.encryptionKey),
-    google: createDriveFilesGoogle(driveConfig),
-  } : undefined;
+function createDriveContext(store: Pick<ReturnType<typeof createFirebaseDriveStore>, 'read'>, driveConfig: DriveConfig) {
+  const codec = createDriveCodec(driveConfig.encryptionKey);
+  const google = createDriveFilesGoogle(driveConfig);
+  return { store, codec, google, files: createDriveFileService({ store, codec, google }) };
+}
+
+function createFirebaseSources(driveStore: Pick<ReturnType<typeof createFirebaseDriveStore>, 'read'> | undefined, driveConfig?: DriveConfig, youtubeConfig?: YouTubeConfig, drive = driveConfig && driveStore ? createDriveContext(driveStore, driveConfig) : undefined) {
   return createSourceAccess({
     ...(youtubeConfig ? { youtube: createYouTubeSource(youtubeConfig) } : {}),
     ...(drive ? { drive: {
-      validate: createDriveFileService(drive).validate,
+      validate: drive.files.validate,
       ...createDriveSourceAccess(drive),
     } } : {}),
   });
 }
 
-export function createFirebaseDependencies(projectId: string, driveConfig?: DriveConfig, storageBucket?: string, generationConfig?: GenerationConfig, youtubeConfig?: YouTubeConfig, trialEnabled = false, trialAbuseKey?: Buffer): Dependencies {
-  let services: { auth: ReturnType<typeof getAuth>; db: ReturnType<typeof getFirestore> } | undefined;
+function namedApp(projectId: string, name = 'riflo-worker') {
+  const existing = getApps().find(app => app.name === name);
+  if (existing) {
+    if (existing.options.projectId && existing.options.projectId !== projectId) {
+      throw new Error(`Firebase app "${name}" is already initialized for project ${existing.options.projectId}.`);
+    }
+    return existing;
+  }
+  return initializeApp({ projectId, credential: applicationDefault() }, name);
+}
+
+export function createFirebaseDependencies(projectId: string, driveConfig?: DriveConfig, storageBucket?: string, generationConfig?: GenerationConfig, youtubeConfig?: YouTubeConfig, trialEnabled = false, trialAbuseKey?: Buffer, now: () => number = Date.now): Dependencies {
+  const generationConfigured = Boolean(generationConfig && storageBucket);
+  const requireStorageBucket = () => {
+    if (!storageBucket) throw new SourceError(503, 'intake_not_configured', 'Video storage is awaiting setup.');
+  };
+  const sourceAvailability = { drive: { configured: Boolean(driveConfig) }, youtube: { configured: Boolean(youtubeConfig) } };
+  let services: {
+    auth: ReturnType<typeof getAuth>;
+    db: ReturnType<typeof getFirestore>;
+    driveStore: ReturnType<typeof createFirebaseDriveStore>;
+    drive: ReturnType<typeof createDriveService> | undefined;
+    driveFiles: ReturnType<typeof createDriveFileService> | undefined;
+    sources: ReturnType<typeof createSourceAccess>;
+    lifecycleStore: ReturnType<typeof createLifecycleStore>;
+    trialAbuseStore: ReturnType<typeof createTrialAbuseStore>;
+    projectStore: ReturnType<typeof createProjectStore>;
+    outputStorage: ReturnType<typeof createOutputStorage> | undefined;
+    generationDefaults: ReturnType<typeof createGenerationDefaultsService>;
+    brand: ReturnType<typeof createBrandService>;
+    operations: ReturnType<typeof firestoreOperations>;
+    generation: ReturnType<typeof createGenerationService>;
+    projects: ReturnType<typeof createProjectService>;
+  } | undefined;
 
   // Public health checks do not need credentials or a database connection.
   function firebase() {
     if (!services) {
-      const app = initializeApp({ projectId, credential: applicationDefault() }, 'riflo-backend');
-      services = { auth: getAuth(app), db: getFirestore(app) };
+      const app = namedApp(projectId, 'riflo-backend');
+      const auth = getAuth(app);
+      const db = getFirestore(app);
+      const driveStore = createFirebaseDriveStore(db);
+      const driveContext = driveConfig ? createDriveContext(driveStore, driveConfig) : undefined;
+      const drive = driveConfig && driveContext ? createDriveService({
+        store: driveStore,
+        oauth: createDriveOAuth(driveConfig),
+        codec: driveContext.codec,
+      }) : undefined;
+      const driveFiles = driveContext?.files;
+      const sources = createFirebaseSources(driveStore, driveConfig, youtubeConfig, driveContext);
+      const lifecycleStore = createLifecycleStore(db);
+      const trialAbuseStore = createTrialAbuseStore(db, trialAbuseKey);
+      const projectStore = createProjectStore(db, { trialEnabled });
+      const outputStorage = storageBucket ? createOutputStorage(app, storageBucket) : undefined;
+      const generationDefaults = createGenerationDefaultsService(createGenerationDefaultsStore(db));
+      const brand = createBrandService(createBrandStore(db));
+      const operations = firestoreOperations(db);
+      const generation = createGenerationService({
+        readDefaults: uid => generationDefaults.get(uid),
+        readBrand: uid => brand.get(uid),
+        store: createGenerationStore(db, outputStorage, { trialEnabled }),
+        processingConfigured: generationConfigured,
+        now,
+      });
+      const projects = createProjectService({
+        store: projectStore,
+        now,
+        beforeValidateSource: async (uid, input, identity) => {
+          if (identity && identity.uid !== uid) throw new AuthenticationError();
+          requireStorageBucket();
+          const source = 'source' in input ? input.source : 'drive';
+          if (!sources.availability[source].configured) throw new SourceError(503, 'source_not_configured', 'This video source is awaiting setup.');
+          const at = now();
+          if (!trialEnabled && resolveAccess(await lifecycleStore.get(uid), at).lifecycle?.trial.state === 'eligible') return;
+          await trialAbuseStore.prepare(identity ?? { uid }, at, { countCommand: true });
+        },
+        ...(trialEnabled ? { startTrial: async (uid, at, _input, identity) => {
+          const raw = await lifecycleStore.get(uid);
+          // Legacy/manual and paid accounts never acquire an automatic trial.
+          if (resolveAccess(raw, at).lifecycle?.trial.state === 'eligible') await lifecycleStore.startTrial(uid, at, trialSubjectKey(identity ?? { uid }, trialAbuseKey));
+        } } : {}),
+        validateSource: async (uid, input, signal) => {
+          requireStorageBucket();
+          return sources.validate(uid, input, resolveSourceLimits(await lifecycleStore.get(uid), now()), signal);
+        },
+      });
+      services = { auth, db, driveStore, drive, driveFiles, sources, lifecycleStore, trialAbuseStore, projectStore, outputStorage, generationDefaults, brand, operations, generation, projects };
     }
     return services;
   }
 
-  const drive = driveConfig ? createDriveService({
-    store: {
-      begin: (...args) => createFirebaseDriveStore(firebase().db).begin(...args),
-      consume: (...args) => createFirebaseDriveStore(firebase().db).consume(...args),
-      save: (...args) => createFirebaseDriveStore(firebase().db).save(...args),
-      read: (...args) => createFirebaseDriveStore(firebase().db).read(...args),
-      remove: (...args) => createFirebaseDriveStore(firebase().db).remove(...args),
-    },
-    oauth: createDriveOAuth(driveConfig),
-    codec: createDriveCodec(driveConfig.encryptionKey),
-  }) : undefined;
-
-  const driveFiles = driveConfig ? createDriveFileService({
-    store: { read: (...args) => createFirebaseDriveStore(firebase().db).read(...args) },
-    codec: createDriveCodec(driveConfig.encryptionKey),
-    google: createDriveFilesGoogle(driveConfig),
-  }) : undefined;
-
-  const sources = createFirebaseSources(() => firebase().db, driveConfig, youtubeConfig);
-
   return {
-    get generationDefaults() { return createGenerationDefaultsService(createGenerationDefaultsStore(firebase().db)); },
-    get brand() { return createBrandService(createBrandStore(firebase().db)); },
-    get operations() { return firestoreOperations(firebase().db); },
+    get generationDefaults() { return firebase().generationDefaults; },
+    get brand() { return firebase().brand; },
+    get operations() { return firebase().operations; },
     trialEnabled,
+    now,
     async prepareTrialWork(identity, sourceIntake) {
-      if (sourceIntake) await createProjectStore(firebase().db).preflight?.(identity.uid, Date.now());
-      await createTrialAbuseStore(firebase().db, trialAbuseKey).prepare(identity, Date.now(), !sourceIntake);
+      const { projectStore, trialAbuseStore } = firebase();
+      const at = now();
+      if (sourceIntake) await projectStore.preflight?.(identity.uid, at);
+      await trialAbuseStore.prepare(identity, at, { countCommand: !sourceIntake });
     },
-    sourceAvailability: sources.availability,
-    sourceValidation: sources.validate,
-    intakeConfigured: Boolean(storageBucket && Object.values(sources.availability).some(source => source.configured)),
-    implementedFeatures: generationConfig && storageBucket ? generationFeatures : [],
-    generationConfigured: Boolean(generationConfig && storageBucket),
-    get generation() {
-      return createGenerationService({ readDefaults: uid => createGenerationDefaultsService(createGenerationDefaultsStore(firebase().db)).get(uid), readBrand: uid => createBrandService(createBrandStore(firebase().db)).get(uid), store: createGenerationStore(firebase().db, storageBucket ? createOutputStorage(firebase().auth.app, storageBucket) : undefined), processingConfigured: Boolean(generationConfig && storageBucket) });
-    },
-    async readOutputAsset(path) {
-      if (!storageBucket) throw new Error('Output storage is not configured.');
-      return createOutputStorage(firebase().auth.app, storageBucket).read(path);
-    },
-    get projects() {
-      return createProjectService({
-        store: createProjectStore(firebase().db),
-        beforeValidateSource: async (uid, input, identity) => {
-          if (identity && identity.uid !== uid) throw new AuthenticationError();
-          if (!storageBucket) throw new SourceError(503, 'intake_not_configured', 'Video storage is awaiting setup.');
-          const source = 'source' in input ? input.source : 'drive';
-          if (!sources.availability[source].configured) throw new SourceError(503, 'source_not_configured', 'This video source is awaiting setup.');
-          const raw = await createLifecycleStore(firebase().db).get(uid);
-          if (!trialEnabled && resolveAccess(raw, Date.now()).lifecycle?.trial.state === 'eligible') return;
-          await createTrialAbuseStore(firebase().db, trialAbuseKey).prepare(identity ?? { uid }, Date.now(), true);
-        },
-        ...(trialEnabled ? { startTrial: async (uid, now, _input, identity) => {
-          const lifecycle = createLifecycleStore(firebase().db);
-          const raw = await lifecycle.get(uid);
-          // Legacy/manual and paid accounts never acquire an automatic trial.
-          if (resolveAccess(raw, now).lifecycle?.trial.state === 'eligible') await lifecycle.startTrial(uid, now, trialSubjectKey(identity ?? { uid }, trialAbuseKey));
-        } } : {}),
-        validateSource: async (uid, input, signal) => {
-          if (!storageBucket) throw new SourceError(503, 'intake_not_configured', 'Video storage is awaiting setup.');
-          return sources.validate(uid, input, resolveSourceLimits(await createLifecycleStore(firebase().db).get(uid), Date.now()), signal);
-        },
-      });
-    },
-    drive,
-    driveFiles,
+    sourceAvailability,
+    sourceValidation: (uid, input, limits, signal) => firebase().sources.validate(uid, input, limits, signal),
+    intakeConfigured: Boolean(storageBucket && (driveConfig || youtubeConfig)),
+    implementedFeatures: generationConfigured ? generationFeatures : [],
+    generationConfigured,
+    get generation() { return firebase().generation; },
+    ...(storageBucket ? {
+      readOutputAsset: (path: string, signal?: AbortSignal) => firebase().outputStorage!.read(path, signal),
+    } : {}),
+    get projects() { return firebase().projects; },
+    ...(driveConfig ? {
+      get drive() { return firebase().drive; },
+      get driveFiles() { return firebase().driveFiles; },
+    } : {}),
     driveSecureCookie: driveConfig?.secureCookie,
     async verifyToken(token) {
       try {
@@ -142,45 +181,49 @@ export function createFirebaseDependencies(projectId: string, driveConfig?: Driv
       }
     },
     async loadGrant(uid) {
-      return createLifecycleStore(firebase().db).get(uid);
+      return firebase().lifecycleStore.get(uid);
     },
     onError(error) {
       // Provider error messages can contain credentials or private response details.
-      console.error('Backend request failed.', error instanceof Error ? error.name : 'Unknown error');
+      workerEvent('http.request_failed', { code: safeWorkerCode(error) }, 'error');
     },
   };
 }
 
-export function createFirebaseIntakeWorker(projectId: string, driveConfig: DriveConfig | undefined, bucket: string, probePath: string, youtubeConfig?: YouTubeConfig, ffmpegPath = youtubeConfig?.ffmpegPath, generationConfig?: GenerationConfig) {
-  const app = initializeApp({ projectId, credential: applicationDefault() }, 'riflo-worker');
+export function createFirebaseIntakeWorker(projectId: string, driveConfig: DriveConfig | undefined, bucket: string, probePath: string, youtubeConfig?: YouTubeConfig, ffmpegPath = youtubeConfig?.ffmpegPath, generationConfig?: GenerationConfig, now: () => number = Date.now) {
+  const app = namedApp(projectId);
   const db = getFirestore(app);
   const storage = createSourceStorage(app, bucket);
-  const files = createFirebaseSources(() => db, driveConfig, youtubeConfig);
+  const driveStore = driveConfig ? createFirebaseDriveStore(db) : undefined;
+  const files = createFirebaseSources(driveStore, driveConfig, youtubeConfig);
   const store = createProjectStore(db);
   const generationStore = createGenerationStore(db);
   const sourceBucket = boundedStorageBucket(app, bucket);
   const unavailable = async (): Promise<never> => { throw new GenerationError(503, 'transcription_configuration_failed', 'Transcript preparation is not configured.'); };
   const transcription = createGenerationWorker({
     store: generationStore,
+    now,
     providers: generationConfig ? createGenerationProviders({ config: generationConfig, audio: createAudioExtractor({ ffmpegPath: generationConfig.ffmpegPath, readSource: path => readStorageFile(sourceBucket, path) }) }) : { transcribe: unavailable, generate: unavailable },
     ...(generationConfig ? { stageTimeoutMilliseconds: generationConfig.stageTimeoutMilliseconds } : {}),
   });
   return { ...createIntakeWorker({
     store,
+    now,
     importSource: createSourceImporter({
       files, storage, prepare: createSourcePreparer(probePath, ffmpegPath),
       async transcribe(claim, result, signal, localSource) {
         if (!claim.project.preparation || claim.project.importIntent === 'source_restore') return;
-        const generationClaim = await generationStore.claimImport!(claim, result, Date.now());
+        const generationClaim = await generationStore.claimImport!(claim, result, now());
         if (generationClaim) await transcription.runClaim(generationClaim, signal, localSource);
       },
       async checkpoint(claim, result) {
         try {
-          if (await store.checkpointSource!(claim, result, Date.now())) return;
-        } catch {
+          if (await store.checkpointSource!(claim, result, now())) return;
+        } catch (error) {
           // A lost reply may hide a committed receipt. Never delete its source.
           const current = await store.get(claim.project.uid, claim.project.id);
-          if (current?.importUpload && current.importUpload.operationId === claim.project.importOperationId && current.importUpload.storagePath === result.storagePath && current.importUpload.sourceSha256 === result.sourceSha256 && current.importUpload.bytes === result.bytes && current.importUpload.durationSeconds === result.durationSeconds) return;
+          if (matchesImportReceipt(current?.importUpload, claim.project.importOperationId, result)) return;
+          throw error;
         }
         throw new SourceImportError('stale_import', true, result.bytes);
       },
@@ -189,18 +232,19 @@ export function createFirebaseIntakeWorker(projectId: string, driveConfig: Drive
   }), sources: files.availability };
 }
 
-export function createFirebaseGenerationCleanup(projectId: string, bucketName: string) {
-  const app = initializeApp({ projectId, credential: applicationDefault() }, 'riflo-output-cleanup');
+export function createFirebaseGenerationCleanup(projectId: string, bucketName: string, now: () => number = Date.now) {
+  const app = namedApp(projectId);
   const store = createGenerationStore(getFirestore(app), createOutputStorage(app, bucketName));
-  return { cleanup: () => store.cleanup(Date.now()) };
+  return { cleanup: (signal?: AbortSignal) => store.cleanup(now(), signal) };
 }
 
-export function createFirebaseGenerationWorker(projectId: string, config: GenerationConfig, bucketName: string, ffprobePath: string) {
-  const app = initializeApp({ projectId, credential: applicationDefault() }, 'riflo-generation-worker');
+export function createFirebaseGenerationWorker(projectId: string, config: GenerationConfig, bucketName: string, ffprobePath: string, now: () => number = Date.now) {
+  const app = namedApp(projectId);
   const bucket = boundedStorageBucket(app, bucketName);
   const assets = createOutputStorage(app, bucketName);
   return createGenerationWorker({
     store: createGenerationStore(getFirestore(app), assets),
+    now,
     renderCarousel: createCarouselRenderer({ storage: assets }),
     renderVideo: createVideoRenderer({ storage: assets, readSource: (path) => readStorageFile(bucket, path), ffmpegPath: config.ffmpegPath, ffprobePath }),
     deleteAsset: (path) => assets.remove(path),
@@ -209,5 +253,9 @@ export function createFirebaseGenerationWorker(projectId: string, config: Genera
       audio: createAudioExtractor({ ffmpegPath: config.ffmpegPath, readSource: (path) => readStorageFile(bucket, path) }),
     }),
     stageTimeoutMilliseconds: config.stageTimeoutMilliseconds,
+    renderTimeoutMilliseconds: {
+      carousels: anthropicDefaults.carouselRenderTimeoutMilliseconds,
+      short_videos: config.videoRenderTimeoutMilliseconds ?? anthropicDefaults.videoRenderTimeoutMilliseconds,
+    },
   });
 }

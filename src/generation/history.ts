@@ -1,41 +1,61 @@
+import { isRecord, sha256Hex } from '../shared/id.js';
+import { longFormFields } from './config.js';
+import { isValidRange } from './controls.js';
 import type { GeneratedOutput, GenerationFeature, ShortVideoSegment } from './service.js';
-import { createHash } from 'node:crypto';
 
 const normalize = (value: string) => value.trim().normalize('NFC');
 const historyLimits = { items: 12, characters: 8_000, excerptCharacters: 900 };
 
-function clipRanges(data: GeneratedOutput['data']): ShortVideoSegment[] | null {
-  if (!data || typeof data !== 'object') return null;
-  const value = data as unknown as Record<string, unknown>;
-  const ranges = Array.isArray(value.segments) ? value.segments : [{ startSeconds: value.startSeconds, endSeconds: value.endSeconds }];
-  if (!ranges.length || ranges.some(range => !range || typeof range !== 'object' || typeof range.startSeconds !== 'number' || typeof range.endSeconds !== 'number' || !Number.isFinite(range.startSeconds) || !Number.isFinite(range.endSeconds) || range.startSeconds < 0 || range.endSeconds <= range.startSeconds)) return null;
-  return ranges.map(({ startSeconds, endSeconds }) => ({ startSeconds, endSeconds }));
+function clipRanges(data: unknown): ShortVideoSegment[] | null {
+  if (!isRecord(data)) return null;
+  const ranges: unknown[] = Array.isArray(data.segments) ? data.segments : [{ startSeconds: data.startSeconds, endSeconds: data.endSeconds }];
+  if (!ranges.length || ranges.some(range => !isRecord(range) || !isValidRange(range.startSeconds, range.endSeconds))) return null;
+  return ranges.map(range => ({ startSeconds: (range as ShortVideoSegment).startSeconds, endSeconds: (range as ShortVideoSegment).endSeconds }));
 }
 
 export function canonicalOutput(feature: GenerationFeature, output: Pick<GeneratedOutput, 'text' | 'data'>): string | null {
-  if (feature === 'short_videos') {
-    const ranges = clipRanges(output.data);
-    return ranges ? JSON.stringify(ranges) : null;
+  switch (feature) {
+    case 'short_videos': {
+      const ranges = clipRanges(output.data);
+      return ranges ? JSON.stringify(ranges) : null;
+    }
+    case 'x_posts': {
+      if (output.data && 'kind' in output.data && output.data.kind === 'thread') {
+        const posts = output.data.posts;
+        return Array.isArray(posts) && posts.length > 0 && posts.every(post => typeof post === 'string') ? JSON.stringify({ kind: 'thread', posts: posts.map(normalize) }) : null;
+      }
+      return typeof output.text === 'string' ? JSON.stringify(normalize(output.text)) : null;
+    }
+    case 'linkedin_posts':
+      return typeof output.text === 'string' ? JSON.stringify(normalize(output.text)) : null;
+    case 'carousels': {
+      const data: unknown = output.data;
+      if (!isRecord(data) || !Array.isArray(data.slides)) return null;
+      const slides: Array<[string, string]> = [];
+      for (const slide of data.slides) {
+        if (!isRecord(slide) || typeof slide.title !== 'string' || typeof slide.body !== 'string') return null;
+        slides.push([normalize(slide.title), normalize(slide.body)]);
+      }
+      return JSON.stringify(slides);
+    }
+    case 'blogs':
+    case 'newsletters': {
+      const data: unknown = output.data;
+      if (!isRecord(data)) return null;
+      const fields = longFormFields[feature];
+      if (fields.some(field => typeof data[field] !== 'string')) return null;
+      return JSON.stringify(fields.map(field => normalize(data[field] as string)));
+    }
+    default: {
+      const _exhaustive: never = feature;
+      return _exhaustive;
+    }
   }
-  if (feature === 'x_posts' && output.data && 'kind' in output.data && output.data.kind === 'thread') {
-    const posts = output.data.posts;
-    return Array.isArray(posts) && posts.length > 0 && posts.every(post => typeof post === 'string') ? JSON.stringify({ kind: 'thread', posts: posts.map(normalize) }) : null;
-  }
-  if (feature === 'x_posts' || feature === 'linkedin_posts') return typeof output.text === 'string' ? JSON.stringify(normalize(output.text)) : null;
-  const data = output.data as unknown as Record<string, unknown> | undefined;
-  if (!data) return null;
-  if (feature === 'carousels') {
-    if (!Array.isArray(data.slides) || data.slides.some(slide => !slide || typeof slide.title !== 'string' || typeof slide.body !== 'string')) return null;
-    return JSON.stringify(data.slides.map(({ title, body }) => [normalize(title), normalize(body)]));
-  }
-  const fields = feature === 'blogs' ? ['title', 'bodyMarkdown'] : ['subject', 'previewText', 'bodyMarkdown'];
-  if (fields.some(field => typeof data[field] !== 'string')) return null;
-  return JSON.stringify(fields.map(field => normalize(data[field] as string)));
 }
 
 export function outputFingerprint(feature: GenerationFeature, output: Pick<GeneratedOutput, 'text' | 'data'>): string | null {
   const canonical = canonicalOutput(feature, output);
-  return canonical === null ? null : createHash('sha256').update(canonical).digest('hex');
+  return canonical === null ? null : sha256Hex(canonical);
 }
 
 export function priorOutputContext(outputs: readonly GeneratedOutput[], feature: GenerationFeature, now: number) {

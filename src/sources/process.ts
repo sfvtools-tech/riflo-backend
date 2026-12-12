@@ -1,13 +1,25 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
+import { cleanupScratchDirectory, scratchPrefix } from '../shared/scratch.js';
 import type { SourceDownload } from './source.js';
 
+export type SourceProcessErrorCode =
+  | 'source_process_configuration'
+  | 'source_process_interrupted'
+  | 'source_process_output_limit'
+  | 'source_process_failed'
+  | 'source_process_unavailable'
+  | 'source_process_timeout';
+
 export class SourceProcessError extends Error {
-  constructor(public code: string, public reason: 'unavailable' | 'restricted' | 'challenge' | null = null) { super(code); }
+  constructor(public code: SourceProcessErrorCode, public reason: 'unavailable' | 'restricted' | 'challenge' | 'unsupported' | 'too_large' | null = null) { super(code); }
 }
+
+export const spawnErrorCode = (error: NodeJS.ErrnoException): SourceProcessErrorCode =>
+  error.code === 'ENOENT' || error.code === 'EACCES' ? 'source_process_unavailable' : 'source_process_failed';
 export type SourceProcessOptions = {
   executable: string; args: string[]; nodePath: string; ffmpegPath: string;
   signal?: AbortSignal; timeoutMilliseconds: number; maxOutputBytes?: number;
@@ -18,7 +30,7 @@ export async function startSourceProcess(options: SourceProcessOptions): Promise
     throw new SourceProcessError('source_process_configuration');
   }
   options.signal?.throwIfAborted();
-  const directory = await mkdtemp(join(tmpdir(), 'riflo-source-tool-'));
+  const directory = await mkdtemp(join(tmpdir(), `${scratchPrefix}tool-`));
   let child: ChildProcessByStdio<null, Readable, Readable>;
   try {
     child = spawn(options.executable, options.args, {
@@ -29,7 +41,7 @@ export async function startSourceProcess(options: SourceProcessOptions): Promise
       },
     });
   } catch {
-    await rm(directory, { recursive: true, force: true });
+    await cleanupScratchDirectory(directory);
     throw new SourceProcessError('source_process_configuration');
   }
   let failure: SourceProcessError | undefined;
@@ -68,19 +80,26 @@ export async function startSourceProcess(options: SourceProcessOptions): Promise
     if (stderrBytes > 64 * 1024) { stop(new SourceProcessError('source_process_output_limit')); return; }
     stderr += chunk.toString('utf8');
   });
-  child.on('error', () => { failure ??= new SourceProcessError('source_process_unavailable'); });
+  child.on('error', (error: NodeJS.ErrnoException) => { failure ??= new SourceProcessError(spawnErrorCode(error)); });
   child.on('close', (code) => {
     closed = true;
     clearTimeout(deadline); clearTimeout(force);
     options.signal?.removeEventListener('abort', abort);
-    if (!failure && /No supported JavaScript runtime|No usable challenge solver.*script|challenge solver script distribution.*(?:missing|not installed)/i.test(stderr)) {
-      failure = new SourceProcessError('source_process_configuration');
-    }
     if (!failure && code !== 0) {
-      const reason = /bot|captcha|challenge/i.test(stderr) ? 'challenge'
-        : /sign.?in|age.restrict|members.only|premium|login|required authentication/i.test(stderr) ? 'restricted'
-        : /private|unavailable|removed|not available|404/i.test(stderr) ? 'unavailable' : null;
-      failure = new SourceProcessError('source_process_failed', reason);
+      if (/No supported JavaScript runtime|No usable challenge solver.*script|challenge solver script distribution.*(?:missing|not installed)/i.test(stderr)) {
+        failure = new SourceProcessError('source_process_configuration');
+      } else {
+        const errorLine = stderr.match(/^ERROR:.*$/gm)?.at(-1) ?? '';
+        const reason = !errorLine || /HTTP Error (?:429|5\d\d)/i.test(errorLine) ? null
+          : /File is larger|max-filesize/i.test(errorLine) ? 'too_large'
+          : /requested format is not available/i.test(errorLine) ? 'unsupported'
+          : /bot|captcha|challenge/i.test(errorLine) ? 'challenge'
+          : /sign.?in|age.restrict|members.only|premium|login|required authentication/i.test(errorLine) ? 'restricted'
+          : /private video|video (?:is )?unavailable|not available|removed/i.test(errorLine) ? 'unavailable' : null;
+        failure = new SourceProcessError('source_process_failed', reason);
+      }
+    } else if (!failure && outputBytes === 0 && /File is larger|max-filesize/i.test(stderr)) {
+      failure = new SourceProcessError('source_process_failed', 'too_large');
     }
     if (failure) rejectFinished(failure); else resolveFinished();
   });
@@ -100,7 +119,7 @@ export async function startSourceProcess(options: SourceProcessOptions): Promise
         kill('SIGKILL'); clearTimeout(force);
         child.stdout.unpipe(output); child.stdout.destroy(); child.stderr.destroy(); output.destroy();
         options.signal?.removeEventListener('abort', abort);
-        await rm(directory, { recursive: true, force: true });
+        await cleanupScratchDirectory(directory);
       })();
     },
   };

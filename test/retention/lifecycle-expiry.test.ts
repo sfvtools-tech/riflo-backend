@@ -38,7 +38,7 @@ async function setup() {
   const imports = createProjectStore(db);
   const generation = createGenerationStore(db);
   const imported = async (at: number) => {
-    const project = await imports.create({ uid, id: randomUUID(), key: randomUUID(), now: at, input: { fileId: 'source' }, source: { fileId: 'source', name: 'Video', mimeType: 'video/mp4', bytes: 9, durationSeconds: 30, requiresProbe: true } });
+    const project = await imports.create({ uid, id: randomUUID(), key: randomUUID(), now: at, input: { source: 'drive', fileId: 'source' }, source: { fileId: 'source', name: 'Video', mimeType: 'video/mp4', bytes: 9, durationSeconds: 30, requiresProbe: true } });
     const claim = (await imports.claim('importer', at + 1, 1000)) ?? (await imports.claim('importer', at + 1, 1000));
     assert.ok(claim);
     assert.equal(claim.project.id, project.id);

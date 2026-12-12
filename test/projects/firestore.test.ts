@@ -39,7 +39,7 @@ async function setup(allowance: number, expiresAt: string) {
   const grant = { status: 'active', startsAt: '2026-10-01T00:00:00Z', expiresAt, features: [...featureIds], limits: Object.fromEntries(quotaKeys.map((key) => [key, key === 'sourceSeconds' ? allowance : 1])) };
   Object.assign(grant, await seedManualGrant(db, uid, grant, now));
   const create = (key: string = randomUUID(), seconds: number | null = 60, fileId = 'video-id') => store.create({
-    uid, id: randomUUID(), key, now, input: { fileId },
+    uid, id: randomUUID(), key, now, input: { source: 'drive', fileId },
     source: { fileId, name: 'video.mp4', mimeType: 'video/mp4', bytes: 9, durationSeconds: seconds, requiresProbe: true },
   });
   return { app, db, store, uid, create };
@@ -63,7 +63,7 @@ test('upload checkpoint survives intake retry and settles its original path exac
     usage = await store.usage(uid, now + 3003);
     assert.equal(usage.consumed.sourceSeconds, 42);
     assert.equal(usage.reserved.sourceSeconds, 0);
-    const cleanup = await db.collection('assetCleanup').doc(`${project.id}-source-unused`).get();
+    const cleanup = await db.collection('assetCleanup').doc(`${project.id}-source-unused-2`).get();
     assert.ok(!JSON.stringify(cleanup.data()).includes(result.storagePath));
     assert.equal((await store.get(uid, project.id))?.importUpload, undefined);
   });
@@ -78,10 +78,10 @@ test('terminal source failure removes staged data and preserves provider usage e
     await store.checkpointSource!(claim, result, now + 1);
     await ref.collection('transcripts').doc('shared').set({ text: 'staged', stagedImport: { operationId: project.importOperationId, sourceSha256: result.sourceSha256, durationSeconds: 60 } });
     const event = db.collection('accounts').doc(uid).collection('usageEvents').doc('paid-evidence');
-    await event.set({ providerInvoked: true, status: 'succeeded', cost: { amountMicros: 123 } });
+    await event.set({ providerStartedAt: now, status: 'succeeded', cost: { amountMicros: 123 } });
     await store.fail(claim, { code: 'source_changed', retryable: false, bytes: 9 }, now + 2);
     assert.equal((await ref.collection('transcripts').doc('shared').get()).exists, false);
-    assert.deepEqual((await event.get()).data(), { providerInvoked: true, status: 'succeeded', cost: { amountMicros: 123 } });
+    assert.deepEqual((await event.get()).data(), { providerStartedAt: now, status: 'succeeded', cost: { amountMicros: 123 } });
     assert.equal((await store.get(uid, project.id))?.importUpload, undefined);
     assert.equal((await store.usage(uid, now + 3)).reserved.sourceSeconds, 0);
   });
@@ -106,7 +106,7 @@ test('existing Drive request keys replay through the explicit source alias witho
     const normalized = parseSourceInput({ source: 'drive', fileId: 'video-id' });
     const replay = await store.lookup(uid, 'legacy-drive-key', normalized);
     assert.equal(replay!.id, original.id);
-    assert.deepEqual(replay!.input, { fileId: 'video-id' });
+    assert.deepEqual(replay!.input, { source: 'drive', fileId: 'video-id' });
     assert.equal((await store.usage(uid, now) as any).reserved.sourceSeconds, 60);
   });
 });
@@ -133,7 +133,7 @@ test('future-source metadata reserves unknown duration and settles actual bytes 
     assert.ok(saved!.storagePath?.endsWith('.mp4'));
     assert.equal(saved!.source.requiresProbe, false);
     assert.ok(!('fileId' in saved!.source));
-    assert.equal((await db.collection('assetCleanup').doc(`${project.id}-source-unused`).get()).exists, false);
+    assert.equal((await db.collection('assetCleanup').doc(`${project.id}-source-unused-1`).get()).exists, false);
     assert.equal((await store.usage(uid, now + 1) as any).reserved.sourceSeconds, 0);
     assert.equal((await store.usage(uid, now + 1) as any).consumed.sourceSeconds, 21);
     assert.equal(saved!.sourceAllowanceConsumed, true);
@@ -546,13 +546,13 @@ test('accepted source caps follow paid eligibility while trial funds the lower-p
     const { sourcePlanLimits } = await import('../../src/access/source-limits.js');
     const trial = await lifecycle.startTrial(uid, now);
     const paid = await lifecycle.transition(uid, 'trial-cap-period', { type: 'activate_paid', expectedRevision: 1, plan: 'lower', periodId: 'paid-cap-period', startsAt: new Date(now).toISOString(), expiresAt: new Date(now + 30 * 86400000).toISOString() });
-    const project = await store.create({ uid, id: randomUUID(), key: randomUUID(), now, input: { fileId: 'long' }, source: { fileId: 'long', name: 'long.mp4', mimeType: 'video/mp4', bytes: 5000000000, durationSeconds: 2400, requiresProbe: true } });
+    const project = await store.create({ uid, id: randomUUID(), key: randomUUID(), now, input: { source: 'drive', fileId: 'long' }, source: { fileId: 'long', name: 'long.mp4', mimeType: 'video/mp4', bytes: 5000000000, durationSeconds: 2400, requiresProbe: true } });
     assert.deepEqual(project.sourceLimits, sourcePlanLimits.lower);
     assert.equal(project.reservedSourceSeconds, 2400);
     assert.equal(project.sourceFunding!.length, 1);
     assert.equal(project.sourceFunding![0]!.period, `shared-${trial.trial!.allowancePeriodId}`);
-    await assert.rejects(store.create({ uid, id: randomUUID(), key: randomUUID(), now, input: { fileId: 'oversize' }, source: { fileId: 'oversize', name: 'long.mp4', mimeType: 'video/mp4', bytes: 5000000001, durationSeconds: 60, requiresProbe: true } }), { code: 'source_too_large', status: 422 });
-    await assert.rejects(store.create({ uid, id: randomUUID(), key: randomUUID(), now, input: { fileId: 'overtime' }, source: { fileId: 'overtime', name: 'long.mp4', mimeType: 'video/mp4', bytes: 1, durationSeconds: 2700.001, requiresProbe: true } }), { code: 'source_too_long', status: 422 });
+    await assert.rejects(store.create({ uid, id: randomUUID(), key: randomUUID(), now, input: { source: 'drive', fileId: 'oversize' }, source: { fileId: 'oversize', name: 'long.mp4', mimeType: 'video/mp4', bytes: 5000000001, durationSeconds: 60, requiresProbe: true } }), { code: 'source_too_large', status: 422 });
+    await assert.rejects(store.create({ uid, id: randomUUID(), key: randomUUID(), now, input: { source: 'drive', fileId: 'overtime' }, source: { fileId: 'overtime', name: 'long.mp4', mimeType: 'video/mp4', bytes: 1, durationSeconds: 2700.001, requiresProbe: true } }), { code: 'source_too_long', status: 422 });
   });
 });
 
@@ -573,7 +573,7 @@ test('source snapshots survive plan changes and replay while unknown duration re
     let claim = await store.claim('cap-worker', now, 60000);
     if (!claim) claim = await store.claim('cap-worker', now, 60000);
     assert.ok(claim);
-    await assert.rejects(store.complete(claim, { bytes: 6000000001, durationSeconds: 3600, storagePath: sourcePath(uid, project.id, claim.attempt) }, now + 1), { code: 'invalid_video' });
+    await assert.rejects(store.complete(claim, { bytes: 6000000001, durationSeconds: 3600, storagePath: sourcePath(uid, project.id, claim.attempt) }, now + 1), { code: 'source_too_large' });
     assert.equal(await store.complete(claim, { bytes: 6000000000, durationSeconds: 3600, storagePath: sourcePath(uid, project.id, claim.attempt) }, now + 1), true);
     assert.equal((await store.usage(uid, now + 1) as any).consumed.sourceSeconds, 3600);
   });
@@ -586,7 +586,7 @@ test('transactional admission rejects metadata under the current plan and explic
     const { sourcePlanLimits } = await import('../../src/access/source-limits.js');
     const trial = await lifecycle.startTrial(uid, now);
     const paid = await lifecycle.transition(uid, 'retry-trial-cap', { type: 'activate_paid', expectedRevision: 1, plan: 'higher', periodId: 'retry-paid-cap', startsAt: new Date(now).toISOString(), expiresAt: new Date(now + 30 * 86400000).toISOString() });
-    const input = { fileId: 'retry-cap' };
+    const input = { source: 'drive' as const, fileId: 'retry-cap' };
     const source = { ...input, name: 'retry.mp4', mimeType: 'video/mp4', bytes: 6000000000, durationSeconds: 3600, requiresProbe: true };
     const created = await store.create({ uid, id: randomUUID(), key: randomUUID(), now, input, source });
     let claim = await store.claim('retry-cap-worker', now, 60000);
@@ -766,5 +766,67 @@ test('missing retention authority during import fails once and releases its rese
     const usage = await store.usage(uid, now + 2);
     assert.equal(usage.reserved.sourceSeconds, 0);
     assert.equal(usage.consumed.sourceSeconds, 0);
+  });
+});
+
+test('usage respects trialEnabled when no grant exists', async () => {
+  const emptyDb = {
+    collection: () => ({ doc: () => ({ get: async () => ({ data: () => undefined }) }) }),
+  } as unknown as import('firebase-admin/firestore').Firestore;
+  await assert.rejects(createProjectStore(emptyDb).usage('alice', now), { status: 403, code: 'subscription_required' });
+  await assert.rejects(createProjectStore(emptyDb, { trialEnabled: false }).usage('alice', now), { status: 403, code: 'subscription_required' });
+  const trialUsage = await createProjectStore(emptyDb, { trialEnabled: true }).usage('alice', now) as any;
+  assert.equal(trialUsage.access.active, false);
+  assert.equal(trialUsage.access.reason, 'trial_eligible');
+  assert.equal(trialUsage.lifecycle.trial.state, 'eligible');
+  assert.deepEqual(trialUsage.periods, []);
+});
+
+test('create returns structured allowance details on 403 allowance_exceeded', emulatorOnly, async () => {
+  await withStore(async ({ create }) => {
+    await assert.rejects(create(randomUUID(), 90), { status: 403, code: 'allowance_exceeded', allowance: { requiredSeconds: 90, remainingSeconds: 60 } });
+  }, 60);
+});
+
+test('terminal import failure cleans up orphaned import_transcription jobs and preserves runtime.queued', emulatorOnly, async () => {
+  await withStore(async ({ store, uid, create, db }) => {
+    const first = await create('first-key', 60, 'video-1');
+    const second = await create('second-key', 60, 'video-2');
+    assert.ok(second);
+    const claim = (await store.claim('importer', now, 60_000))!;
+    assert.ok([first.id, second.id].includes(claim.project.id));
+    const claimedId = claim.project.id;
+    const generation = createGenerationStore(db);
+    const source = { bytes: 9, durationSeconds: 60, sourceSha256: 'a'.repeat(64), storagePath: sourcePath(uid, claimedId, claim.attempt, 'mp4'), mimeType: 'video/mp4' };
+    const genClaim = (await generation.claimImport!(claim, source, now + 1))!;
+    assert.ok(genClaim);
+    const genJobId = `${claimedId}-${genClaim.batch.id}`;
+    assert.equal((await db.collection('generationJobs').doc(genJobId).get()).exists, true);
+    await store.fail(claim, { code: 'source_import_failed', retryable: false, bytes: 9 }, now + 2);
+    assert.equal((await db.collection('generationJobs').doc(genJobId).get()).exists, false);
+    const batch = (await db.collection('accounts').doc(uid).collection('projects').doc(claimedId).collection('generation').doc('batch').get()).data()!;
+    assert.equal(batch.status, 'failed');
+    assert.equal(batch.errorCode, 'source_import_failed');
+    assert.equal((await db.collection('accounts').doc(uid).collection('processing').doc('current').get()).data()!.queued, 1);
+    assert.equal(await generation.claim('gen-worker', now + 3, 1000), null);
+    assert.equal((await db.collection('accounts').doc(uid).collection('processing').doc('current').get()).data()!.queued, 1);
+  });
+});
+
+test('removing a project with an import_transcription job does not underflow runtime.queued', emulatorOnly, async () => {
+  await withStore(async ({ store, uid, create, db }) => {
+    const project = await create('remove-key', 60, 'video-1');
+    const queued = await create('queued-key', 60, 'video-2');
+    assert.ok(queued);
+    const claim = (await store.claim('importer', now, 60_000))!;
+    const generation = createGenerationStore(db);
+    const source = { bytes: 9, durationSeconds: 60, sourceSha256: 'a'.repeat(64), storagePath: sourcePath(uid, claim.project.id, claim.attempt, 'mp4'), mimeType: 'video/mp4' };
+    const genClaim = (await generation.claimImport!(claim, source, now + 1))!;
+    assert.ok(genClaim);
+    // Simulate completed intake leaving only the pending import_transcription job while another project is active.
+    await db.collection('intakeJobs').doc(claim.project.id).delete();
+    await db.collection('accounts').doc(uid).collection('processing').doc('current').set({ active: 'other-project', queued: 1 });
+    await store.remove(uid, claim.project.id, now + 2);
+    assert.deepEqual((await db.collection('accounts').doc(uid).collection('processing').doc('current').get()).data(), { active: 'other-project', queued: 1 });
   });
 });

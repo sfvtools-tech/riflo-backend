@@ -17,7 +17,7 @@ import { queueStorageCleanup } from '../../src/storage/cleanup.js';
 const now = Date.parse('2026-11-01T12:00:00Z');
 const emulatorOnly = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const transcript: Transcript = { text: 'A useful thought.', words: [{ text: 'A', start: 0, end: 1 }, { text: 'useful', start: 1, end: 2 }, { text: 'thought.', start: 2, end: 3 }] };
-const metadata = { provider: 'deepgram', model: 'fixture', rates: { model: 'fixture', capturedAt: new Date(now).toISOString(), inputMicrosPerMillion: null, outputMicrosPerMillion: null, cacheReadMicrosPerMillion: null, cacheWriteMicrosPerMillion: null, transcriptionMicrosPerMinute: 5200 }, promptVersion: null };
+const metadata = { provider: 'deepgram', model: 'fixture', rates: { model: 'fixture', inputMicrosPerMillion: null, outputMicrosPerMillion: null, cacheReadMicrosPerMillion: null, cacheWriteMicrosPerMillion: null, transcriptionMicrosPerMinute: 5200 }, promptVersion: null };
 const result = { ...metadata, value: transcript, usage: { ...unknownUsage(), seconds: 60 } };
 const failure = { ...metadata, code: 'transcription_unavailable', retryable: true, usage: unknownUsage() };
 
@@ -30,7 +30,7 @@ async function fixture() {
   await activatePaidPlan(db, uid, now, now + 3_600_000);
   const intake = createProjectStore(db);
   const generation = createGenerationStore(db);
-  const project = await intake.create({ uid, id: randomUUID(), key: randomUUID(), now, input: { fileId: 'fixture' }, source: { fileId: 'fixture', name: 'Video', mimeType: 'video/mp4', bytes: 9, durationSeconds: 60, requiresProbe: true } });
+  const project = await intake.create({ uid, id: randomUUID(), key: randomUUID(), now, input: { source: 'drive', fileId: 'fixture' }, source: { fileId: 'fixture', name: 'Video', mimeType: 'video/mp4', bytes: 9, durationSeconds: 60, requiresProbe: true } });
   const claim = (await intake.claim('importer', now + 1, 1000))!;
   assert.ok(claim);
   const source = { bytes: 9, durationSeconds: 60, sourceSha256: 'a'.repeat(64), storagePath: sourcePath(uid, project.id, claim.attempt, 'mp4'), mimeType: 'video/mp4' };
@@ -238,7 +238,7 @@ test('revoked eager preparation permits explicit retry after access returns with
     assert.equal(retry.intent, 'transcription_retry');
     assert.deepEqual(await f.intake.usage(f.uid, now + 3004), before);
     const events = await f.account.collection('usageEvents').where('stage', '==', 'transcribe').get();
-    assert.ok(events.docs.every(doc => doc.data().providerInvoked === false));
+    assert.ok(events.docs.every(doc => doc.data().providerStartedAt === null));
   } finally { await f.cleanup(); }
 });
 

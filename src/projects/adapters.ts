@@ -1,19 +1,19 @@
-import { createReadStream } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { dirname, join, basename } from 'node:path';
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { promisify } from 'node:util';
 import { boundedStorageBucket, deleteStorageObject, uploadStorageObject } from '../storage/delete.js';
 import type { App } from 'firebase-admin/app';
 import { legacySourceLimits, type SourceLimits } from '../access/source-limits.js';
+import { readPositiveInt } from '../config.js';
+import { allowedSourceFormats, runMediaTool } from '../shared/media-tool.js';
 import { SourceImportError, type SourceStorage, type SourceExtension, type PreparedSource } from './source.js';
 
 export function createSourceStorage(app: App, bucketName: string): SourceStorage {
   const bucket = boundedStorageBucket(app, bucketName);
   return {
     async upload(localPath, storagePath, signal, mimeType, onProgress) {
-      await uploadStorageObject(bucket, storagePath, createReadStream(localPath), {
+      await uploadStorageObject(bucket, storagePath, { localPath }, {
         contentType: mimeType,
         contentDisposition: `inline; filename="${basename(storagePath)}"`,
         cacheControl: 'private, no-store',
@@ -23,25 +23,29 @@ export function createSourceStorage(app: App, bucketName: string): SourceStorage
   };
 }
 
-const run = promisify(execFile);
+const probeBaseArgs = ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-format_whitelist', allowedSourceFormats] as const;
 type VideoMetadata = {
   streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number; avg_frame_rate?: string; r_frame_rate?: string; disposition?: { attached_pic?: number } }>;
   format?: { duration?: string; format_name?: string; tags?: { major_brand?: string } };
 };
 
 export type DecodedMediaLimits = { maxDimension: number; maxPixels: number; maxFps: number; maxStreams: number };
-export const defaultDecodedMediaLimits: Readonly<DecodedMediaLimits> = Object.freeze({
+const defaultDecodedMediaLimits: Readonly<DecodedMediaLimits> = Object.freeze({
   maxDimension: 8192, maxPixels: 4096 * 2160, maxFps: 120, maxStreams: 32,
 });
 
 // Operational decode policy, independent of purchased duration/byte allowances.
 export function decodedMediaLimitsFromEnvironment(env: NodeJS.ProcessEnv = process.env): DecodedMediaLimits {
-  return {
-    maxDimension: Number(env.RIFLO_MEDIA_MAX_DIMENSION ?? defaultDecodedMediaLimits.maxDimension),
-    maxPixels: Number(env.RIFLO_MEDIA_MAX_PIXELS ?? defaultDecodedMediaLimits.maxPixels),
-    maxFps: Number(env.RIFLO_MEDIA_MAX_FPS ?? defaultDecodedMediaLimits.maxFps),
-    maxStreams: Number(env.RIFLO_MEDIA_MAX_STREAMS ?? defaultDecodedMediaLimits.maxStreams),
-  };
+  try {
+    return {
+      maxDimension: readPositiveInt(env, 'RIFLO_MEDIA_MAX_DIMENSION', defaultDecodedMediaLimits.maxDimension),
+      maxPixels: readPositiveInt(env, 'RIFLO_MEDIA_MAX_PIXELS', defaultDecodedMediaLimits.maxPixels),
+      maxFps: readPositiveInt(env, 'RIFLO_MEDIA_MAX_FPS', defaultDecodedMediaLimits.maxFps),
+      maxStreams: readPositiveInt(env, 'RIFLO_MEDIA_MAX_STREAMS', defaultDecodedMediaLimits.maxStreams),
+    };
+  } catch {
+    throw new Error('Invalid decoded media limits.');
+  }
 }
 
 export function validateDecodedMedia(metadata: VideoMetadata, limits: DecodedMediaLimits = defaultDecodedMediaLimits) {
@@ -75,7 +79,7 @@ async function matroskaExtension(path: string): Promise<'webm' | 'mkv'> {
     const index = header.indexOf(Buffer.from([0x42, 0x82]));
     if (index < 0) throw new SourceImportError('unsupported_video', false);
     const first = header[index + 2];
-    if (first === undefined || !first) throw new SourceImportError('unsupported_video', false);
+    if (!first) throw new SourceImportError('unsupported_video', false);
     const sizeBytes = 8 - Math.floor(Math.log2(first));
     if (index + 2 + sizeBytes > header.length) throw new SourceImportError('unsupported_video', false);
     let size = first & (0xff >> sizeBytes);
@@ -92,8 +96,8 @@ async function containerExtension(path: string, metadata: VideoMetadata): Promis
   if (formats.includes('mov')) {
     const brand = metadata.format?.tags?.major_brand?.trim();
     if (!brand || brand === 'qt') return 'mov';
-    if (brand?.startsWith('3gp')) return '3gp';
-    if (brand?.startsWith('3g2')) return '3g2';
+    if (brand.startsWith('3gp')) return '3gp';
+    if (brand.startsWith('3g2')) return '3g2';
     return 'mp4';
   }
   if (formats.includes('matroska') || formats.includes('webm')) return matroskaExtension(path);
@@ -107,7 +111,7 @@ async function containerExtension(path: string, metadata: VideoMetadata): Promis
 async function packetDuration(probePath: string, path: string, signal: AbortSignal, limits: SourceLimits): Promise<number> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn(probePath, ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-format_whitelist', 'mov,matroska,webm,avi,mpegts,mpeg,ogg,flv,asf', '-show_packets', '-show_entries', 'packet=pts_time,dts_time,duration_time', '-of', 'csv=p=0', path], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, killSignal: 'SIGKILL' });
+    const child = spawn(probePath, [...probeBaseArgs, '-show_packets', '-show_entries', 'packet=pts_time,dts_time,duration_time', '-of', 'csv=p=0', path], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let first = Infinity, last = -Infinity, outputBytes = 0;
     let failure: SourceImportError | undefined;
     const stop = (error: SourceImportError) => { failure ??= error; child.kill('SIGKILL'); };
@@ -121,7 +125,9 @@ async function packetDuration(probePath: string, path: string, signal: AbortSign
     lines.on('line', line => {
       if (line.length > 4096) { stop(new SourceImportError('invalid_video', false)); return; }
       const [pts, dts, duration] = line.split(',');
-      const timestamp = Number(pts === 'N/A' || pts === '' ? dts : pts);
+      const raw = pts === 'N/A' || pts === '' ? dts : pts;
+      if (!raw || raw === 'N/A') return;
+      const timestamp = Number(raw);
       if (!Number.isFinite(timestamp)) return;
       const length = Number(duration);
       first = Math.min(first, timestamp);
@@ -141,9 +147,15 @@ async function packetDuration(probePath: string, path: string, signal: AbortSign
 
 export function createSourcePreparer(probePath: string, ffmpegPath?: string, decodedLimits: DecodedMediaLimits = decodedMediaLimitsFromEnvironment()) {
   if (Object.values(decodedLimits).some(value => !Number.isSafeInteger(value) || value <= 0)) throw new Error('Invalid decoded media limits.');
+  function toolFailure(error: unknown, signal: AbortSignal, unavailableCode: string): never {
+    if (error instanceof SourceImportError) throw error;
+    if (['ENOENT', 'EACCES', 'ENOEXEC'].includes(String((error as { code?: unknown })?.code))) throw new SourceImportError(unavailableCode, true);
+    if ((error as { killed?: boolean })?.killed && !signal.aborted) throw new SourceImportError('source_processing_timeout', true);
+    throw new SourceImportError(signal.aborted ? 'import_interrupted' : 'invalid_video', signal.aborted);
+  }
   async function probe(path: string, signal: AbortSignal, limits: SourceLimits) {
     try {
-      const { stdout } = await run(probePath, ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-format_whitelist', 'mov,matroska,webm,avi,mpegts,mpeg,ogg,flv,asf', '-show_entries', 'format=duration,format_name:format_tags=major_brand:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate:stream_disposition=attached_pic', '-of', 'json', path], { signal, timeout: 60_000, maxBuffer: 1024 * 1024, windowsHide: true, killSignal: 'SIGKILL' });
+      const { stdout } = await runMediaTool(probePath, [...probeBaseArgs, '-show_entries', 'format=duration,format_name:format_tags=major_brand:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate:stream_disposition=attached_pic', '-of', 'json', path], { signal, timeout: 60_000, maxBuffer: 1024 * 1024 });
       const metadata = JSON.parse(stdout) as VideoMetadata;
       validateDecodedMedia(metadata, decodedLimits);
       const seconds = Number(metadata.format?.duration);
@@ -151,10 +163,7 @@ export function createSourcePreparer(probePath: string, ffmpegPath?: string, dec
       if (seconds > limits.maxSourceSeconds) throw new SourceImportError('source_too_long', false);
       return { metadata, seconds };
     } catch (error) {
-      if (['ENOENT', 'EACCES', 'ENOEXEC'].includes(String((error as { code?: unknown })?.code))) throw new SourceImportError('probe_unavailable', true);
-      if (error instanceof SourceImportError) throw error;
-      if ((error as { killed?: boolean })?.killed && !signal.aborted) throw new SourceImportError('source_processing_timeout', true);
-      throw new SourceImportError(signal.aborted ? 'import_interrupted' : 'invalid_video', signal.aborted);
+      toolFailure(error, signal, 'probe_unavailable');
     }
   }
   return async (path: string, signal: AbortSignal, limits: SourceLimits = legacySourceLimits): Promise<PreparedSource> => {
@@ -170,23 +179,20 @@ export function createSourcePreparer(probePath: string, ffmpegPath?: string, dec
     }
     const output = join(dirname(path), 'prepared.mp4');
     try {
-      await run(ffmpegPath, ['-nostdin', '-v', 'error', '-n', '-protocol_whitelist', 'file,pipe', '-f', 'mpegts', '-i', path, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy', '-movflags', '+faststart', '-fs', String(limits.maxSourceBytes), output], { signal, timeout: 120_000, maxBuffer: 64 * 1024, windowsHide: true, killSignal: 'SIGKILL' });
+      await runMediaTool(ffmpegPath, ['-nostdin', '-v', 'error', '-n', '-protocol_whitelist', 'file,pipe', '-f', 'mpegts', '-i', path, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy', '-movflags', '+faststart', '-fs', String(limits.maxSourceBytes + 1), output], { signal, timeout: 120_000, maxBuffer: 64 * 1024 });
       if ((await stat(output)).size > limits.maxSourceBytes) throw new SourceImportError('source_too_large', false);
       const prepared = await probe(output, signal, limits);
       if (await containerExtension(output, prepared.metadata) !== 'mp4' || Math.abs(prepared.seconds - seconds) > 1) throw new SourceImportError('invalid_video', false);
       return { path: output, durationSeconds: prepared.seconds, extension: 'mp4' };
     } catch (error) {
-      if (error instanceof SourceImportError) throw error;
-      if (['ENOENT', 'EACCES', 'ENOEXEC'].includes(String((error as { code?: unknown })?.code))) throw new SourceImportError('media_tools_unavailable', true);
-      if ((error as { killed?: boolean })?.killed && !signal.aborted) throw new SourceImportError('source_processing_timeout', true);
-      throw new SourceImportError(signal.aborted ? 'import_interrupted' : 'invalid_video', signal.aborted);
+      toolFailure(error, signal, 'media_tools_unavailable');
     }
   };
 }
 
 export async function verifyVideoProbe(executable: string) {
   try {
-    const { stdout } = await run(executable, ['-version'], { timeout: 10_000, maxBuffer: 64 * 1024 });
+    const { stdout } = await runMediaTool(executable, ['-version'], { timeout: 10_000, maxBuffer: 64 * 1024 });
     if (!stdout.startsWith('ffprobe version ')) throw new Error('Unexpected executable.');
   } catch {
     throw new Error('FFPROBE_PATH must point to a working ffprobe executable.');

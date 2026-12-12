@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
-import { createAudioExtractor } from '../../src/generation/audio.js';
+import { allowedSourceFormats } from '../../src/shared/media-tool.js';
+import { createAudioExtractor, rethrowScratchMediaError, stageSourceScratch } from '../../src/generation/audio.js';
+import { GenerationError } from '../../src/generation/service.js';
 import type { Project } from '../../src/projects/service.js';
 
 test('audio preparation uses bounded local mono WAV conversion and deletes its temporary files', async () => {
@@ -26,6 +28,8 @@ test('audio preparation uses bounded local mono WAV conversion and deletes its t
     const args = JSON.parse(await readFile(captured, 'utf8')) as string[];
     assert.ok(args.includes('-nostdin'));
     assert.equal(args[args.indexOf('-protocol_whitelist') + 1], 'file,pipe');
+    assert.equal(args[args.indexOf('-format_whitelist') + 1], allowedSourceFormats);
+    assert.ok(args.indexOf('-format_whitelist') < args.indexOf('-i'));
     assert.equal(args[args.indexOf('-ac') + 1], '1');
     assert.equal(args[args.indexOf('-ar') + 1], '16000');
     assert.equal(args[args.indexOf('-c:a') + 1], 'pcm_s16le');
@@ -69,6 +73,8 @@ test('validated local source avoids storage reads and remains owned by the impor
     const args = JSON.parse(await readFile(captured, 'utf8')) as string[];
     assert.equal(args[args.indexOf('-i') + 1], source);
     assert.equal(args[args.indexOf('-protocol_whitelist') + 1], 'file,pipe');
+    assert.equal(args[args.indexOf('-format_whitelist') + 1], allowedSourceFormats);
+    assert.ok(args.indexOf('-format_whitelist') < args.indexOf('-i'));
     await audio.cleanup();
     await assert.rejects(access(dirname(audio.path)));
     assert.equal(await readFile(source, 'utf8'), 'validated-video');
@@ -76,4 +82,16 @@ test('validated local source avoids storage reads and remains owned by the impor
     await assert.rejects(extractor(project, new AbortController().signal, source), { code: 'audio_extraction_failed' });
     assert.equal(await readFile(source, 'utf8'), 'changed');
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('rethrowScratchMediaError preserves GenerationError and stageSourceScratch guards missing storagePath', async () => {
+  const captionError = new GenerationError(502, 'caption_render_failed', 'Captions failed.');
+  assert.throws(
+    () => rethrowScratchMediaError(captionError, new AbortController().signal, { code: 'video_render_failed', message: 'Video failed.' }),
+    error => error === captionError,
+  );
+  await assert.rejects(
+    stageSourceScratch({ id: 'project', storagePath: null } as Project, () => { throw new Error('must not read'); }, 1024, new AbortController().signal, 'test', {}),
+    { code: 'audio_extraction_failed', retryable: false },
+  );
 });

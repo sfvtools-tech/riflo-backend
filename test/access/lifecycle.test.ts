@@ -20,6 +20,8 @@ test('first import fixes one seven-day trial and reads never advance its clock',
   const original = structuredClone(trial);
   assert.deepEqual(resolveAccess(trial, now).grant, trial.trial);
   assert.equal(resolveAccess(trial, now + 7 * 86_400_000).grant, null);
+  assert.equal(acceptedWorkAllowed(trial, grantPeriod(trial.trial!), ['blogs']), true);
+  assert.equal(acceptedWorkAllowed(trial, 'shared-unknown_period', ['blogs']), false);
   assert.deepEqual(trial, original);
 });
 
@@ -59,6 +61,10 @@ test('downgrade and cancellation preserve access through the exact paid end', ()
   assert.deepEqual(downgrade.paid!.grant, higher.paid!.grant);
   const cancelled = transitionLifecycle(downgrade, { type: 'cancel', expectedRevision: downgrade.revision }, now + 1000);
   assert.equal(cancelled.paid!.cancelAtPeriodEnd, true);
+  assert.equal(cancelled.paid!.nextPlan, null);
+  assert.throws(() => transitionLifecycle(cancelled, { type: 'downgrade', expectedRevision: cancelled.revision }, now + 1000), { code: 'lifecycle_conflict' });
+  const cancelledLower = transitionLifecycle(lower, { type: 'cancel', expectedRevision: lower.revision }, now + 1000);
+  assert.throws(() => transitionLifecycle(cancelledLower, { type: 'upgrade', expectedRevision: cancelledLower.revision }, now + 1000), { code: 'lifecycle_conflict' });
   const end = Date.parse(cancelled.paid!.grant.expiresAt);
   assert.ok(resolveAccess(cancelled, end - 1).grant);
   assert.equal(resolveAccess(cancelled, end).grant, null);
@@ -103,8 +109,8 @@ test('lifecycle tags cannot fall back to outer legacy or shared grant authority'
   const legacy = { status: 'active', startsAt: shared.startsAt, expiresAt: shared.expiresAt, features: [...featureIds], limits: Object.fromEntries(quotaKeys.map(key => [key, 100])) };
   for (const outer of [legacy, shared]) {
     for (const lifecycle of [
-      { kind: 'lifecycle', version: 2, revision: 1, withdrawn: true, trial: null, paid: null },
-      { kind: 'lifecycle', version: 1, revision: 1, withdrawn: true, trial: {}, paid: null },
+      { kind: 'lifecycle', version: 2, revision: 1, withdrawnAt: iso(now), trial: null, paid: null },
+      { kind: 'lifecycle', version: 1, revision: 1, withdrawnAt: iso(now), trial: {}, paid: null },
     ]) {
       const invalid = { ...outer, ...lifecycle };
       assert.equal(isLifecycle(invalid), false);
@@ -141,7 +147,8 @@ test('overflowing changes reject valid predecessors without mutating them', () =
 
 test('explicit withdrawal blocks current and accepted funding without erasing trial history', () => {
   const trial = startTrial(undefined, 'trial_period_001', now);
-  const withdrawn = transitionLifecycle(trial, { type: 'withdraw', expectedRevision: trial.revision });
+  const withdrawn = transitionLifecycle(trial, { type: 'withdraw', expectedRevision: trial.revision }, now + 500);
+  assert.equal(withdrawn.withdrawnAt, iso(now + 500));
   assert.deepEqual(withdrawn.trial, trial.trial);
   assert.equal(resolveAccess(withdrawn, now + 1).grant, null);
   assert.deepEqual(resolveAccess(withdrawn, now + 1).funding, []);
@@ -160,11 +167,21 @@ test('upgrade preserves current grant corrections while adding the approved diff
 
 test('malformed lifecycle records and trusted commands fail closed', () => {
   const valid = transitionLifecycle(undefined, paid(0), now + 1000);
-  for (const invalid of [{ ...valid, revision: -1 }, { ...valid, withdrawn: 'false' }, { ...valid, trial: {} }, { ...valid, paid: { ...valid.paid, nextPlan: 'unknown' } }]) {
+  for (const invalid of [
+    { ...valid, revision: -1 },
+    { ...valid, withdrawnAt: 'not-a-date' },
+    { ...valid, withdrawnAt: false },
+    { ...valid, trial: {} },
+    { ...valid, paid: { ...valid.paid, nextPlan: 'unknown' } },
+    { ...valid, paid: { ...valid.paid, nextPlan: valid.paid!.plan } },
+    { ...valid, paid: { ...valid.paid, cancelAtPeriodEnd: true, nextPlan: 'higher' } },
+  ]) {
     assert.equal(isLifecycle(invalid), false);
     assert.equal(resolveAccess(invalid, now).grant, null);
     assert.throws(() => transitionLifecycle(invalid, { type: 'cancel', expectedRevision: valid.revision }));
   }
+  assert.throws(() => transitionLifecycle(valid, { type: 'cancel', expectedRevision: valid.revision }, Number.NaN), { status: 400, code: 'invalid_lifecycle' });
+  assert.throws(() => transitionLifecycle(valid, { type: 'cancel', expectedRevision: valid.revision }, -1), { status: 400, code: 'invalid_lifecycle' });
   for (const command of [null, {}, { type: 'unknown', expectedRevision: valid.revision }, { type: 'cancel', expectedRevision: NaN }, { type: 'renew', expectedRevision: valid.revision, plan: 'unknown' }, { ...paid(valid.revision), type: 'renew', startsAt: '2026-02-30T00:00:00Z' }]) {
     const before = structuredClone(valid);
     assert.throws(() => transitionLifecycle(valid, command as LifecycleCommand));
@@ -206,4 +223,28 @@ test('saved downgrade constrains renewal and cancellation blocks automatic renew
   for (const type of ['upgrade', 'downgrade', 'cancel'] as const) {
     assert.throws(() => transitionLifecycle(downgraded, { type, expectedRevision: downgraded.revision }, end), { code: 'lifecycle_conflict' });
   }
+});
+
+test('resolveAccess sorts deadlines chronologically and buildCapabilities handles trial gating and scheduled paid state', () => {
+  const trial = startTrial(undefined, 'trial_period_001', now);
+  const scheduled = {
+    ...trial,
+    paid: {
+      plan: 'lower' as const,
+      grant: planGrant('lower', 'paid_period_0001', '2026-11-05T12:00:00Z', '2026-12-05T12:00:00Z'),
+      cancelAtPeriodEnd: false,
+      nextPlan: null,
+    },
+  };
+  // '.500Z' sorts before 'Z' lexicographically even though it is 500ms later.
+  scheduled.trial!.expiresAt = '2026-11-05T12:00:00.500Z';
+  assert.equal(resolveAccess(scheduled, now).lifecycle!.nextChangeAt, '2026-11-05T12:00:00Z');
+  const scheduledOnly = { ...scheduled, trial: null };
+  assert.equal(buildCapabilities(scheduledOnly, now).subscription.reason, 'subscription_not_started');
+  assert.equal(buildCapabilities(scheduledOnly, new Date(now)).subscription.reason, 'subscription_not_started');
+  const emptyRecord = { kind: 'lifecycle' as const, version: 1 as const, revision: 0, withdrawnAt: null, trial: null, paid: null };
+  assert.equal(buildCapabilities(emptyRecord, now, [], false).subscription.reason, 'subscription_required');
+  assert.equal(buildCapabilities(emptyRecord, now, [], true).subscription.reason, 'trial_eligible');
+  const withdrawn = transitionLifecycle(trial, { type: 'withdraw', expectedRevision: trial.revision }, now + 1);
+  assert.equal(buildCapabilities(withdrawn, now + 2, [], true).subscription.reason, 'subscription_required');
 });

@@ -141,13 +141,18 @@ test('malformed private rate/binding records fail safely and durable claims neve
   await assert.rejects(abuse.prepare({ uid: user.uid }, now), /Invalid trial identity binding/);
 }));
 
-test('cheap queue/source rejection precedes provider cost, rate reservation and trial clock; failed validation keeps clock', local, async () => fixture(async ({ abuse, lifecycle, db, add }) => {
+test('cheap queue/source rejection precedes provider cost, rate reservation and trial clock; failed validation does not start clock', local, async () => fixture(async ({ abuse, lifecycle, db, add }) => {
   const user = add(); const store = createProjectStore(db);
   let providers = 0;
+  let failValidation = true;
   const service = createProjectService({ store, now: () => now,
-    beforeValidateSource: async () => abuse.prepare(user, now, true),
+    beforeValidateSource: async () => abuse.prepare(user, now, { countCommand: true }),
     startTrial: async () => { await lifecycle.startTrial(user.uid, now, trialSubjectKey(user, key)); },
-    validateSource: async () => { providers++; throw Error('controlled metadata failure'); },
+    validateSource: async () => {
+      providers++;
+      if (failValidation) throw Error('controlled metadata failure');
+      return source;
+    },
   });
   await assert.rejects(service.create(user.uid, { source: 'youtube', videoId: 'bad' }, 'valid_key_001'), code('invalid_source'));
   await db.collection('accounts').doc(user.uid).collection('processing').doc('current').set({ active: null, queued: operationalLimits.queuedProjects });
@@ -156,10 +161,12 @@ test('cheap queue/source rejection precedes provider cost, rate reservation and 
   assert.equal((await db.collection('trialAbuseRates').doc(trialSubjectKey(user, key)).get()).exists, false);
   await db.collection('accounts').doc(user.uid).collection('processing').doc('current').delete();
   await assert.rejects(service.create(user.uid, { source: 'youtube', videoId: 'abcdefghijk' }, 'valid_key_001'), /controlled metadata failure/);
+  assert.equal(await lifecycle.get(user.uid), null); assert.equal(providers, 1);
+  assert.equal((await db.collection('trialAbuseRates').doc(trialSubjectKey(user, key)).get()).exists, true);
+  failValidation = false;
+  await service.create(user.uid, { source: 'youtube', videoId: 'abcdefghijk' }, 'valid_key_002');
   const saved = await lifecycle.get(user.uid) as any;
-  assert.equal(saved.trial.startsAt, new Date(now).toISOString()); assert.equal(providers, 1);
-  await assert.rejects(service.create(user.uid, { source: 'youtube', videoId: 'abcdefghijk' }, 'valid_key_002'), /controlled metadata failure/);
-  assert.deepEqual(await lifecycle.get(user.uid), saved);
+  assert.equal(saved.trial.startsAt, new Date(now).toISOString()); assert.equal(providers, 2);
   const counters = emptyCounters(); counters.consumed.sourceSeconds = 2700;
   await db.collection('accounts').doc(user.uid).collection('allowances').doc(`shared-${saved.trial.allowancePeriodId}`).set(counters);
   await assert.rejects(service.create(user.uid, { source: 'youtube', videoId: 'abcdefghijk' }, 'valid_key_003'), code('allowance_exceeded'));
@@ -169,7 +176,7 @@ test('cheap queue/source rejection precedes provider cost, rate reservation and 
 test('accepted import replay stays free under lost configuration, rate rejection and revoked new access', local, async () => fixture(async ({ abuse, lifecycle, db, add }) => {
   const user = add(); const store = createProjectStore(db); let gate = 0; let providers = 0;
   const service = createProjectService({ store, now: () => now,
-    beforeValidateSource: async () => { gate++; await abuse.prepare(user, now, true); },
+    beforeValidateSource: async () => { gate++; await abuse.prepare(user, now, { countCommand: true }); },
     startTrial: async () => { await lifecycle.startTrial(user.uid, now, trialSubjectKey(user, key)); },
     validateSource: async () => { providers++; return source; },
   });
@@ -197,11 +204,11 @@ test('paid activation race never overwrites paid state or leaves claim without a
 test('trial costly commands have a cumulative atomic ceiling across windows while cheap checks stay available', local, async () => fixture(async ({ db, abuse, lifecycle, add }) => {
   const user = add(); const subject = trialSubjectKey(user, key);
   // The first import reserves before activation; failures keep their reservation.
-  await abuse.prepare(user, now, true);
+  await abuse.prepare(user, now, { countCommand: true });
   await lifecycle.startTrial(user.uid, now + 1, subject);
-  for (let i = 1; i < 119; i++) await abuse.prepare({ uid: user.uid }, now + i * 120_000, true);
+  for (let i = 1; i < 119; i++) await abuse.prepare({ uid: user.uid }, now + i * 120_000, { countCommand: true });
   const later = now + 119 * 120_000;
-  const results = await Promise.allSettled(Array.from({ length: 5 }, () => abuse.prepare({ uid: user.uid }, later, true)));
+  const results = await Promise.allSettled(Array.from({ length: 5 }, () => abuse.prepare({ uid: user.uid }, later, { countCommand: true })));
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
   for (const result of results.filter(result => result.status === 'rejected') as PromiseRejectedResult[]) {
     assert.equal(result.reason.status, 403); assert.equal(result.reason.code, 'trial_work_limited'); assert.equal(result.reason.retryAfterSeconds, undefined);
@@ -212,20 +219,20 @@ test('trial costly commands have a cumulative atomic ceiling across windows whil
   await abuse.prepare({ uid: user.uid }, now + 86_400_000);
   const after = (await db.collection('trialAbuseRates').doc(subject).get()).data()!;
   assert.equal(after.workCount, 120); assert.equal(after.expiresAt.toMillis(), before.expiresAt.toMillis());
-  await assert.rejects(abuse.prepare({ uid: user.uid }, now + 2 * 86_400_000, true), code('trial_work_limited'));
+  await assert.rejects(abuse.prepare({ uid: user.uid }, now + 2 * 86_400_000, { countCommand: true }), code('trial_work_limited'));
 }));
 
 test('legacy active trials acquire the command ceiling without new identity configuration; malformed counters fail closed', local, async () => fixture(async ({ db, add }) => {
   const user = add(); const noSecret = createTrialAbuseStore(db);
   await db.collection('subscriptionGrants').doc(user.uid).set(startTrial(null, 'legacy-command-period', now));
   const ref = db.collection('trialAbuseRates').doc(`uid-${trialOwnerKey(user.uid)}`);
-  await noSecret.prepare({ uid: user.uid }, now, true);
+  await noSecret.prepare({ uid: user.uid }, now, { countCommand: true });
   const saved = (await ref.get()).data()!;
   assert.equal(saved.workCount, 1); assert.equal(saved.expiresAt.toMillis(), now + 8 * 86_400_000);
   await ref.set({ ...saved, workCount: 120 });
-  await assert.rejects(noSecret.prepare({ uid: user.uid }, now + 3_600_000, true), code('trial_work_limited'));
+  await assert.rejects(noSecret.prepare({ uid: user.uid }, now + 3_600_000, { countCommand: true }), code('trial_work_limited'));
   for (const workCount of [null, -1, 1.5, '120']) {
     await ref.set({ ...saved, workCount });
-    await assert.rejects(noSecret.prepare({ uid: user.uid }, now, true), /Invalid trial command state/);
+    await assert.rejects(noSecret.prepare({ uid: user.uid }, now, { countCommand: true }), /Invalid trial command state/);
   }
 }));

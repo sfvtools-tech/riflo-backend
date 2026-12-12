@@ -44,7 +44,7 @@ test('enabled service resolves durable defaults, preserves legacy replay and exp
     const availability = await service.availability(uid, id);
     assert.equal(availability.controls.available, true);
     assert.equal(availability.controls.threadAvailable, false);
-    assert.equal(availability.controls.builtins.short_videos!.captions, 'off');
+    assert.equal(availability.controls.builtins.short_videos!.captions, false);
     await assert.rejects(service.start(uid, id, { outputs: { x_posts: 1 } }, 'saved-legacy-thread'), { code: 'generation_threads_unavailable' });
     await settings.replace(uid, { x_posts: { length: 'short' } });
     const accepted = await service.start(uid, id, { outputs: { x_posts: 1 }, brand: { mode: 'none' } }, 'enabled-saved-defaults');
@@ -58,7 +58,7 @@ test('enabled service resolves durable defaults, preserves legacy replay and exp
     await store.fail(next, { code: 'fixture_failure', retryable: false, usage: unknownUsage(), provider: 'fixture', model: 'fixture', rates: null }, now + 6);
     const fallback = await service.start(uid, id, { outputs: { short_videos: 1 } }, 'enabled-fallback-video');
     assert.equal(fallback.controls!.status, 'unavailable');
-    assert.equal(fallback.controls!.formats.short_videos!.captions, 'off');
+    assert.equal(fallback.controls!.formats.short_videos!.captions, false);
     assert.equal(fallback.controls!.origins.short_videos!.captions, 'builtin');
   });
 });
@@ -197,12 +197,12 @@ test('saved brand is frozen on acceptance and idempotent replays compare explici
     const service = createGenerationService({ store, now: () => now + 2, readBrand: async account => { assert.equal(account, uid); reads++; return { voice }; } });
     const request = { outputs: { x_posts: 1 }, brand: { mode: 'saved', overrides: { audience: 'Teachers' } } };
     const accepted = await service.start(uid, id, request, 'brand-snapshot-key');
-    assert.deepEqual(accepted.brand, { status: 'applied' });
+    assert.deepEqual(accepted.brand, { status: 'applied', writingStatus: 'applied', visualStatus: 'none' });
     voice = 'Changed';
     assert.deepEqual(await service.start(uid, id, request, 'brand-snapshot-key'), accepted);
     assert.equal(reads, 1);
     const saved = await store.batch(uid, id);
-    assert.deepEqual(saved!.brand, { status: 'applied', profile: { audience: 'Teachers', voice: 'Warm' } });
+    assert.deepEqual(saved!.brand, { status: 'applied', writingStatus: 'applied', visualStatus: 'none', profile: { audience: 'Teachers', voice: 'Warm' } });
     await assert.rejects(service.start(uid, id, { ...request, brand: { mode: 'none' } }, 'brand-snapshot-key'), { code: 'idempotency_conflict' });
     const document = (await db.collection('accounts').doc(uid).collection('projects').doc(id).collection('generation').doc('batch').get()).data()!;
     assert.equal(document.brand.profile.voice, 'Warm');
@@ -401,7 +401,7 @@ async function setup() {
   Object.assign(grant, await seedManualGrant(db, uid, grant, Date.parse(grant.startsAt)));
   const readySource = async (importedAt = now + 1) => {
     const id = randomUUID();
-    await intake.create({ uid, id, key: randomUUID(), input: { fileId: 'video-id' }, source: { fileId: 'video-id', name: 'video.mp4', mimeType: 'video/mp4', bytes: 9, durationSeconds: 60, requiresProbe: true }, now: importedAt - 1 });
+    await intake.create({ uid, id, key: randomUUID(), input: { source: 'drive', fileId: 'video-id' }, source: { fileId: 'video-id', name: 'video.mp4', mimeType: 'video/mp4', bytes: 9, durationSeconds: 60, requiresProbe: true }, now: importedAt - 1 });
     const claim = await intake.claim(`intake-${id}`, importedAt - 1, 1000) ?? await intake.claim(`intake-${id}`, importedAt - 1, 1000);
     assert.ok(claim);
     await intake.complete(claim, { bytes: 9, durationSeconds: 60, storagePath: sourcePath(uid, id, claim.attempt) }, importedAt);
@@ -547,7 +547,7 @@ test('the worker reuses one transcript, keeps successful posts and records a fai
     assert.equal((await intake.usage(uid, clock) as any).consumed.sourceSeconds, 60);
     const events = (await db.collection('accounts').doc(uid).collection('usageEvents').get()).docs.map((event) => event.data()).filter((event) => event.stage !== 'source_import');
     assert.equal(events.length, 4);
-    assert.ok(events.every((event) => event.providerInvoked === true));
+    assert.ok(events.every((event) => typeof event.providerStartedAt === 'number'));
     const failed = events.find((event) => event.status === 'failed')!;
     assert.equal(failed.units.outputTokens, 2);
     assert.equal(failed.cost.status, 'unknown');
@@ -565,7 +565,7 @@ test('batch expiry finalizes crashed preparation attempts without inventing a pr
     assert.equal(await store.claim('last-worker', deadline, 1), null);
     const events = (await db.collection('accounts').doc(uid).collection('usageEvents').get()).docs.map((event) => event.data()).filter((event) => event.stage === 'transcribe');
     assert.equal(events.length, 3);
-    assert.ok(events.every((event) => event.providerInvoked === false && event.status !== 'running'));
+    assert.ok(events.every((event) => event.providerStartedAt === null && event.status !== 'running'));
     assert.equal((await store.batch(uid, id))!.status, 'failed');
     const usage = await intake.usage(uid, now + 10) as any;
     assert.equal(usage.reserved.sourceSeconds + usage.reserved.x_posts, 0);
@@ -621,7 +621,7 @@ test('a provider result arriving after project deletion records its usage withou
     await store.markProviderInvoked(generation!, { provider: 'anthropic', model: 'test-model', rates: null, promptVersion: 'test-version' }, now + 6);
     const runningEvent = (await db.collection('accounts').doc(uid).collection('usageEvents').where('stage', '==', 'generate').get()).docs[0]!.data();
     assert.equal(runningEvent.promptVersion, 'test-version');
-    assert.equal(runningEvent.providerInvoked, true);
+    assert.equal(typeof runningEvent.providerStartedAt, 'number');
     await intake.remove(uid, id, now + 7);
     assert.equal(await intake.get(uid, id), null);
     assert.equal((await db.collection('generationJobs').where('projectId', '==', id).get()).size, 0);
@@ -637,7 +637,7 @@ test('a provider result arriving after project deletion records its usage withou
     assert.equal(events.length, 1);
     assert.equal(events[0]!.status, 'discarded');
     assert.equal(events[0]!.units.outputTokens, 2);
-    assert.equal(events[0]!.providerInvoked, true);
+    assert.equal(typeof events[0]!.providerStartedAt, 'number');
   });
 });
 
@@ -1034,7 +1034,7 @@ test('source expiry removes a video left by interrupted rendering without chargi
 test('paid source retention is sixty days after successful import', emulatorOnly, async () => {
   await withStore(async ({ uid, db, intake, grant }) => {
     const id = randomUUID();
-    await intake.create({ uid, id, key: randomUUID(), input: { fileId: 'video' }, source: { fileId: 'video', name: 'video.mp4', mimeType: 'video/mp4', bytes: 9, durationSeconds: 60, requiresProbe: true }, now });
+    await intake.create({ uid, id, key: randomUUID(), input: { source: 'drive', fileId: 'video' }, source: { fileId: 'video', name: 'video.mp4', mimeType: 'video/mp4', bytes: 9, durationSeconds: 60, requiresProbe: true }, now });
     const claim = (await intake.claim('retention-worker', now, 1000))!;
     await intake.complete(claim, { bytes: 9, durationSeconds: 60, storagePath: sourcePath(uid, id, claim.attempt) }, now + 1);
     assert.equal((await intake.get(uid, id))!.sourceExpiresAt, now + 1 + 60 * 86_400_000);
@@ -1325,12 +1325,12 @@ test('cleanup retains paths added while deletion is running and retries failed d
 test('cleanup revisits known abandoned imports after their upload deadline without deleting the delivered source', emulatorOnly, async () => {
   await withStore(async ({ uid, db, intake }) => {
     const id = randomUUID();
-    const project = await intake.create({ uid, id, key: randomUUID(), input: { fileId: 'video-id' }, source: { fileId: 'video-id', name: 'video.mp4', mimeType: 'video/mp4', bytes: 9, durationSeconds: 60, requiresProbe: true }, now });
+    const project = await intake.create({ uid, id, key: randomUUID(), input: { source: 'drive', fileId: 'video-id' }, source: { fileId: 'video-id', name: 'video.mp4', mimeType: 'video/mp4', bytes: 9, durationSeconds: 60, requiresProbe: true }, now });
     const old = (await intake.claim('old-worker', now, 1000))!;
     const claim = (await intake.claim('replacement-worker', now + 1001, 1000))!;
     const obsolete = sourcePath(uid, id, old.attempt), delivered = sourcePath(uid, id, claim.attempt);
     assert.equal(await intake.complete(claim, { bytes: 9, durationSeconds: 60, storagePath: delivered }, now + 1002), true);
-    const job = db.collection('assetCleanup').doc(`${id}-source-unused`);
+    const job = db.collection('assetCleanup').doc(`${id}-source-unused-${claim.attempt}`);
     assert.ok((await job.get()).data()!.paths.includes(obsolete));
     assert.ok(!(await job.get()).data()!.paths.includes(delivered));
     const files = new Set([obsolete, delivered]);
@@ -1437,6 +1437,7 @@ test('pre-dispatch shutdown releases preserve reservations and monotonic attempt
         const failure = { code: 'worker_shutdown', retryable: true, usage: unknownUsage(), provider: 'fixture', model: 'fixture', rates: null };
         if (previous) assert.equal(await store.fail(previous, failure, clock++), false);
         assert.equal(await store.fail(claim, failure, clock++), true);
+        clock += 1_000;
         previous = claim;
       }
       const resumed = (await store.claim('replacement', clock++, 1000))!;
@@ -1491,7 +1492,7 @@ test('legacy lease crashes without dispatch evidence retain the bounded retry bu
       assert.ok(await store.claim('legacy-worker', clock, 1000));
       const matching = await events.where('batchId', '==', batch.id).where('attempt', '==', ordinal).get();
       assert.equal(matching.size, 1);
-      const { providerInvoked: _proof, ...legacyEvent } = matching.docs[0]!.data();
+      const { providerStartedAt: _proof, ...legacyEvent } = matching.docs[0]!.data();
       await matching.docs[0]!.ref.set(legacyEvent);
       clock += 1001;
     }
@@ -1512,6 +1513,13 @@ test('settlement reads each original allowance ledger once per transaction', emu
         if (ref.path?.includes('/allowances/')) reads.push(ref.path);
         return get(ref);
       }) as typeof transaction.get;
+      const getAll = transaction.getAll.bind(transaction);
+      transaction.getAll = ((...refs: any[]) => {
+        for (const ref of refs) {
+          if (ref?.path?.includes('/allowances/')) reads.push(ref.path);
+        }
+        return getAll(...refs);
+      }) as typeof transaction.getAll;
       return callback(transaction);
     }, options)) as typeof db.runTransaction;
     const measured = async (action: () => Promise<unknown>) => {
@@ -1553,7 +1561,7 @@ test('availability reads shared funding ledgers once and retains legacy validati
     const id = await readySource();
     const trial = planGrant('lower', 'trial-read-count', grant.startsAt, grant.expiresAt);
     const paid = planGrant('higher', 'paid-read-count', grant.startsAt, grant.expiresAt);
-    const lifecycle = { kind: 'lifecycle', version: 1, revision: 2, withdrawn: false, trial, paid: { plan: 'higher', grant: paid, cancelAtPeriodEnd: false, nextPlan: null } };
+    const lifecycle = { kind: 'lifecycle', version: 1, revision: 2, withdrawnAt: null, trial, paid: { plan: 'higher', grant: paid, cancelAtPeriodEnd: false, nextPlan: null } };
     const original = db.getAll.bind(db);
     let reads: string[] = [];
     db.getAll = ((...refs: any[]) => {

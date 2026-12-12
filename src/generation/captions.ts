@@ -2,66 +2,160 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
+import { resolveBrandFont, type ResolvedBrandFont } from '../brand/fonts.js';
+import type { BrandProfile } from '../brand/service.js';
+import { resolveCaptionColour } from '../brand/visual.js';
+import { shortVideoLimits, transcriptLimits } from './config.js';
 import { GenerationError, type ShortVideoContent, type Transcript } from './service.js';
-import { transcriptWordSeparators } from './short-video-source.js';
+import { sentenceEndPattern, transcriptWordSeparators } from './short-video-source.js';
+import { workerEvent } from '../worker-health.js';
 
-const fps = 30;
-export const captionLimits = { words: 600, characters: 16_000, phrases: 240, pngBytes: 256 * 1024, totalBytes: 32 * 1024 * 1024, manifestBytes: 64 * 1024, preparationMilliseconds: 30_000 };
+const fps = shortVideoLimits.framesPerSecond;
+// 9:16 safe zone on 1080x1920: keep inside top 15% (288px), bottom 25% (1440px), right 10% (972px).
+// Centered 864x176 box at (108, 1264) spans x=[108..972], y=[1264..1440]: clears platform UI on all sides
+// and sits cleanly below centered 16:9 footage (y=656..1264) with zero overlap.
+export const captionLayout = {
+  x: 108,
+  y: 1264,
+  width: 864,
+  height: 176,
+  maxLineWidth: 780,
+  maxLineHeight: 78,
+  maxTwoLineHeight: 156,
+  maxWordsPerPhrase: 4,
+  maxPhraseDurationSeconds: 1.6,
+  pauseBreakSeconds: 0.3,
+} as const;
+
+export const captionLimits = {
+  words: 900,
+  characters: 24_000,
+  phrases: 450,
+  pngBytes: 256 * 1024,
+  totalBytes: 48 * 1024 * 1024,
+  manifestBytes: 96 * 1024,
+  preparationMilliseconds: 45_000,
+};
+
 export type CaptionCue = { startFrame: number; endFrame: number; lines: string[] };
-const escapeText = (text: string) => text.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character]!);
-const fail = (): never => { throw new GenerationError(502, 'caption_render_failed', 'The original speech captions could not be prepared within readable limits.'); };
+export type RenderSegment = { startSeconds: number; endSeconds: number };
+export const escapePangoText = (text: string) => text.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character]!);
+const fail = (reason: string): never => {
+  workerEvent('captions.failed', { code: reason }, 'warn');
+  throw new GenerationError(502, 'caption_render_failed', 'The original speech captions could not be prepared within readable limits.');
+};
+const isPunctuationOnly = (text: string) => /^[\p{P}\p{S}]+$/u.test(text);
+const transparent = { r: 0, g: 0, b: 0, alpha: 0 } as const;
+const transparentCanvas = () => sharp({ create: { width: captionLayout.width, height: captionLayout.height, channels: 4, background: transparent } });
 
-// Fixed-size, manually wrapped lines keep Clean captions readable without automatic font shrinking.
-async function lineImage(text: string) {
-  return sharp({ limitInputPixels: 4_000_000, text: { text: `<span foreground="#ffffff">${escapeText(text)}</span>`, font: 'Noto Sans Bold 66', dpi: 72, rgba: true, wrap: 'none', align: 'centre', spacing: 8 } }).timeout({ seconds: 2 }).png().toBuffer({ resolveWithObject: true });
+export function segmentFrameCount(segment: RenderSegment) {
+  if (!Number.isFinite(segment.startSeconds) || !Number.isFinite(segment.endSeconds) || segment.endSeconds <= segment.startSeconds) fail('invalid_segment_bounds');
+  return Math.max(1, Math.floor((segment.endSeconds - segment.startSeconds) * fps));
 }
 
-export async function prepareCaptions(plan: ShortVideoContent, transcript: Transcript, directory: string, signal: AbortSignal) {
-  const deadline = Date.now() + captionLimits.preparationMilliseconds;
-  const check = () => { signal.throwIfAborted(); if (Date.now() > deadline) fail(); };
-  const fits = async (text: string) => {
+// Fixed-size, manually wrapped lines keep captions crisp and readable on phones without shrinking.
+async function lineImage(text: string, style: { font: string; fontfile?: string; colour: string }, encodePng = true) {
+  const image = sharp({
+    limitInputPixels: 4_000_000,
+    text: {
+      text: `<span foreground="${style.colour}">${escapePangoText(text)}</span>`,
+      font: `${style.font} Bold 54`,
+      ...(style.fontfile ? { fontfile: style.fontfile } : {}),
+      dpi: 72,
+      rgba: true,
+      wrap: 'none',
+      align: 'centre',
+      spacing: 6,
+    },
+  }).timeout({ seconds: 2 });
+  return (encodePng ? image.png() : image.raw()).toBuffer({ resolveWithObject: true });
+}
+
+// Crisp shadowed white typography on a transparent canvas — legible over bright or dark footage
+// without an opaque black banner.
+async function renderCaptionOverlay(rendered: { data: Buffer; info: { width: number; height: number } }) {
+  const { width, height } = rendered.info;
+  const left = Math.floor((captionLayout.width - width) / 2);
+  const top = Math.floor((captionLayout.height - height) / 2);
+  const shadowMargin = 10;
+  const shadowSource = await sharp(rendered.data)
+    .ensureAlpha()
+    .extend({ top: shadowMargin, bottom: shadowMargin, left: shadowMargin, right: shadowMargin, background: transparent })
+    .linear([0, 0, 0, 0.92], [0, 0, 0, 0])
+    .png()
+    .toBuffer();
+  const [halo, drop] = await Promise.all([
+    sharp(shadowSource).blur(1.6).png().toBuffer(),
+    sharp(shadowSource).blur(4.5).png().toBuffer(),
+  ]);
+  const shadowHeight = height + shadowMargin * 2;
+  const baseLeft = Math.max(0, left - shadowMargin);
+  const baseTop = Math.max(0, top - shadowMargin);
+  const dropTop = Math.max(0, Math.min(captionLayout.height - shadowHeight, baseTop + 3));
+  return transparentCanvas().composite([
+    { input: drop, left: baseLeft, top: dropTop },
+    { input: halo, left: baseLeft, top: baseTop },
+    { input: rendered.data, left, top },
+  ]).timeout({ seconds: 2 }).png().toBuffer();
+}
+
+export async function prepareCaptions(
+  plan: ShortVideoContent,
+  transcript: Transcript,
+  directory: string,
+  signal: AbortSignal,
+  renderSegments?: RenderSegment[],
+  brand?: BrandProfile,
+  now: () => number = Date.now,
+) {
+  const font: ResolvedBrandFont = await resolveBrandFont(brand?.fonts?.[0], { bold: true, signal });
+  const deadline = now() + captionLimits.preparationMilliseconds;
+  const check = () => { signal.throwIfAborted(); if (now() > deadline) fail('preparation_timeout'); };
+  const style = { ...font, colour: resolveCaptionColour(brand) };
+  const fits = async (text: string, maxHeight: number = captionLayout.maxLineHeight) => {
     check();
-    const image = await lineImage(text);
+    const image = await lineImage(text, style, false);
     check();
-    return image.info.width <= 900 && image.info.height <= 96;
+    return image.info.width <= captionLayout.maxLineWidth && image.info.height <= maxHeight;
   };
-  let wordsUsed = 0, charactersUsed = 0, offset = 0;
+  const resolved = renderSegments ?? plan.segments;
+  if (resolved.length !== plan.segments.length) fail('segment_count_mismatch');
+  let wordsUsed = 0, charactersUsed = 0, frameOffset = 0;
   const cues: CaptionCue[] = [];
   const selectedWords = new Set<number>();
   const separators = transcriptWordSeparators(transcript);
   const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  const segmentFrames = resolved.map(segmentFrameCount);
   for (const [segmentIndex, segment] of plan.segments.entries()) {
     check();
-    const duration = segment.endSeconds - segment.startSeconds;
-    const firstFrame = Math.ceil(offset * fps - 1e-9);
-    // Each input is trimmed to whole frames. Use their conservative total only for the final endpoint,
-    // so a final word remains visible even when source/audio quantization removes the last frame.
-    const lastFrame = segmentIndex === plan.segments.length - 1
-      ? plan.segments.reduce((frames, cut) => frames + Math.max(1, Math.floor((cut.endSeconds - cut.startSeconds) * fps)), 0)
-      : Math.ceil((offset + duration) * fps - 1e-9);
-    if (lastFrame <= firstFrame) fail();
+    const renderCut = resolved[segmentIndex]!;
+    const firstFrame = frameOffset;
+    const lastFrame = frameOffset + segmentFrames[segmentIndex]!;
     const phrases: CaptionCue[] = [];
     let previousWordIndex = -1;
-    let phrase: { start: number; end: number; lines: string[] } | undefined;
+    let phrase: { start: number; end: number; lines: string[]; words: number } | undefined;
     const flush = () => {
       if (!phrase) return;
-      const startFrame = Math.max(firstFrame, Math.min(lastFrame - 1, Math.floor((offset + phrase.start - segment.startSeconds) * fps + 1e-9)));
-      const endFrame = Math.max(startFrame + 1, Math.min(lastFrame, Math.ceil((offset + phrase.end - segment.startSeconds) * fps - 1e-9)));
+      const relativeStart = phrase.start - renderCut.startSeconds;
+      const relativeEnd = phrase.end - renderCut.startSeconds;
+      const startFrame = Math.max(firstFrame, Math.min(lastFrame - 1, firstFrame + Math.floor(relativeStart * fps + 1e-9)));
+      const endFrame = Math.max(startFrame + 1, Math.min(lastFrame, firstFrame + Math.ceil(relativeEnd * fps - 1e-9)));
       phrases.push({ startFrame, endFrame, lines: phrase.lines });
-      if (cues.length + phrases.length > captionLimits.phrases) fail();
+      if (cues.length + phrases.length > captionLimits.phrases) fail('phrase_limit_exceeded');
       phrase = undefined;
     };
     for (const [wordIndex, word] of transcript.words.entries()) {
-      if (!Number.isFinite(word.start) || !Number.isFinite(word.end) || word.end < word.start) fail();
+      if (!Number.isFinite(word.start) || !Number.isFinite(word.end) || word.end < word.start) fail('invalid_word_timing');
       if (selectedWords.has(wordIndex) || word.start < segment.startSeconds || word.end > segment.endSeconds) continue;
       // An instantaneous word at adjacent cut boundaries belongs to the first cut only.
       selectedWords.add(wordIndex);
       const separator = wordIndex === previousWordIndex + 1 ? separators[wordIndex]! : ' ';
       previousWordIndex = wordIndex;
       const text = word.text.replace(/\s+/gu, ' ').trim();
-      if (!text || text.length > 200 || !text.isWellFormed() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(text)) fail();
+      if (!text || text.length > transcriptLimits.maxWordCharacters || !text.isWellFormed() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(text)) fail('invalid_word_text');
       wordsUsed++; charactersUsed += text.length;
-      if (wordsUsed > captionLimits.words || charactersUsed > captionLimits.characters) fail();
+      if (wordsUsed > captionLimits.words || charactersUsed > captionLimits.characters) fail('text_limit_exceeded');
+      const punctuation = isPunctuationOnly(text);
       const units = [...graphemes.segment(text)].map(part => part.segment);
       let cursor = 0;
       while (cursor < units.length) {
@@ -74,24 +168,29 @@ export async function prepareCaptions(plan: ShortVideoContent, transcript: Trans
             if (await fits(units.slice(cursor, cursor + middle).join(''))) { best = middle; low = middle + 1; }
             else high = middle - 1;
           }
-          if (!best) fail();
+          if (!best) fail('grapheme_overflow');
           take = best;
         }
         const part = units.slice(cursor, cursor + take).join('');
         const start = word.start + (word.end - word.start) * cursor / units.length;
         const end = word.start + (word.end - word.start) * (cursor + take) / units.length;
-        if (phrase && (start - phrase.end >= 0.35 || end - phrase.start > 2.5)) flush();
+        const hitsWordLimit = !punctuation && phrase && cursor === 0 && phrase.words >= captionLayout.maxWordsPerPhrase;
+        if (phrase && !punctuation && (hitsWordLimit || start - phrase.end >= captionLayout.pauseBreakSeconds || end - phrase.start > captionLayout.maxPhraseDurationSeconds)) flush();
         if (phrase) {
           const last = phrase.lines.length - 1;
           const candidate = phrase.lines[last]! + (cursor === 0 ? separator : '') + part;
-          if (await fits(candidate)) phrase.lines[last] = candidate;
-          else if (phrase.lines.length === 1) phrase.lines.push(part);
+          if (await fits(last === 0 ? candidate : `${phrase.lines[0]}\u2028${candidate}`, last === 0 ? captionLayout.maxLineHeight : captionLayout.maxTwoLineHeight)) phrase.lines[last] = candidate;
+          else if (last === 0 && await fits(`${phrase.lines[0]}\u2028${part}`, captionLayout.maxTwoLineHeight)) phrase.lines.push(part);
           else flush();
         }
-        if (!phrase) phrase = { start, end, lines: [part] };
-        else { phrase.start = Math.min(phrase.start, start); phrase.end = Math.max(phrase.end, end); }
+        if (!phrase) phrase = { start, end, lines: [part], words: punctuation ? 0 : 1 };
+        else {
+          phrase.start = Math.min(phrase.start, start);
+          phrase.end = Math.max(phrase.end, end);
+          if (!punctuation && cursor === 0) phrase.words++;
+        }
         cursor += take;
-        if (/[.!?।。！？؟]$/u.test(part)) flush();
+        if (sentenceEndPattern.test(part)) flush();
       }
     }
     flush();
@@ -102,47 +201,50 @@ export async function prepareCaptions(plan: ShortVideoContent, transcript: Trans
       while (next < phrases.length && phrases[next]!.startFrame < endFrame) { endFrame = Math.max(endFrame, phrases[next]!.endFrame); next++; }
       const startFrame = phrases[index]!.startFrame;
       const count = next - index;
-      if (endFrame - startFrame < count) fail();
+      if (endFrame - startFrame < count) fail('overlapping_phrases_overflow');
       for (let position = 0; position < count; position++) {
-        cues.push({ ...phrases[index + position]!, startFrame: startFrame + Math.floor((endFrame - startFrame) * position / count), endFrame: startFrame + Math.floor((endFrame - startFrame) * (position + 1) / count) });
+        cues.push({
+          ...phrases[index + position]!,
+          startFrame: startFrame + Math.floor((endFrame - startFrame) * position / count),
+          endFrame: startFrame + Math.floor((endFrame - startFrame) * (position + 1) / count),
+        });
       }
       index = next;
     }
-    offset += duration;
+    frameOffset = lastFrame;
   }
-  if (!cues.length) fail();
+  if (!cues.length) fail('no_cues');
   let totalBytes = 0;
   const save = async (name: string, bytes: Buffer) => {
     check();
     totalBytes += bytes.length;
-    if (bytes.length > captionLimits.pngBytes || totalBytes > captionLimits.totalBytes) fail();
+    if (bytes.length > captionLimits.pngBytes || totalBytes > captionLimits.totalBytes) fail('png_size_exceeded');
     await writeFile(join(directory, name), bytes, { flag: 'wx', signal });
     check();
   };
-  const blank = await sharp({ create: { width: 972, height: 240, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).timeout({ seconds: 2 }).png().toBuffer();
+  const blank = await transparentCanvas().timeout({ seconds: 2 }).png().toBuffer();
   await save('caption-blank.png', blank);
   for (const [index, cue] of cues.entries()) {
     check();
     // A soft line break keeps both manually wrapped lines in one bidi paragraph.
-    const rendered = await lineImage(cue.lines.join('\u2028'));
+    const rendered = await lineImage(cue.lines.join('\u2028'), style);
     check();
-    if (rendered.info.width > 900 || rendered.info.height > (cue.lines.length === 1 ? 96 : 204)) fail();
-    const layer = { input: rendered.data, left: Math.floor((972 - rendered.info.width) / 2), top: Math.floor((240 - rendered.info.height) / 2) };
-    const bytes = await sharp({ create: { width: 972, height: 240, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0.82 } } }).composite([layer]).timeout({ seconds: 2 }).png().toBuffer();
+    if (rendered.info.width > captionLayout.maxLineWidth || rendered.info.height > (cue.lines.length === 1 ? captionLayout.maxLineHeight : captionLayout.maxTwoLineHeight)) fail('rendered_cue_overflow');
+    const bytes = await renderCaptionOverlay(rendered);
     await save(`caption-${index}.png`, bytes);
   }
   const manifest = ['ffconcat version 1.0'];
-  const entry = (name: string, frames: number) => { if (frames > 0) manifest.push(`file ${name}`, 'option framerate 30', `duration ${(frames / fps).toFixed(9)}`); };
+  const entry = (name: string, frames: number) => { if (frames > 0) manifest.push(`file ${name}`, `option framerate ${fps}`, `duration ${(frames / fps).toFixed(9)}`); };
   let frame = 0;
   for (const [index, cue] of cues.entries()) {
     entry('caption-blank.png', cue.startFrame - frame);
     entry(`caption-${index}.png`, cue.endFrame - cue.startFrame);
     frame = cue.endFrame;
   }
-  entry('caption-blank.png', Math.max(1, Math.ceil(offset * fps) - frame));
-  manifest.push('file caption-blank.png', 'option framerate 30');
+  entry('caption-blank.png', Math.max(1, frameOffset - frame));
+  manifest.push('file caption-blank.png', `option framerate ${fps}`);
   const manifestText = manifest.join('\n') + '\n';
-  if (Buffer.byteLength(manifestText) > captionLimits.manifestBytes) fail();
+  if (Buffer.byteLength(manifestText) > captionLimits.manifestBytes) fail('manifest_size_exceeded');
   const path = join(directory, 'captions.ffconcat');
   await writeFile(path, manifestText, { flag: 'wx', signal });
   check();

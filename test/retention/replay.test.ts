@@ -20,7 +20,7 @@ for (const mode of ['original', 'retry'] as const) {
     const store = createProjectStore(db);
     let clock = start;
     const lifecycle = createLifecycleStore(db, { now: () => clock });
-    const input = { fileId: 'fixture-source' };
+    const input = { source: 'drive' as const, fileId: 'fixture-source' };
     const source = { fileId: input.fileId, name: 'Private source', mimeType: 'video/mp4', bytes: 9, durationSeconds: 30, requiresProbe: true };
     const service = createProjectService({ store, now: () => clock, validateSource: async () => source });
     try {

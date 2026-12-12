@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { emptyCounters } from '../../src/access/accounting.js';
-import { allocations, available, reserve, settleFunding, releaseFunding, type Ledgers } from '../../src/access/funding.js';
+import { emptyCounters, settleSourceAllowance } from '../../src/access/accounting.js';
+import { allocations, available, FundingError, reserve, settleFunding, releaseFunding, type Ledgers } from '../../src/access/funding.js';
 import { grantPeriod } from '../../src/access/accepted-work.js';
 import { planGrant } from '../../src/access/plans.js';
 
@@ -102,4 +102,24 @@ test('source shrinking below the trial allocation releases all paid funding and 
   assert.equal(paid.reserved.sourceSeconds, 10);
   releaseFunding(ledgers, other, 'sourceSeconds');
   assert.equal(available(grants, ledgers, 'sourceSeconds'), 53);
+});
+
+test('FundingError distinguishes allowance exhaustion from corruption and settleSourceAllowance only catches exhaustion', () => {
+  const { grants, ledgers } = fixture();
+  assert.throws(() => reserve(grants, ledgers, 'creationCredits', 9), (error: unknown) => error instanceof FundingError && error.code === 'insufficient_funding');
+  assert.throws(() => allocations([{ period: 'bad', amount: 1, limit: 1 }], 'shared-paid_period_0001', 1), (error: unknown) => error instanceof FundingError && error.code === 'invalid_allocation');
+  const owners = reserve(grants, ledgers, 'sourceSeconds', 50);
+  assert.throws(() => settleFunding(ledgers, owners, 'sourceSeconds', -1), (error: unknown) => error instanceof FundingError && error.code === 'invalid_settlement');
+  assert.throws(() => settleFunding(ledgers, owners, 'sourceSeconds', 61), (error: unknown) => error instanceof FundingError && error.code === 'allowance_exceeded');
+  const project = { period: grantPeriod(grants[0]!), reservedSourceSeconds: 50, sourceFunding: owners };
+  assert.equal(settleSourceAllowance(ledgers, project, null, 0, 61, true), false);
+  assert.throws(
+    () => settleSourceAllowance(ledgers, { ...project, sourceFunding: [{ period: 'bad', amount: 50, limit: 50 }] }, null, 0, 50, true),
+    (error: unknown) => error instanceof FundingError && error.code === 'invalid_allocation',
+  );
+  releaseFunding(ledgers, owners, 'sourceSeconds');
+  assert.throws(
+    () => settleSourceAllowance(ledgers, project, null, 0, 50, true),
+    (error: unknown) => error instanceof FundingError && error.code === 'reservation_unavailable',
+  );
 });

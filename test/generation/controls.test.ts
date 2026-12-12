@@ -10,19 +10,24 @@ import { createGenerationDefaultsService, parseGenerationControls, parseGenerati
 
 const selection = { x_posts: 1, linkedin_posts: 0 };
 test('controls reject unknown shapes, unselected parameters and invalid windows before work', () => {
-  for (const value of [null, [], { cta: 'Buy' }, { focus: 'a'.repeat(501) }, { focus: '\u0000' }, { sourceWindow: { startSeconds: 0, endSeconds: Infinity } }, { sourceWindow: { startSeconds: 3, endSeconds: 2 } }, { sourceWindow: { startSeconds: 0, endSeconds: 2, extra: true } }, { formats: { blogs: {} } }, { formats: { x_posts: { maxPosts: 11 } } }, { formats: { x_posts: { length: 'medium' } } }]) {
+  for (const value of [null, [], { cta: 'Buy' }, { focus: 'a'.repeat(501) }, { focus: '\u0000' }, { focus: 'bad\uD800focus' }, { sourceWindow: { startSeconds: 0, endSeconds: Infinity } }, { sourceWindow: { startSeconds: 3, endSeconds: 2 } }, { sourceWindow: { startSeconds: 0, endSeconds: 2, extra: true } }, { formats: { blogs: {} } }, { formats: { x_posts: { maxPosts: 11 } } }, { formats: { x_posts: { length: 'medium' } } }]) {
     assert.throws(() => parseGenerationControls(value, selection), { code: 'invalid_generation_controls' });
   }
   assert.throws(() => parseGenerationControls({ sourceWindow: { startSeconds: 0, endSeconds: 9 } }, { ...selection, short_videos: 1 }), /ten seconds/);
+  assert.deepEqual(parseGenerationControls({ sourceWindow: { startSeconds: 0.3, endSeconds: 10.3 } }, { ...selection, short_videos: 1 }).sourceWindow, { startSeconds: 0.3, endSeconds: 10.3 });
   const writing = parseGenerationControls({ sourceWindow: { startSeconds: 0, endSeconds: 1 } }, selection);
   validateControlsWindow(writing, 1);
   assert.throws(() => validateControlsWindow(writing, 0.5), /original video/);
   assert.throws(() => validateControlsWindow(writing, null), /original video/);
-  for (const input of [{ focus: 'private' }, { sourceWindow: {} }, { uid: 'other' }, { short_videos: { duration: 20 } }]) assert.throws(() => parseGenerationDefaults(input));
+  for (const input of [{ focus: 'private' }, { sourceWindow: {} }, { uid: 'other' }, { short_videos: { duration: 20 } }, { x_posts: { mode: 'thread' } }, { x_posts: { mode: 'thread', maxPosts: 5 } }]) assert.throws(() => parseGenerationDefaults(input));
+  assert.deepEqual(parseGenerationDefaults({ x_posts: { mode: 'single', maxPosts: 5, numbering: 'include' } }), { x_posts: { mode: 'single', maxPosts: 5, numbering: 'include' } });
+  const singleResolved = resolveGenerationControls({}, selection, { status: 'resolved', defaults: { x_posts: { mode: 'single', maxPosts: 5, numbering: 'include' } } });
+  assert.deepEqual(singleResolved.formats.x_posts, { length: 'auto', mode: 'single' });
+  assert.deepEqual(singleResolved.origins.x_posts, { length: 'builtin', mode: 'saved' });
 });
 
 test('absent fields inherit, explicit Auto wins, reset does not mutate defaults and snapshots copy inputs', async () => {
-  const defaults = { x_posts: { length: 'short' as const }, short_videos: { duration: 30 as const, captions: 'off' as const } };
+  const defaults = { x_posts: { length: 'short' as const }, short_videos: { duration: 30 as const, captions: false } };
   const saved = await readGenerationDefaults('alice', async uid => { assert.equal(uid, 'alice'); return defaults; });
   const first = resolveGenerationControls({}, selection, saved);
   assert.equal(first.formats.x_posts!.length, 'short');
@@ -52,6 +57,18 @@ test('read failures are visible and threads require explicit or saved count and 
   const saved = await readGenerationDefaults('alice', async () => ({ x_posts: { maxPosts: 10, numbering: 'exclude' } }));
   const thread = resolveGenerationControls({ formats: { x_posts: { mode: 'thread' } } }, selection, saved);
   assert.deepEqual(thread.formats.x_posts, { length: 'auto', mode: 'thread', maxPosts: 10, numbering: 'exclude' });
+  const twoX = { x_posts: 2, linkedin_posts: 0 };
+  assert.throws(
+    () => parseGenerationControls({ formats: { x_posts: { mode: 'thread', maxPosts: 5, numbering: 'include' } } }, twoX),
+    { code: 'invalid_generation_controls', message: 'Create one X thread at a time.' },
+  );
+  const savedThread = await readGenerationDefaults('alice', async () => ({ x_posts: { mode: 'thread', maxPosts: 5, numbering: 'include' } }));
+  assert.throws(
+    () => resolveGenerationControls({}, twoX, savedThread),
+    { code: 'invalid_generation_controls', message: 'Create one X thread at a time.' },
+  );
+  const overriddenSingle = resolveGenerationControls(parseGenerationControls({ formats: { x_posts: { mode: 'single' } } }, twoX), twoX, savedThread);
+  assert.deepEqual(overriddenSingle.formats.x_posts, { length: 'auto', mode: 'single' });
 });
 
 test('normalized controls fingerprint includes explicit intent and preserves legacy fingerprints', () => {
@@ -60,6 +77,7 @@ test('normalized controls fingerprint includes explicit intent and preserves leg
   const fingerprint = (controls?: typeof a) => generationRequestFingerprint(selection, undefined, undefined, controls);
   assert.equal(fingerprint(a), fingerprint(b));
   assert.equal(fingerprint({}), generationRequestFingerprint(selection));
+  assert.equal(generationRequestFingerprint({ linkedin_posts: 0, x_posts: 1 }), generationRequestFingerprint({ x_posts: 1, linkedin_posts: 0 }));
   assert.notEqual(fingerprint({}), fingerprint({ formats: { x_posts: { length: 'auto' } } }));
 });
 
@@ -87,7 +105,7 @@ test('new requests without overrides accept saved defaults independently of bran
   failDefaults = true;
   await service.start('alice', 'project', { outputs: { short_videos: 1 } }, 'request-key');
   assert.equal(accepted[1].snapshot.status, 'unavailable');
-  assert.equal(accepted[1].snapshot.formats.short_videos.captions, 'off');
+  assert.equal(accepted[1].snapshot.formats.short_videos.captions, false);
   assert.equal(accepted[1].snapshot.origins.short_videos.captions, 'builtin');
 });
 
@@ -109,7 +127,7 @@ test('new generation starts both preference reads after authorization and waits 
     lookup: async () => null,
     start: async (...args: Parameters<GenerationStore['start']>) => {
       accepted = true;
-      assert.deepEqual(args[5]?.snapshot, { status: 'applied', profile: { voice: 'Warm' } });
+      assert.deepEqual(args[5]?.snapshot, { status: 'applied', writingStatus: 'applied', visualStatus: 'none', profile: { voice: 'Warm' } });
       assert.equal(args[7]?.snapshot.formats.x_posts?.length, 'short');
       return { id: 'batch', status: 'queued', slots: [], errorCode: null };
     },
@@ -157,7 +175,7 @@ test('availability resolves defaults only after owned-project availability and r
   assert.equal(availability.controls.available, true);
   assert.equal(availability.controls.defaultsStatus, 'unavailable');
   assert.deepEqual(availability.controls.defaults, {});
-  assert.equal(availability.controls.builtins.short_videos!.captions, 'off');
+  assert.equal(availability.controls.builtins.short_videos!.captions, false);
   const denied = createGenerationService({ store: { availability: async () => { throw Error('not owned'); } } as unknown as GenerationStore, readDefaults: async () => assert.fail('Do not read settings before project access') });
   await assert.rejects(denied.availability('other', 'project'), /not owned/);
 });
@@ -188,18 +206,23 @@ test('defaults API uses verified ownership, strict replacement, active-write bou
 });
 
 
-test('new video captions default Off while saved and explicit choices keep their precedence', async () => {
+test('new video captions default Off (false) while saved and explicit choices keep their precedence and lenient read drops retired values', async (context) => {
+  const warnings = context.mock.method(console, 'warn', () => {});
   const videos = { x_posts: 0, linkedin_posts: 0, short_videos: 1 };
-  for (const savedCaption of [undefined, 'clean', 'off'] as const) {
+  for (const savedCaption of [undefined, true, false] as const) {
     const saved = await readGenerationDefaults('alice', async () => parseGenerationDefaults(
-      savedCaption ? { short_videos: { captions: savedCaption } } : {},
+      savedCaption !== undefined ? { short_videos: { captions: savedCaption } } : {},
     ));
-    for (const explicitCaption of [undefined, 'clean', 'off'] as const) {
-      const request = parseGenerationControls(explicitCaption
+    for (const explicitCaption of [undefined, true, false] as const) {
+      const request = parseGenerationControls(explicitCaption !== undefined
         ? { formats: { short_videos: { captions: explicitCaption } } } : undefined, videos);
       const resolved = resolveGenerationControls(request, videos, saved);
-      assert.equal(resolved.formats.short_videos!.captions, explicitCaption ?? savedCaption ?? 'off');
-      assert.equal(resolved.origins.short_videos!.captions, explicitCaption ? 'explicit' : savedCaption ? 'saved' : 'builtin');
+      assert.equal(resolved.formats.short_videos!.captions, explicitCaption ?? savedCaption ?? false);
+      assert.equal(resolved.origins.short_videos!.captions, explicitCaption !== undefined ? 'explicit' : savedCaption !== undefined ? 'saved' : 'builtin');
     }
   }
+  const retired = createGenerationDefaultsService({ read: async () => ({ short_videos: { captions: 'clean', duration: 30 }, retired_format: { length: 'short' } }), save: async () => {} });
+  assert.deepEqual(await retired.get('alice'), { short_videos: { duration: 30 } });
+  assert.ok(warnings.mock.calls.some(call => String(call.arguments[1]).includes('generation_defaults.stored_fields_dropped')));
+  assert.throws(() => parseGenerationDefaults({ short_videos: { captions: 'clean' } }), { code: 'invalid_generation_controls' });
 });

@@ -5,14 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { acceptedSourceLimits, type SourceLimits } from '../access/source-limits.js';
-import { SourceError, type SourceDownload, type SourceAccess } from '../sources/source.js';
-import { ProjectError, type JobClaim, type ImportResult, type ImportProgress } from './service.js';
+import { acceptedSourceLimits, sourceBoundsError, type SourceLimits } from '../access/source-limits.js';
+import { HttpError } from '../shared/id.js';
+import type { SourceDownload, SourceAccess } from '../sources/source.js';
+import type { JobClaim, ImportResult, ImportProgress } from './service.js';
 import { traceWorkerAwait, workerTrace } from '../worker-trace.js';
+import { abandonedScratchMaxAgeMilliseconds, cleanupScratchDirectory, isRetryableHttpStatus, scratchPrefix, SourceImportError } from '../shared/scratch.js';
 
-export class SourceImportError extends Error {
-  constructor(public code: string, public retryable: boolean, public bytes = 0) { super(code); }
-}
+export { abandonedScratchMaxAgeMilliseconds, cleanupScratchDirectory, isRetryableHttpStatus, scratchPrefix, SourceImportError };
+export const intakeStageTimeoutMilliseconds = 900_000;
 export type SourceStorage = {
   upload: (localPath: string, storagePath: string, signal: AbortSignal, mimeType: string, onProgress?: (bytes: number) => void) => Promise<void>;
   remove: (path: string) => Promise<void>;
@@ -38,11 +39,24 @@ export async function reserveSourceScratch(directory: string, maxBytes: number, 
   return () => { if (!released) { released = true; reservedScratchBytes -= required; } };
 }
 
-export async function cleanupSourceScratch(directory: string, remove = rm) {
-  try { await remove(directory, { recursive: true, force: true }); }
-  catch {
-    // Cleanup must never replace a committed upload result or the original failure.
-    try { console.warn('[worker] source_scratch_cleanup_failed'); } catch { /* Diagnostics are best effort. */ }
+export const cleanupSourceScratch = cleanupScratchDirectory;
+
+export async function acquireSourceScratch(reserveBytes: number, outputBytes?: number): Promise<{ directory: string; sourcePath: string; cleanup: () => Promise<void> }> {
+  const directory = await mkdtemp(join(tmpdir(), scratchPrefix)).catch(() => { throw new SourceImportError('scratch_capacity_unavailable', true); });
+  let release: (() => void) | undefined;
+  let cleaned = false;
+  const cleanup = async () => {
+    if (cleaned) return;
+    cleaned = true;
+    await cleanupSourceScratch(directory);
+    release?.();
+  };
+  try {
+    release = await reserveSourceScratch(directory, reserveBytes, undefined, outputBytes);
+    return { directory, sourcePath: join(directory, 'source.video'), cleanup };
+  } catch (error) {
+    await cleanup();
+    throw error;
   }
 }
 
@@ -74,10 +88,9 @@ export function createSourceImporter({ files, storage, prepare, transcribe, chec
       return claim.project.importUpload;
     }
     const limits = acceptedSourceLimits(claim.project);
-    const stageSignal = AbortSignal.any([signal, AbortSignal.timeout(900_000)]);
-    const directory = await mkdtemp(join(tmpdir(), 'riflo-source-')).catch(() => { throw new SourceImportError('scratch_capacity_unavailable', true); });
-    const localPath = join(directory, 'source.video');
-    let releaseScratch: (() => void) | undefined;
+    const stageSignal = AbortSignal.any([signal, AbortSignal.timeout(intakeStageTimeoutMilliseconds)]);
+    const scratch = await acquireSourceScratch(limits.maxSourceBytes);
+    const localPath = scratch.sourcePath;
     let destination: string | undefined;
     let bytes = 0;
     // Identify downloaded content before any container normalization.
@@ -87,7 +100,6 @@ export function createSourceImporter({ files, storage, prepare, transcribe, chec
     let download: SourceDownload | undefined;
     const trace = { projectId: claim.project.id, attempt: claim.attempt };
     try {
-      releaseScratch = await reserveSourceScratch(directory, limits.maxSourceBytes);
       const report = (stage: ImportProgress['stage'], transferredBytes: number, totalBytes: number | null) => onProgress?.({ attempt: claim.attempt, stage, transferredBytes, totalBytes });
       report('download', 0, null);
       const downloadStarted = Date.now();
@@ -123,54 +135,51 @@ export function createSourceImporter({ files, storage, prepare, transcribe, chec
       report('prepare', 0, null);
       const prepared = await traceWorkerAwait('source.prepare', () => prepare(localPath, stageSignal, limits), trace, false, 190_000);
       const { durationSeconds, extension } = prepared;
-      if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) throw new SourceImportError('invalid_video', false, bytes);
-      if (durationSeconds > limits.maxSourceSeconds) throw new SourceImportError('source_too_long', false, bytes);
       if (!(extension in sourceFormats)) throw new SourceImportError('unsupported_video', false, bytes);
       bytes = (await stat(prepared.path)).size;
-      if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new SourceImportError('invalid_video', false, bytes);
-      if (bytes > limits.maxSourceBytes) throw new SourceImportError('source_too_large', false, bytes);
+      const boundsError = sourceBoundsError({ bytes, durationSeconds }, limits, true);
+      if (boundsError) throw new SourceImportError(boundsError, false, bytes);
       signal.throwIfAborted();
       destination = sourcePath(claim.project.uid, claim.project.id, claim.attempt, extension);
       uploadStarted = true;
       report('upload', 0, bytes);
       const result = { bytes, durationSeconds, storagePath: destination, mimeType: sourceFormats[extension], sourceSha256 };
-      let transcriptionPending = Boolean(transcribe);
-      const transcription = Promise.resolve().then(() => transcribe?.(claim, result, stageSignal, prepared.path)).finally(() => { transcriptionPending = false; });
-      const upload = (async () => {
-        await traceWorkerAwait('source.upload', () => storage.upload(prepared.path, destination!, AbortSignal.any([stageSignal, AbortSignal.timeout(180_000)]), sourceFormats[extension], transferred => report('upload', transferred, transferred <= bytes ? bytes : null)), trace, false, 190_000);
-        uploadSucceeded = true;
-        await checkpoint?.(claim, result);
-        if (transcriptionPending) report('transcribe', 0, null);
-      })();
-      // Both readers own the prepared file until they settle, even if one fails.
-      const [uploaded, transcribed] = await Promise.allSettled([upload, transcription]);
-      if (uploaded.status === 'rejected') throw uploaded.reason;
-      if (transcribed.status === 'rejected') throw transcribed.reason;
+      await traceWorkerAwait('source.upload', () => storage.upload(prepared.path, destination!, AbortSignal.any([stageSignal, AbortSignal.timeout(180_000)]), sourceFormats[extension], transferred => report('upload', transferred, transferred <= bytes ? bytes : null)), trace, false, 190_000);
+      uploadSucceeded = true;
+      await checkpoint?.(claim, result);
+      if (transcribe) {
+        report('transcribe', 0, null);
+        await transcribe(claim, result, stageSignal, prepared.path);
+      }
       workerTrace('source.stored-measured', { ...trace, bytes, durationSeconds, extension });
       return result;
     } catch (error) {
       const alreadyExists = (error as { code?: unknown })?.code === 412 || (error instanceof SourceImportError && error.code === 'source_exists');
       if (uploadStarted && !uploadSucceeded && destination && !alreadyExists) await storage.remove(destination).catch(() => undefined);
       if (alreadyExists) throw new SourceImportError('source_exists', false, bytes);
-      if (error instanceof SourceImportError) { error.bytes = bytes; throw error; }
-      if (error instanceof ProjectError) throw new SourceImportError(error.code, false, bytes);
-      if (error instanceof SourceError) throw new SourceImportError(error.code, false, bytes);
-      throw new SourceImportError(signal.aborted ? 'import_interrupted' : 'source_import_failed', true, bytes);
+      const stageTimedOut = signal.aborted ? signal.reason instanceof SourceImportError && signal.reason.code === 'source_processing_timeout' : stageSignal.aborted;
+      if (error instanceof SourceImportError) {
+        if (stageTimedOut && error.code === 'import_interrupted') throw new SourceImportError('source_processing_timeout', true, bytes);
+        error.bytes = bytes; throw error;
+      }
+      if (error instanceof HttpError) throw new SourceImportError(error.code, isRetryableHttpStatus(error.status, error.code), bytes);
+      throw new SourceImportError(stageTimedOut ? 'source_processing_timeout' : signal.aborted ? 'import_interrupted' : 'source_import_failed', true, bytes);
     } finally {
       await download?.cleanup().catch(() => undefined);
-      await cleanupSourceScratch(directory);
-      releaseScratch?.();
+      await scratch.cleanup();
     }
   };
 }
 
-export async function cleanupAbandonedSources(now = Date.now(), directory = tmpdir()) {
+export async function cleanupAbandonedSources(now = Date.now(), directory = tmpdir(), signal?: AbortSignal) {
+  if (signal?.aborted) return;
   for (const entry of await readdir(directory, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !entry.name.startsWith('riflo-source-')) continue;
+    if (signal?.aborted) return;
+    if (!entry.isDirectory() || !entry.name.startsWith(scratchPrefix)) continue;
     const path = join(directory, entry.name);
     try {
       const details = await stat(path);
-      if (details.mtimeMs <= now - 86_400_000) await rm(path, { recursive: true, force: true });
+      if (details.mtimeMs <= now - abandonedScratchMaxAgeMilliseconds) await rm(path, { recursive: true, force: true });
     } catch (error) {
       if ((error as { code?: string }).code !== 'ENOENT') throw error;
     }

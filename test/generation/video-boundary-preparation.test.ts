@@ -63,10 +63,10 @@ test('preparation never snaps an invented endpoint to a nearby word timestamp', 
 });
 
 test('hard duration limits apply to the exact selected speech, without padding', () => {
-  const source = transcript([[0, 1], [9, 9.5], [10, 11], [59, 60], [60, 61]]);
-  assert.deepEqual(prepareShortVideoSelection(selection([0, 60]), source, 70).content, selection([0, 60]));
-  for (const input of [selection([0, 9.5]), selection([0, 61])]) {
-    assert.throws(() => prepareShortVideoSelection(input, source, 70), (error: any) => error.validation.reason === 'duration_limit');
+  const source = transcript([[0, 1], [9, 9.5], [10, 11], [89, 90], [90, 91]]);
+  assert.deepEqual(prepareShortVideoSelection(selection([0, 90]), source, 100).content, selection([0, 90]));
+  for (const input of [selection([0, 9.5]), selection([0, 91])]) {
+    assert.throws(() => prepareShortVideoSelection(input, source, 100), (error: any) => error.validation.reason === 'duration_limit');
   }
 });
 

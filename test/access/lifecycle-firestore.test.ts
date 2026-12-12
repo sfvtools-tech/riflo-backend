@@ -58,6 +58,8 @@ test('transition receipts replay old results after later events and reject chang
   await withAccount(async ({ uid, lifecycle, ref, db }) => {
     const command = paid(0);
     const first = await lifecycle.transition(uid, 'paid_activation_01', command);
+    const receipt = (await db.collection('accounts').doc(uid).collection('lifecycleTransitions').doc('paid_activation_01').get()).data()!;
+    assert.equal(receipt.appliedAt, now);
     const snapshot = (await ref.get()).data()!;
     const ledger = db.collection('accounts').doc(uid).collection('allowances').doc(`shared-${command.periodId}`);
     const counters = emptyCounters();
@@ -200,8 +202,8 @@ test('expired canceled access reactivates once while preserving old balances and
     setNow(end);
     const result = await lifecycle.transition(uid, 'paid_resubscription', next);
     assert.deepEqual(result.trial, trial.trial);
-    assert.equal(result.paid.grant.allowancePeriodId, next.periodId);
-    assert.equal(result.paid.cancelAtPeriodEnd, false);
+    assert.equal(result.paid!.grant.allowancePeriodId, next.periodId);
+    assert.equal(result.paid!.cancelAtPeriodEnd, false);
     assert.deepEqual((await ledger.get()).data(), counters);
     assert.deepEqual(await lifecycle.transition(uid, 'paid_resubscription', next), result);
     assert.deepEqual((await ref.get()).data(), result);
@@ -228,7 +230,7 @@ test('invalid tagged records and overflowing transitions preserve grants, ledger
       assert.equal((await account.collection('allowances').get()).size, 1);
     };
     for (const version of [1, 2]) {
-      const invalid = { ...lower.paid!.grant, kind: 'lifecycle', version, revision: 1, withdrawn: true, trial: {}, paid: null };
+      const invalid = { ...lower.paid!.grant, kind: 'lifecycle', version, revision: 1, withdrawnAt: iso(now), trial: {}, paid: null };
       await ref.set(invalid);
       await assert.rejects(lifecycle.startTrial(uid, now), { status: 409, code: 'lifecycle_conflict' });
       await assert.rejects(lifecycle.transition(uid, `invalid_tagged_${version}`, { type: 'withdraw', expectedRevision: 1 }), { status: 409, code: 'lifecycle_conflict' });
@@ -254,5 +256,31 @@ test('invalid tagged records and overflowing transitions preserve grants, ledger
     await unchanged(eligible);
     await assert.rejects(lifecycle.transition(uid, 'overflow_activation', { ...command, expectedRevision: eligible.revision }), { status: 409, code: 'lifecycle_conflict' });
     await unchanged(eligible);
+  });
+});
+
+test('withdrawal atomically clamps active paid tenure end without violating startsAt < paidAccessEndsAt', local, async () => {
+  await withAccount(async ({ uid, lifecycle, db, setNow }) => {
+    const activated = await lifecycle.transition(uid, 'withdraw_paid_01', paid(0));
+    const tenureRef = db.collection('accounts').doc(uid).collection('retentionTenures').doc(activated.retention!.paidTenureId!);
+    const before = (await tenureRef.get()).data()!;
+    const withdrawAt = now + 5 * 86_400_000;
+    setNow(withdrawAt);
+    const withdrawn = await lifecycle.transition(uid, 'withdraw_paid_02', { type: 'withdraw', expectedRevision: activated.revision });
+    assert.equal(withdrawn.withdrawnAt, iso(withdrawAt));
+    const after = (await tenureRef.get()).data()!;
+    assert.equal(after.paidAccessEndsAt, withdrawAt);
+    assert.equal(after.revision, before.revision + 1);
+    assert.equal(after.startsAt, before.startsAt);
+  });
+  await withAccount(async ({ uid, lifecycle, db }) => {
+    // Immediate withdrawal at startsAt clamps to startsAt + 1 to preserve startsAt < paidAccessEndsAt.
+    const activated = await lifecycle.transition(uid, 'withdraw_instant_01', paid(0));
+    const tenureRef = db.collection('accounts').doc(uid).collection('retentionTenures').doc(activated.retention!.paidTenureId!);
+    const before = (await tenureRef.get()).data()!;
+    await lifecycle.transition(uid, 'withdraw_instant_02', { type: 'withdraw', expectedRevision: activated.revision });
+    const after = (await tenureRef.get()).data()!;
+    assert.equal(after.paidAccessEndsAt, before.startsAt + 1);
+    assert.equal(after.revision, before.revision + 1);
   });
 });

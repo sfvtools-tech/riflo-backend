@@ -14,7 +14,8 @@ export function createDriveCodec(key: string): DriveCodec {
     },
     open(value, owner) {
       const data = Buffer.from(value, 'base64url');
-      const cipher = createDecipheriv('aes-256-gcm', bytes, data.subarray(0, 12));
+      if (data.length < 29) throw new Error('Invalid token.');
+      const cipher = createDecipheriv('aes-256-gcm', bytes, data.subarray(0, 12), { authTagLength: 16 });
       cipher.setAAD(Buffer.from(owner));
       cipher.setAuthTag(data.subarray(12, 28));
       return Buffer.concat([cipher.update(data.subarray(28)), cipher.final()]).toString('utf8');

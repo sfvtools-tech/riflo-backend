@@ -4,6 +4,27 @@ import test from 'node:test';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { createFirebaseDriveStore } from '../../src/sources/drive/firestore.js';
+import { DriveError } from '../../src/sources/drive/service.js';
+
+test('drive store fails closed when an existing connection document is corrupt', async () => {
+  let wrote = false;
+  const corruptSnap = { exists: true, data: () => ({ version: 'corrupt', token: '' }) };
+  const fakeDb = {
+    collection: () => ({ doc: () => ({ get: async () => corruptSnap }) }),
+    runTransaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn({
+      get: async () => corruptSnap,
+      set: () => { wrote = true; },
+      create: () => { wrote = true; },
+      delete: () => { wrote = true; },
+    }),
+  } as unknown as ReturnType<typeof getFirestore>;
+  const store = createFirebaseDriveStore(fakeDb);
+  const check = (error: unknown) => error instanceof DriveError && error.status === 503 && error.code === 'drive_unavailable';
+  await assert.rejects(() => store.begin('state-1', { uid: 'uid-1', bindingHash: 'h', verifier: 'v', expiresAt: Date.now() + 60_000 }), check);
+  await assert.rejects(() => store.read('uid-1'), check);
+  await assert.rejects(() => store.remove('uid-1'), check);
+  assert.equal(wrote, false);
+});
 
 test('a Drive connection request finishes once and cannot reconnect after disconnect', {
   skip: !process.env.FIRESTORE_EMULATOR_HOST,

@@ -74,7 +74,7 @@ test('fifty failing source deletions do not starve a later expired source across
     const write = db.batch();
     for (let index = 0; index <= 50; index++) {
       const id = index === 50 ? 'deletable' : `blocked-${index}`;
-      const project: Project = { id, uid, input: { fileId: 'fixture-video' }, source: { fileId: 'fixture-video', name: 'Video', mimeType: 'video/mp4', bytes: 9, durationSeconds: 10, requiresProbe: false }, status: 'source_ready', attempts: 0, storagePath: sourcePath(uid, index === 50 ? 'deletable' : `blocked-${index}`, 1, 'mp4'), createdAt: now - 1000, updatedAt: now - 1000, deadline: now, sourceExpiresAt: index === 50 ? now - 1 : now - 2, sourceCleanupAt: now - 1, sourceRetention: { version: 1, kind: 'trial', startsAt: now - 15 * 86_400_000, promisedUntil: index === 50 ? now - 1 : now - 2 }, errorCode: null, period: 'fixture-period', reservedSourceSeconds: 0 };
+      const project: Project = { id, uid, input: { source: 'drive', fileId: 'fixture-video' }, source: { fileId: 'fixture-video', name: 'Video', mimeType: 'video/mp4', bytes: 9, durationSeconds: 10, requiresProbe: false }, status: 'source_ready', attempts: 0, storagePath: sourcePath(uid, index === 50 ? 'deletable' : `blocked-${index}`, 1, 'mp4'), createdAt: now - 1000, updatedAt: now - 1000, deadline: now, sourceExpiresAt: index === 50 ? now - 1 : now - 2, sourceCleanupAt: now - 1, sourceRetention: { version: 1, kind: 'trial', startsAt: now - 15 * 86_400_000, promisedUntil: index === 50 ? now - 1 : now - 2 }, errorCode: null, period: 'fixture-period', reservedSourceSeconds: 0 };
       write.set(db.collection('accounts').doc(uid).collection('projects').doc(id), project);
     }
     await write.commit();
@@ -97,7 +97,7 @@ test('newly discovered expired sources behind the cursor are reached while faile
     let clock = now;
     await createLifecycleStore(db).startTrial(uid, now - 15 * 86_400_000);
     const projects = db.collection('accounts').doc(uid).collection('projects');
-    const expired = (id: string, storagePath: string, sourceExpiresAt: number): Project => ({ id, uid, input: { fileId: 'fixture-video' }, source: { fileId: 'fixture-video', name: 'Video', mimeType: 'video/mp4', bytes: 9, durationSeconds: 10, requiresProbe: false }, status: 'source_ready', attempts: 0, storagePath, createdAt: now - 1000, updatedAt: now - 1000, deadline: now, sourceExpiresAt, sourceCleanupAt: sourceExpiresAt, sourceRetention: { version: 1, kind: 'trial', startsAt: now - 15 * 86_400_000, promisedUntil: sourceExpiresAt }, errorCode: null, period: 'fixture-period', reservedSourceSeconds: 0 });
+    const expired = (id: string, storagePath: string, sourceExpiresAt: number): Project => ({ id, uid, input: { source: 'drive', fileId: 'fixture-video' }, source: { fileId: 'fixture-video', name: 'Video', mimeType: 'video/mp4', bytes: 9, durationSeconds: 10, requiresProbe: false }, status: 'source_ready', attempts: 0, storagePath, createdAt: now - 1000, updatedAt: now - 1000, deadline: now, sourceExpiresAt, sourceCleanupAt: sourceExpiresAt, sourceRetention: { version: 1, kind: 'trial', startsAt: now - 15 * 86_400_000, promisedUntil: sourceExpiresAt }, errorCode: null, period: 'fixture-period', reservedSourceSeconds: 0 });
     const write = db.batch();
     for (let index = 0; index < 50; index++) write.set(projects.doc(`blocked-${index}`), expired(`blocked-${index}`, sourcePath(uid, `blocked-${index}`, 1, 'mp4'), now - 100));
     await write.commit();
@@ -119,7 +119,7 @@ test('cleanup preserves a permanent import failure while removing abandoned sour
   await withDatabase(async ({ db, uid }) => {
     await activatePaidPlan(db, uid, now, Date.parse('2026-11-01T00:00:00Z'));
     const store = createProjectStore(db);
-    const project = await store.create({ uid, id: randomUUID(), key: 'failed-import-key', now, input: { fileId: 'fixture-video' }, source: { fileId: 'fixture-video', name: 'Video', mimeType: 'video/mp4', bytes: 9, durationSeconds: 10, requiresProbe: true } });
+    const project = await store.create({ uid, id: randomUUID(), key: 'failed-import-key', now, input: { source: 'drive', fileId: 'fixture-video' }, source: { fileId: 'fixture-video', name: 'Video', mimeType: 'video/mp4', bytes: 9, durationSeconds: 10, requiresProbe: true } });
     const claim = await store.claim('fixture-worker', now, 1000);
     assert.ok(claim);
     await store.fail(claim, { code: 'youtube_video_restricted', retryable: false, bytes: 0 }, now + 1);
@@ -147,7 +147,7 @@ test('cleanup preserves a permanent import failure while removing abandoned sour
 test('user deletion purges more than one page of every private child collection before removing the parent', emulator, async () => {
   await withDatabase(async ({ db, uid }) => {
     const ref = db.collection('accounts').doc(uid).collection('projects').doc('bounded-purge');
-    await ref.set({ uid, id: ref.id, status: 'deleted', payloadCleanupPending: true, input: { fileId: 'private-source-id' } });
+    await ref.set({ uid, id: ref.id, status: 'deleted', deletedAt: now, input: { source: 'drive', fileId: 'private-source-id' } });
     const kinds = ['outputs', 'transcripts', 'generation', 'generationRequests'];
     const write = db.batch();
     for (const kind of kinds) for (let index = 0; index < 61; index++) write.set(ref.collection(kind).doc(String(index)), { privatePayload: 'must be removed', cleanupAt: null, snapshotCleanupAt: null });
@@ -177,7 +177,7 @@ test('failed logical cleanup advances past a full page and still runs other clea
     write.set(outputs.doc('healthy'), { retention, expiresAt: now - day, cleanupAt: now - 1, assets: [] });
     write.set(project.collection('generation').doc('batch'), { snapshotRetention: retention, snapshotCleanupAt: now - 1, brand: { private: 'remove' } });
     const deleted = project.parent.doc('deleted-project');
-    write.set(deleted, { uid, id: deleted.id, status: 'deleted', payloadCleanupPending: true });
+    write.set(deleted, { uid, id: deleted.id, status: 'deleted', deletedAt: now });
     const path = sourcePath(uid, 'abandoned', 1, 'mp4');
     write.set(db.collection('assetCleanup').doc(`${uid}-abandoned`), { paths: [path], nextCheckAt: now, ownerFixture: uid });
     await write.commit();

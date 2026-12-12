@@ -11,16 +11,16 @@ import type { GenerationClaim } from '../../src/generation/service.js';
 const selection = { x_posts: 0, linkedin_posts: 0, short_videos: 1 };
 const settings = { editing: 'continuous' as const, duration: 30 as const };
 const controls = resolveGenerationControls({ formats: { short_videos: settings } }, selection, { status: 'resolved', defaults: {} });
-const source = { text: 'A complete source explanation.', words: [{ text: 'Start', start: 0, end: 1 }, { text: 'first.', start: 9, end: 10 }, { text: 'second', start: 15, end: 16 }, { text: 'end.', start: 23, end: 24 }, { text: 'late.', start: 60, end: 61 }] };
+const source = { text: 'A complete source explanation.', words: [{ text: 'Start', start: 0, end: 1 }, { text: 'first.', start: 9, end: 10 }, { text: 'second', start: 15, end: 16 }, { text: 'end.', start: 23, end: 24 }, { text: 'late.', start: 90, end: 91 }] };
 const multi = { status: 'ok' as const, segments: [{ startSeconds: 0, endSeconds: 10 }, { startSeconds: 15, endSeconds: 24 }] };
 const single = { status: 'ok' as const, segments: [{ startSeconds: 0, endSeconds: 24 }] };
 
 test('continuous mode rejects raw and saved multi-cut plans while soft duration misses stay valid', () => {
   for (const validate of [prepareShortVideoSelection, validateShortVideo]) {
-    assert.throws(() => validate(multi, source, 70, controls), (error: any) => error.code === 'invalid_generated_output' && error.validation.reason === 'item_count' && error.validation.limit === 1);
-    assert.deepEqual(validate(single, source, 70, controls).content, single);
-    assert.deepEqual(validate(multi, source, 70).content, multi);
-    assert.throws(() => validate({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 61 }] }, source, 70, controls), (error: any) => error.validation.reason === 'duration_limit');
+    assert.throws(() => validate(multi, source, 100, controls), (error: any) => error.code === 'invalid_generated_output' && error.validation.reason === 'item_count' && error.validation.limit === 1);
+    assert.deepEqual(validate(single, source, 100, controls).content, single);
+    assert.deepEqual(validate(multi, source, 100).content, multi);
+    assert.throws(() => validate({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 91 }] }, source, 100, controls), (error: any) => error.validation.reason === 'duration_limit');
   }
 });
 
@@ -32,11 +32,11 @@ test('continuous word-boundary preparation stays inside the window and keeps har
 });
 
 test('all video targets are soft and continuous instructions require one segment without forcing cuts', () => {
-  for (const duration of [15, 30, 45, 60] as const) {
-    const prompt = buildShortVideoPrompt({ transcript: source, actualDurationSeconds: 70, settings: { ...settings, duration } });
+  for (const duration of [15, 30, 45, 60, 90] as const) {
+    const prompt = buildShortVideoPrompt({ sentences: [[0, 10, 'Start first.'], [15, 24, 'second end.']], actualDurationSeconds: 100, settings: { ...settings, duration } });
     assert.match(prompt.instructions, new RegExp(`about ${duration} seconds`));
     assert.match(prompt.instructions, /soft target, not an exact duration or a minimum/);
-    assert.match(prompt.instructions, /at least 10 seconds and at most 60 seconds/);
+    assert.match(prompt.instructions, /at least 10 seconds and at most 90 seconds/);
     assert.match(prompt.instructions, /exactly one segment object/);
     assert.match(prompt.system, /exactly one continuous segment/);
     assert.match(prompt.system, /start < endpoint < end/);
@@ -44,8 +44,8 @@ test('all video targets are soft and continuous instructions require one segment
     assert.match(prompt.system, /Punctuation alone does not establish a safe cut/);
     assert.match(prompt.instructions, /Never pad, force extra cuts, truncate a thought/);
   }
-  const auto = buildShortVideoPrompt({ transcript: source, actualDurationSeconds: 70, settings: { duration: 'auto', editing: 'auto' } });
-  assert.match(auto.instructions, /one to three excerpts/);
+  const auto = buildShortVideoPrompt({ sentences: [[0, 10, 'Start first.']], actualDurationSeconds: 70, settings: { duration: 'auto', editing: 'auto' } });
+  assert.match(auto.instructions, /one to 3 excerpts/);
   assert.doesNotMatch(auto.instructions, /Prefer about/);
 });
 
@@ -58,17 +58,17 @@ test('the provider enforces continuous mode after a single call and accepts comp
     return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture-model', content: [{ type: 'text', text: JSON.stringify(output) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
   } });
   const slot = { id: 'clip', feature: 'short_videos' as const, ordinal: 1, status: 'pending' as const, attempts: 1, errorCode: null };
-  await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls, actualDurationSeconds: 70 }), (error: any) => error.code === 'invalid_generated_output' && error.validation.limit === 1 && error.usage.inputTokens === 100 && !error.retryable);
+  await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls, actualDurationSeconds: 100 }), (error: any) => error.code === 'invalid_generated_output' && error.validation.limit === 1 && error.usage.inputTokens === 100 && !error.retryable);
   assert.equal(calls, 1);
   output = single;
-  assert.deepEqual((await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls, actualDurationSeconds: 70 })).value, single);
+  assert.deepEqual((await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls, actualDurationSeconds: 100 })).value, single);
   assert.equal(calls, 2);
 });
 
 test('renderer revalidates continuous mode before reading or rendering the original video', async () => {
   let reads = 0;
   const renderer = createVideoRenderer({ ffmpegPath: '/unused', ffprobePath: '/unused', readSource: async () => { reads++; return assert.fail('No source read'); }, storage: { uploadFile: async () => assert.fail(), remove: async () => assert.fail() } });
-  const claim = { project: { source: { durationSeconds: 70 }, storagePath: 'unused' }, batch: { controls } } as GenerationClaim;
+  const claim = { project: { source: { durationSeconds: 100 }, storagePath: 'unused' }, batch: { controls } } as GenerationClaim;
   await assert.rejects(renderer(multi, claim, source, new AbortController().signal), (error: any) => error.code === 'invalid_generated_output' && error.validation.limit === 1);
   assert.equal(reads, 0);
 });

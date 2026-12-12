@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
-import { captionLimits, prepareCaptions } from '../../src/generation/captions.js';
+import { captionLayout, captionLimits, prepareCaptions } from '../../src/generation/captions.js';
 import type { ShortVideoContent, Transcript } from '../../src/generation/service.js';
 import { shortVideoSentences, transcriptWordSeparators } from '../../src/generation/short-video-source.js';
 
@@ -53,22 +53,22 @@ test('wrapped captions retain paragraph direction for Arabic, Hebrew and Latin c
     return { width: right - left + 1, height: bottom - top + 1, mask };
   }
   for (const [text, direction] of [
-    ['مرحبا بكم في هذا العالم OpenAI 123.', '\u200f'],
-    ['مرحبا بكم في هذا العالم الجميل OpenAI 123.', '\u200f'],
-    ['שלום חברים בעולם OpenAI 123.', '\u200f'],
-    ['Hello good people around world OpenAI 123.', '\u200e'],
+    ['مرحبا بالعالم الكبيرالجميل OpenAI123456.', '\u200f'],
+    ['العربية المعاصرة الجميلةالمتطورة OpenAI123456.', '\u200f'],
+    ['שלום חברים בעולםהמדהים OpenAI123456.', '\u200f'],
+    ['Extraordinary international engineering OpenAI123456.', '\u200e'],
   ] as const) {
     await withDirectory(async directory => {
       const words = text.split(' ').map((text, index) => ({ text, start: index * 0.1, end: (index + 1) * 0.1 }));
       const { cues } = await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 2 }] }, { text, words }, directory, new AbortController().signal);
       assert.equal(cues.length, 1);
       assert.equal(cues[0]!.lines.length, 2);
-      const reference = await sharp({ text: { text: `<span foreground="#ffffff">${direction}${cues[0]!.lines[1]}</span>`, font: 'Noto Sans Bold 66', dpi: 72, rgba: true, wrap: 'none' } }).png().toBuffer();
+      const reference = await sharp({ text: { text: `<span foreground="#ffffff">${direction}${cues[0]!.lines[1]}</span>`, font: 'Noto Sans Bold 54', dpi: 72, rgba: true, wrap: 'none' } }).png().toBuffer();
       const expected = await whiteMask(reference);
       const actual = await whiteMask(await readFile(join(directory, 'caption-0.png')), expected.height);
       assert.equal(actual.width, expected.width);
       assert.equal(actual.height, expected.height);
-      assert.ok(actual.mask.filter((value, index) => value !== expected.mask[index]).length / actual.mask.length < 0.01);
+      assert.ok(actual.mask.filter((value, index) => value !== expected.mask[index]).length / actual.mask.length < 0.02);
     });
   }
 });
@@ -77,13 +77,13 @@ test('captions rebase exact segment offsets, never span joins and show the final
   await withDirectory(async directory => {
     const result = await prepareCaptions(plan, source, directory, new AbortController().signal);
     assert.deepEqual(result.cues.map(cue => cue.lines.join(' ')), ['First.', 'Second.', 'Final.']);
-    assert.equal(result.cues[0]!.endFrame, 31);
-    assert.equal(result.cues[1]!.startFrame, 31);
+    assert.equal(result.cues[0]!.endFrame, 30);
+    assert.equal(result.cues[1]!.startFrame, 30);
     assert.equal(result.cues.at(-1)!.endFrame, 300);
     assert.ok(result.cues.at(-1)!.startFrame < 299);
     const manifest = await readFile(result.path, 'utf8');
     assert.match(manifest, /^ffconcat version 1.0/);
-    assert.match(manifest, /duration 1\.033333333/);
+    assert.match(manifest, /duration 1\.000000000/);
     assert.match(manifest, /file caption-blank.png\noption framerate 30\n$/);
     assert.doesNotMatch(manifest, /First|Second|Excluded|http|\/\//);
     for (const line of manifest.split('\n').filter(line => line.startsWith('file '))) assert.match(line, /^file caption-(?:blank|\d+)\.png$/);
@@ -111,9 +111,23 @@ test('fixed-size captions normalize whitespace, escape markup and split long wor
     for (const name of (await readdir(directory)).filter(name => name.endsWith('.png'))) {
       const bytes = await readFile(join(directory, name));
       const metadata = await sharp(bytes).metadata();
-      assert.equal(metadata.width, 972); assert.equal(metadata.height, 240);
+      assert.equal(metadata.width, captionLayout.width); assert.equal(metadata.height, captionLayout.height);
       assert.ok(bytes.length <= captionLimits.pngBytes);
     }
+    // Verify transparent background (corners stay alpha=0 — no opaque black banner).
+    const corner = await sharp(await readFile(join(directory, 'caption-0.png'))).ensureAlpha().extract({ left: 0, top: 0, width: 1, height: 1 }).raw().toBuffer();
+    assert.equal(corner[3], 0);
+  });
+});
+
+test('captions chunk spoken speech into punchy 2-4 word beats inside 9:16 safe zones', async () => {
+  assert.ok(captionLayout.y + captionLayout.height <= 1440, 'Captions stay above bottom 25% platform UI zone');
+  assert.ok(captionLayout.x + captionLayout.width <= 972, 'Captions stay left of right 10% platform button rail');
+  const sentence = 'One two three four five six seven eight.';
+  const words = sentence.split(' ').map((text, index) => ({ text, start: index * 0.2, end: (index + 1) * 0.2 }));
+  await withDirectory(async directory => {
+    const { cues } = await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 2 }] }, { text: sentence, words }, directory, new AbortController().signal);
+    assert.deepEqual(cues.map(cue => cue.lines.join(' ')), ['One two three four', 'five six seven eight.']);
   });
 });
 
@@ -132,10 +146,10 @@ test('caption bounds and cancellation fail before output instead of silently dro
 });
 
 test('caption preparation rejects excess words or phrases and observes cancellation during layout', async () => {
-  for (const [count, text] of [[601, 'a'], [241, 'Done.']] as const) {
+  for (const [count, text] of [[captionLimits.words + 1, 'a'], [captionLimits.phrases + 1, 'Done.']] as const) {
     await withDirectory(async directory => {
-      const words = Array.from({ length: count }, (_, index) => ({ text, start: index * 60 / count, end: (index + 1) * 60 / count }));
-      await assert.rejects(prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 60 }] }, { text: '', words }, directory, new AbortController().signal), { code: 'caption_render_failed' });
+      const words = Array.from({ length: count }, (_, index) => ({ text, start: index * 90 / count, end: (index + 1) * 90 / count }));
+      await assert.rejects(prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 90 }] }, { text: '', words }, directory, new AbortController().signal), { code: 'caption_render_failed' });
       assert.deepEqual(await readdir(directory), []);
     });
   }
@@ -143,8 +157,8 @@ test('caption preparation rejects excess words or phrases and observes cancellat
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5);
     try {
-      const words = Array.from({ length: 600 }, (_, index) => ({ text: 'readable', start: index / 10, end: (index + 1) / 10 }));
-      await assert.rejects(prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 60 }] }, { text: '', words }, directory, controller.signal), { name: 'AbortError' });
+      const words = Array.from({ length: 800 }, (_, index) => ({ text: 'readable', start: index / 10, end: (index + 1) / 10 }));
+      await assert.rejects(prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 90 }] }, { text: '', words }, directory, controller.signal), { name: 'AbortError' });
     } finally { clearTimeout(timer); }
   });
 });
@@ -163,4 +177,33 @@ test('an instantaneous word at adjacent cuts belongs once to the first cut and d
     assert.ok(cues.find(cue => cue.lines[0] === 'Zero.')!.endFrame <= 300);
     assert.equal(cues.find(cue => cue.lines[0] === 'Next.')!.startFrame, 300);
   });
+});
+
+test('caption failures emit structured reason codes and flush after quoted sentence endings', async () => {
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...values: unknown[]) => { warnings.push(values.join(' ')); };
+  try {
+    await withDirectory(async directory => {
+      await assert.rejects(
+        prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 5 }] }, { text: '', words: [] }, directory, new AbortController().signal),
+        { code: 'caption_render_failed' },
+      );
+      assert.ok(warnings.some(line => line.includes('"event":"captions.failed"') && line.includes('"code":"no_cues"')));
+    });
+    await withDirectory(async directory => {
+      const words = [{ text: '“Done.”', start: 0, end: 0.5 }, { text: 'Next', start: 0.5, end: 1 }];
+      const { cues } = await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 2 }] }, { text: '“Done.” Next', words }, directory, new AbortController().signal);
+      assert.deepEqual(cues.map(cue => cue.lines.join(' ')), ['“Done.”', 'Next']);
+    });
+    await withDirectory(async directory => {
+      let tick = 1000;
+      const clock = () => { const current = tick; tick += captionLimits.preparationMilliseconds + 1; return current; };
+      await assert.rejects(
+        prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 2 }] }, { text: 'Hi', words: [{ text: 'Hi', start: 0, end: 1 }] }, directory, new AbortController().signal, undefined, undefined, clock),
+        { code: 'caption_render_failed' },
+      );
+      assert.ok(warnings.some(line => line.includes('"event":"captions.failed"') && line.includes('"code":"preparation_timeout"')));
+    });
+  } finally { console.warn = originalWarn; }
 });

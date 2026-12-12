@@ -17,7 +17,7 @@ import { unknownUsage, type AttemptResult, type GeneratedOutput, type Generation
 const emulatorOnly = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const now = Date.parse('2026-10-29T12:00:00Z');
 const transcript: Transcript = { text: 'A practical lesson. Another useful lesson.', words: [{ text: 'A', start: 0, end: 1 }, { text: 'lesson.', start: 1, end: 10 }, { text: 'Another', start: 10, end: 11 }, { text: 'lesson.', start: 11, end: 20 }] };
-const result = <T>(value: T): AttemptResult<T> => ({ value, provider: 'anthropic', model: 'fixture', promptVersion: 'fixture+history-v1', usage: { ...unknownUsage(), inputTokens: 100, outputTokens: 20, nonCachedInputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 }, rates: { model: 'fixture', capturedAt: new Date(now).toISOString(), inputMicrosPerMillion: 2_000_000, outputMicrosPerMillion: 10_000_000, cacheReadMicrosPerMillion: null, cacheWriteMicrosPerMillion: null, transcriptionMicrosPerMinute: null } });
+const result = <T>(value: T): AttemptResult<T> => ({ value, provider: 'anthropic', model: 'fixture', promptVersion: 'fixture+history-v1', usage: { ...unknownUsage(), inputTokens: 100, outputTokens: 20, nonCachedInputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 }, rates: { model: 'fixture', inputMicrosPerMillion: 2_000_000, outputMicrosPerMillion: 10_000_000, cacheReadMicrosPerMillion: null, cacheWriteMicrosPerMillion: null, transcriptionMicrosPerMinute: null } });
 
 async function fixture() {
   const uid = `distinctness-${randomUUID()}`;
@@ -29,7 +29,7 @@ async function fixture() {
   const intake = createProjectStore(db);
   const store = createGenerationStore(db);
   let clock = now;
-  const project = await intake.create({ uid, id: randomUUID(), key: randomUUID(), now: clock, input: { fileId: 'fixture' }, source: { fileId: 'fixture', name: 'Video', mimeType: 'video/mp4', bytes: 9, durationSeconds: 60, requiresProbe: true } });
+  const project = await intake.create({ uid, id: randomUUID(), key: randomUUID(), now: clock, input: { source: 'drive', fileId: 'fixture' }, source: { fileId: 'fixture', name: 'Video', mimeType: 'video/mp4', bytes: 9, durationSeconds: 60, requiresProbe: true } });
   const claim = await intake.claim('importer', ++clock, 1000);
   assert.ok(claim);
   await intake.complete(claim, { bytes: 9, durationSeconds: 60, storagePath: sourcePath(uid, project.id, claim.attempt) }, ++clock);

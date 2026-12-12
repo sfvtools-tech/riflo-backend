@@ -1,56 +1,52 @@
-import { quotaKeys, type FeatureId } from './policy.js';
-import { allocations, releaseFunding, type Allocation, type Ledgers } from './funding.js';
+import { grantPeriod } from './accepted-work.js';
+import type { FeatureId } from './constants.js';
+import { emptyCounters, readCounters, type AllowanceKey, type Counters } from './counters.js';
+import { resolveAccess } from './lifecycle.js';
+import { allocations, FundingError, releaseFunding, settleFunding, type Allocation, type Ledgers } from './funding.js';
 
-export type Counters = { reserved: Record<string, number>; consumed: Record<string, number> };
+export { emptyCounters, readCounters, type AllowanceKey, type Counters };
 export type CreditAccounting = { mode: 'shared_credits'; period: string };
 export type CreditCharge = { credits: number; period: string; allocations?: Allocation[] };
 type ChargedSlot = { feature: FeatureId; charge?: CreditCharge };
 type ChargedBatch = { period: string; accounting?: CreditAccounting };
+type SourceProject = { period: string; reservedSourceSeconds: number; sourceFunding?: Allocation[]; sourceAllowanceLimit?: number };
 
-export const emptyCounters = (): Counters => ({
-  reserved: Object.fromEntries([...quotaKeys, 'creationCredits'].map(key => [key, 0])),
-  consumed: Object.fromEntries([...quotaKeys, 'creationCredits'].map(key => [key, 0])),
-});
-
-export function readCounters(value: unknown, requireCredits = false): Counters {
-  if (value === undefined) return emptyCounters();
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid allowance counters.');
-  const result = emptyCounters();
-  for (const field of ['reserved', 'consumed'] as const) {
-    const counts = Object.getOwnPropertyDescriptor(value, field)?.value;
-    if (!counts || typeof counts !== 'object' || Array.isArray(counts)) throw new Error('Invalid allowance counters.');
-    for (const key of quotaKeys) {
-      if (!Number.isFinite(counts[key]) || counts[key] < 0 || counts[key] > Number.MAX_SAFE_INTEGER || (key !== 'sourceSeconds' && !Number.isSafeInteger(counts[key]))) throw new Error('Invalid allowance counters.');
-      result[field][key] = counts[key];
-    }
-    if (requireCredits && counts.creationCredits === undefined) throw new Error('Missing credit counters.');
-    if (counts.creationCredits !== undefined) {
-      if (!Number.isSafeInteger(counts.creationCredits) || counts.creationCredits < 0) throw new Error('Invalid credit counters.');
-      result[field].creationCredits = counts.creationCredits;
-    }
-  }
-  return result;
-}
-
-export function slotCharge(slot: ChargedSlot, batch: ChargedBatch) {
+export function slotCharge(slot: ChargedSlot, batch: ChargedBatch): { key: AllowanceKey; amount: number; owners: Allocation[] } {
   if (!batch.accounting) {
     if (slot.charge) throw new Error('Unexpected credit charge on legacy work.');
-    return { key: slot.feature, amount: 1 };
+    return { key: slot.feature, amount: 1, owners: allocations(undefined, batch.period, 1) };
   }
   if (batch.accounting.mode !== 'shared_credits' || batch.accounting.period !== batch.period || slot.charge?.period !== batch.period || !Number.isSafeInteger(slot.charge.credits) || slot.charge.credits <= 0) throw new Error('Invalid accepted credit charge.');
-  allocations(slot.charge.allocations, batch.period, slot.charge.credits);
-  return { key: 'creationCredits', amount: slot.charge.credits };
+  return { key: 'creationCredits', amount: slot.charge.credits, owners: allocations(slot.charge.allocations, batch.period, slot.charge.credits) };
 }
 
-export function slotOwners(slot: ChargedSlot, batch: ChargedBatch) {
-  const charge = slotCharge(slot, batch);
-  return allocations(slot.charge?.allocations, batch.period, charge.amount);
-}
+export const slotOwners = (slot: ChargedSlot, batch: ChargedBatch) => slotCharge(slot, batch).owners;
 export function releaseSlotFunding(ledgers: Ledgers, slot: ChargedSlot, batch: ChargedBatch) {
-  releaseFunding(ledgers, slotOwners(slot, batch), slotCharge(slot, batch).key);
+  const charge = slotCharge(slot, batch);
+  releaseFunding(ledgers, charge.owners, charge.key);
 }
-
-export function releaseSlot(usage: Counters, slot: ChargedSlot, batch: ChargedBatch) {
-  const { key, amount } = slotCharge(slot, batch);
-  usage.reserved[key] = Math.max(0, usage.reserved[key]! - amount);
+export function sourceOwners(project: SourceProject) {
+  return project.reservedSourceSeconds === 0 ? [] : allocations(project.sourceFunding, project.period, project.reservedSourceSeconds, project.sourceAllowanceLimit ?? 0);
+}
+export function settleSourceAllowance(ledgers: Ledgers, project: SourceProject, access: unknown, now: number, durationSeconds: number, dryRun = false): boolean {
+  const actual = Math.ceil(durationSeconds);
+  if (!Number.isSafeInteger(actual) || actual < 0) return false;
+  if (project.sourceFunding) {
+    try { settleFunding(dryRun ? structuredClone(ledgers) : ledgers, sourceOwners(project), 'sourceSeconds', actual); return true; }
+    catch (error) {
+      if (error instanceof FundingError && error.code === 'allowance_exceeded') return false;
+      throw error;
+    }
+  }
+  const allowance = ledgers.get(project.period);
+  if (!allowance) return false;
+  const adjusted = allowance.reserved.sourceSeconds - project.reservedSourceSeconds + actual;
+  const current = resolveAccess(access, now).grant;
+  const limit = project.sourceAllowanceLimit ?? (current && grantPeriod(current) === project.period ? current.limits.sourceSeconds : null);
+  if (actual > project.reservedSourceSeconds && (limit === null || adjusted + allowance.consumed.sourceSeconds > limit)) return false;
+  if (!dryRun) {
+    allowance.reserved.sourceSeconds -= project.reservedSourceSeconds;
+    allowance.consumed.sourceSeconds += actual;
+  }
+  return true;
 }

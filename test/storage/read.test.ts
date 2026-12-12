@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 import { Worker } from 'node:worker_threads';
 import { initializeApp, applicationDefault, deleteApp } from 'firebase-admin/app';
 import { boundedStorageBucket, disposeStorageDeletions } from '../../src/storage/delete.js';
-import { readStorageFile, StorageReadWorker, disposeStorageReads, maxConcurrentStorageReads, isTransientStorageReadError } from '../../src/storage/read.js';
+import { readStorageFile, StorageReadWorker, disposeStorageReads, maxConcurrentStorageReads, maxStorageReadBytes, isTransientStorageReadError } from '../../src/storage/read.js';
 import { createHandler, type Dependencies } from '../../src/http/app.js';
 import { createVideoRenderer } from '../../src/generation/video.js';
 import { createGenerationWorker } from '../../src/generation/worker.js';
@@ -97,12 +97,18 @@ test('active response cancellation preserves backpressure and closes the owned s
   } finally { await f.close(); }
 });
 
-test('SDK failures are safe and actual bytes enforce the read ceiling', { timeout: 6000 }, async context => {
-  const f = await fixture(context, 'valid', (request, response) => { request.resume(); if (request.url?.includes('missing')) { response.writeHead(404, { 'content-type': 'application/json' }); response.end(JSON.stringify({ error: { code: 404, message: 'private-provider-sentinel' } })); } else response.end('oversized'); });
+test('SDK failures are safe, empty fenced objects return 404, and actual bytes enforce the read ceiling', { timeout: 6000 }, async context => {
+  assert.equal(maxStorageReadBytes, 6 * 1024 ** 3);
+  const f = await fixture(context, 'valid', (request, response) => {
+    request.resume();
+    if (request.url?.includes('missing')) { response.writeHead(404, { 'content-type': 'application/json' }); response.end(JSON.stringify({ error: { code: 404, message: 'private-provider-sentinel' } })); }
+    else if (request.url?.includes('fenced')) response.end();
+    else response.end('oversized');
+  });
   try {
-    for (const [path, maxBytes] of [['missing', 100], ['large', 3]] as const) {
+    for (const [path, maxBytes, expected] of [['missing', 100, 404], ['fenced', 100, 404], ['large', 3, 'storage_read_too_large']] as const) {
       const output = readStorageFile(f.bucket, path, { maxBytes });
-      await assert.rejects(async () => { for await (const _chunk of output) { /* Real SDK consumption. */ } }, (error: any) => error.code === (path === 'missing' ? 404 : 'storage_read_too_large') && !String(error).includes('private-provider-sentinel'));
+      await assert.rejects(async () => { for await (const _chunk of output) { /* Real SDK consumption. */ } }, (error: any) => error.code === expected && !String(error).includes('private-provider-sentinel'));
       if (!output.closed) await once(output, 'close'); assert.equal(f.active(), 0);
     }
   } finally { await f.close(); }
@@ -135,6 +141,9 @@ test('cancelled output delivery leaves a live concurrent sibling read intact', {
   });
   try {
     const storage = createOutputStorage(f.app, f.bucket.name);
+    await assert.rejects(storage.read('unsupported.txt'), /Unsupported output asset type/);
+    const aborted = new AbortController(); aborted.abort();
+    await assert.rejects(storage.read('aborted.mp4', aborted.signal), { name: 'AbortError' });
     const cancelled = await storage.read('held.mp4'); const first = Readable.fromWeb(cancelled.body as never); first.resume(); await waiting;
     const sibling = await storage.read('sibling.mp4'); const siblingResult = new Response(sibling.body).text(); void siblingResult.catch(() => undefined); await siblingWaiting;
     assert.equal(f.active(), 2, 'both SDK reads must be live together');
@@ -327,7 +336,7 @@ test('actual SDK temporary service and socket failures remain retryable through 
       const render = createVideoRenderer({ ffmpegPath: process.env.FFMPEG_PATH, ffprobePath: process.env.FFPROBE_PATH, readSource, storage: { uploadFile: async () => { throw Error('must not upload'); }, remove: async () => undefined } });
       await assert.rejects(render({ status: 'ok', segments: [{ startSeconds: 1, endSeconds: 11 }] }, claim, transcript, new AbortController().signal), { code: 'video_render_failed', retryable: false });
     }
-    for (const code of [429, '429', 503, '503', 'ECONNRESET', 'ABORT_ERR']) assert.equal(isTransientStorageReadError({ code }), true);
+    for (const code of [429, '429', 503, '503', 'ECONNRESET', 'ABORT_ERR', 'storage_read_worker_failed', 'storage_read_worker_exited', 'storage_cleanup_busy', 'storage_cleanup_timeout', 'storage_cleanup_worker_failed', 'storage_cleanup_worker_exited']) assert.equal(isTransientStorageReadError({ code }), true);
     for (const code of [401, '403', 404, 'storage_read_too_large', 'ENOTFOUND', 'unknown', null, true, 500.5]) assert.equal(isTransientStorageReadError({ code }), false);
   } finally { await f.close(); }
 });

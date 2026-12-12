@@ -265,19 +265,19 @@ test('the SDK requests only timestamped clip plans and retains usage for rejecte
     { text: 'first', start: 0, end: 2 }, { text: 'overlap', start: 1, end: 1.5 }, { text: 'last.', start: 2, end: 10 },
   ] };
   assert.deepEqual((await providers.generate(overlapping, slot, selection, signal(), markRequest, { actualDurationSeconds: 10 })).value, answer);
-  const timestamped = { text: transcript.text, words: Array.from({ length: 90 }, (_, index) => ({ text: `word${index}.`, start: index, end: index + 1 })) };
+  const timestamped = { text: transcript.text, words: Array.from({ length: 120 }, (_, index) => ({ text: `word${index}.`, start: index, end: index + 1 })) };
   answer = { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 4 }, { startSeconds: 20, endSeconds: 24 }, { startSeconds: 40, endSeconds: 44 }] };
-  assert.deepEqual((await providers.generate(timestamped, slot, selection, signal(), markRequest, { actualDurationSeconds: 90 })).value, answer);
+  assert.deepEqual((await providers.generate(timestamped, slot, selection, signal(), markRequest, { actualDurationSeconds: 120 })).value, answer);
   const rejected = [
     { segments: [{ startSeconds: 0, endSeconds: 3 }, { startSeconds: 5, endSeconds: 8 }, { startSeconds: 10, endSeconds: 13 }, { startSeconds: 15, endSeconds: 18 }], reason: 'item_count' },
     { segments: [{ startSeconds: 20, endSeconds: 26 }, { startSeconds: 0, endSeconds: 6 }], reason: 'out_of_order' },
     { segments: [{ startSeconds: 0, endSeconds: 6 }, { startSeconds: 5, endSeconds: 11 }], reason: 'out_of_order' },
     { segments: [{ startSeconds: 0.5, endSeconds: 11 }], reason: 'word_boundary' },
-    { segments: [{ startSeconds: 0, endSeconds: 31 }, { startSeconds: 40, endSeconds: 70 }], reason: 'duration_limit' },
+    { segments: [{ startSeconds: 0, endSeconds: 46 }, { startSeconds: 50, endSeconds: 95 }], reason: 'duration_limit' },
   ];
   for (const invalid of rejected) {
     answer = { status: 'ok', segments: invalid.segments };
-    await assert.rejects(providers.generate(timestamped, slot, selection, signal(), markRequest, { actualDurationSeconds: 90 }), (error: any) =>
+    await assert.rejects(providers.generate(timestamped, slot, selection, signal(), markRequest, { actualDurationSeconds: 120 }), (error: any) =>
       error.code === 'invalid_generated_output' && error.validation?.reason === invalid.reason && error.usage.outputTokens === 20 && error.model === config.textModel);
   }
   answer = { status: 'insufficient_source', segments: [] };
@@ -310,8 +310,8 @@ test('prompt identity is reported before each format request and response model 
     { feature: 'linkedin_posts', promptVersion: 'short-posts-v7', answer: { status: 'insufficient_source', text: '' } },
     { feature: 'blogs', promptVersion: 'long-form-v10', answer: { status: 'insufficient_source', title: '', bodyMarkdown: '' } },
     { feature: 'newsletters', promptVersion: 'long-form-v10', answer: { status: 'insufficient_source', subject: '', previewText: '', bodyMarkdown: '' } },
-    { feature: 'carousels', promptVersion: 'carousel-v6', answer: { status: 'insufficient_source', slides: [] } },
-    { feature: 'short_videos', promptVersion: 'short-video-v9', answer: { status: 'insufficient_source', segments: [] } },
+    { feature: 'carousels', promptVersion: 'carousel-v7', answer: { status: 'insufficient_source', slides: [] } },
+    { feature: 'short_videos', promptVersion: 'short-video-v11', answer: { status: 'insufficient_source', segments: [] } },
   ] as const;
   for (const format of formats) {
     let marked = false;
@@ -338,9 +338,24 @@ test('SDK output parsing failures retain response model and usage without exposi
   }) });
   await assert.rejects(providers.generate({ text: 'A source.', words: [{ text: 'A', start: 0, end: 1 }, { text: 'source.', start: 9, end: 10 }] }, slot, { x_posts: 1, linkedin_posts: 0 }, signal(), markRequest), (error: any) =>
     error.code === 'text_generation_failed' && error.model === 'resolved-malformed-model' && error.usage.inputTokens === 100 && error.usage.outputTokens === 20 && !error.message.includes('private-malformed-output'));
+  const truncated = createGenerationProviders({ config, audio: async () => { throw Error('must not prepare audio'); }, request: async () => Response.json({
+    id: 'truncated-message', type: 'message', role: 'assistant', model: 'resolved-truncated-model',
+    content: [{ type: 'text', text: '{"status":"ok","text":"partial' }], stop_reason: 'max_tokens', stop_sequence: null,
+    usage: { input_tokens: 100, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+  }) });
+  await assert.rejects(truncated.generate({ text: 'A source.', words: [] }, slot, { x_posts: 1, linkedin_posts: 0 }, signal(), markRequest), (error: any) =>
+    error.code === 'incomplete_generated_output' && error.retryable === false && error.model === 'resolved-truncated-model' && error.usage.outputTokens === 20);
   const failed = createGenerationProviders({ config, audio: async () => { throw Error('must not prepare audio'); }, request: async () => Response.json({ type: 'error', error: { type: 'overloaded_error', message: 'private-api-error' } }, { status: 529 }) });
   await assert.rejects(failed.generate({ text: 'A source.', words: [] }, slot, { x_posts: 1, linkedin_posts: 0 }, signal(), markRequest), (error: any) =>
     error.code === 'text_generation_failed' && error.model === undefined && error.usage.inputTokens === null && !error.message.includes('private-api-error'));
+});
+
+test('non-object JSON transcription bodies fail with invalid_transcript', async () => {
+  await withAudio(async (audio, cleaned) => {
+    const providers = createGenerationProviders({ config, audio, request: async () => new Response('null', { status: 200, headers: { 'content-type': 'application/json' } }) });
+    await assert.rejects(providers.transcribe(project, signal(), markRequest), { code: 'invalid_transcript', retryable: false });
+    assert.equal(cleaned(), true);
+  });
 });
 
 test('higher-plan WAV above the old ceiling streams in bounded chunks and an over-cap WAV never invokes the provider', async () => {

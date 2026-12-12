@@ -10,7 +10,10 @@ import { startTrial, transitionLifecycle } from '../../src/access/lifecycle.js';
 const activation = { eventId: 'activation_001', command: { type: 'activate_paid', expectedRevision: 0, plan: 'lower', periodId: 'period_001', startsAt: '2026-11-12T00:00:00Z', expiresAt: '2026-12-12T00:00:00.000Z' } };
 
 test('administrative commands retain stable transition and funding identities', () => {
-  assert.deepEqual(parseRequest(activation), activation);
+  assert.deepEqual(parseRequest(activation), {
+    ...activation,
+    command: { ...activation.command, startsAt: '2026-11-12T00:00:00.000Z' },
+  });
   for (const type of ['upgrade', 'downgrade', 'cancel', 'withdraw']) {
     const request = { eventId: 'transition_001', command: { type, expectedRevision: 2 } };
     assert.deepEqual(parseRequest(request), request);
@@ -81,11 +84,11 @@ test('plan assignment uses ordinary activation and upgrade without resetting the
   for (const record of [lower, higher]) {
     const cancelled = transitionLifecycle(record, { type: 'cancel', expectedRevision: record.revision }, now);
     for (const plan of ['lower', 'higher'] as const) {
-      assert.throws(() => planRequest(cancelled, plan, until, now), /active paid period is cancelled.*--request/);
+      assert.throws(() => planRequest(cancelled, plan, until, now), /active paid period is cancelled and cannot be changed until it expires; use --request only to withdraw/);
     }
   }
   assert.throws(() => planRequest({ status: 'active' }, 'lower', until, now), /migration/);
-  assert.throws(() => planRequest({ ...trial, withdrawn: true }, 'lower', until, now), /withdrawn/);
+  assert.throws(() => planRequest({ ...trial, withdrawnAt: new Date(now).toISOString() }, 'lower', until, now), /withdrawn/);
   assert.throws(() => planRequest(null, 'lower', new Date(now).toISOString(), now), /future/);
 });
 

@@ -10,13 +10,13 @@ import { runWorkerStep } from './worker-step.js';
 import { readYouTubeConfig } from './sources/config.js';
 import { disposeStorageDeletions } from './storage/delete.js';
 import { verifyYouTubeTools } from './sources/youtube.js';
+import { assertEmulatorEnvironment } from './config.js';
+import { workerEvent } from './worker-health.js';
 
-if (Object.keys(process.env).some((key) => key.endsWith('_EMULATOR_HOST')) && !['development', 'test'].includes(process.env.NODE_ENV ?? '')) {
-  throw new Error('Firebase emulators require NODE_ENV=development or test.');
-}
-const projectId = process.env.FIREBASE_PROJECT_ID;
-const bucket = process.env.FIREBASE_STORAGE_BUCKET;
-const probePath = process.env.FFPROBE_PATH;
+assertEmulatorEnvironment(process.env);
+const projectId = process.env.FIREBASE_PROJECT_ID?.trim();
+const bucket = process.env.FIREBASE_STORAGE_BUCKET?.trim();
+const probePath = process.env.FFPROBE_PATH?.trim();
 const driveConfig = readDriveConfig(process.env);
 if (!projectId || !bucket || !probePath) throw new Error('The worker requires Firebase project/bucket and FFPROBE_PATH.');
 await verifyVideoProbe(probePath);
@@ -24,13 +24,12 @@ const youtubeConfig = readYouTubeConfig(process.env);
 if (youtubeConfig) await verifyYouTubeTools(youtubeConfig);
 const generationConfig = readGenerationConfig(process.env);
 if (generationConfig) await verifyAudioExtractor(generationConfig.ffmpegPath);
-const worker = createFirebaseIntakeWorker(projectId, driveConfig, bucket, probePath, youtubeConfig, process.env.FFMPEG_PATH, generationConfig);
+const worker = createFirebaseIntakeWorker(projectId, driveConfig, bucket, probePath, youtubeConfig, process.env.FFMPEG_PATH?.trim(), generationConfig);
 const generation = generationConfig ? createFirebaseGenerationWorker(projectId, generationConfig, bucket, probePath) : undefined;
 const outputCleanup = createFirebaseGenerationCleanup(projectId, bucket);
 const shutdown = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => shutdown.abort());
-console.log('Riflo intake worker started.');
-console.log(`Generation processing is ${generation ? 'enabled' : 'disabled (provider configuration is missing)'}.`);
+workerEvent('worker.started', { status: generation ? 'generation_enabled' : 'generation_disabled' });
 let cleanupAt = 0;
 let cleanupPending: Promise<void> | undefined;
 try {
@@ -39,9 +38,9 @@ await runWorkerLoop(async () => {
     cleanupAt = Date.now() + 60_000;
     // A single bounded cleanup pass runs alongside normal admission and delivery.
     cleanupPending = (async () => {
-      await runWorkerStep('temporary-file cleanup', cleanupAbandonedSources).catch(() => undefined);
-      await runWorkerStep('source cleanup', () => worker.cleanup()).catch(() => undefined);
-      await runWorkerStep('output cleanup', () => outputCleanup.cleanup()).catch(() => undefined);
+      await runWorkerStep('temporary-file cleanup', () => cleanupAbandonedSources(Date.now(), undefined, shutdown.signal)).catch(() => undefined);
+      await runWorkerStep('source cleanup', () => worker.cleanup(shutdown.signal)).catch(() => undefined);
+      await runWorkerStep('output cleanup', () => outputCleanup.cleanup(shutdown.signal)).catch(() => undefined);
     })()
       .finally(() => { cleanupPending = undefined; });
   }

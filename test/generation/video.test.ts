@@ -9,7 +9,8 @@ import { join, dirname } from 'node:path';
 import test from 'node:test';
 import sharp from 'sharp';
 import { createSourcePreparer } from '../../src/projects/adapters.js';
-import { createVideoRenderer } from '../../src/generation/video.js';
+import { allowedSourceFormats } from '../../src/shared/media-tool.js';
+import { createVideoRenderer, findQuietestOffset, parseLoudnormStats, resolveCutSegments } from '../../src/generation/video.js';
 import { validateShortVideo } from '../../src/generation/validation.js';
 import { parseSelection, type GenerationClaim } from '../../src/generation/service.js';
 import { shortVideoLimits } from '../../src/generation/config.js';
@@ -42,7 +43,7 @@ test('cancelled rendering waits for an encoder that ignores SIGTERM to exit befo
       storage: { uploadFile: async () => assert.fail('Cancelled encoder cannot upload'), remove: async () => assert.fail('No upload started') },
     });
     rendering = render(plan, { project: { uid: 'alice', id: 'abort', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim, transcript, controller.signal);
-    const rejected = assert.rejects(rendering, { code: 'video_render_failed', retryable: true });
+    const rejected = assert.rejects(rendering, { code: 'generation_interrupted', retryable: true });
     const started = await ready;
     pid = started.pid;
     controller.abort();
@@ -68,14 +69,10 @@ test('clip plans use real word boundaries and bounded finite ordered source time
     { ...plan, endSeconds: 3 }, { ...plan, command: 'ffmpeg -i https://evil.example/video' },
     { status: 'insufficient_source', startSeconds: 1, endSeconds: 11 },
   ]) assert.throws(() => validateShortVideo(invalid, transcript, 12));
-  const longTranscript = { text: 'A long source.', words: [{ text: 'A', start: 0, end: 1 }, { text: 'source', start: 60, end: 61 }] };
-  assert.throws(() => validateShortVideo({ status: 'ok', startSeconds: 0, endSeconds: 61 }, longTranscript, 70));
+  const longTranscript = { text: 'A long source.', words: [{ text: 'A', start: 0, end: 1 }, { text: 'source', start: 90, end: 91 }] };
+  assert.throws(() => validateShortVideo({ status: 'ok', startSeconds: 0, endSeconds: 91 }, longTranscript, 100));
   assert.throws(() => validateShortVideo(plan, { ...transcript, words: [transcript.words[0]!, { text: 'reversed', start: 5, end: 6 }, { text: 'backward', start: 4, end: 11 }] }, 12));
-  const minimum = shortVideoLimits.minSeconds;
-  try {
-    shortVideoLimits.minSeconds = 11;
-    assert.throws(() => validateShortVideo(plan, transcript, 12));
-  } finally { shortVideoLimits.minSeconds = minimum; }
+  assert.throws(() => validateShortVideo({ status: 'ok', startSeconds: 1, endSeconds: shortVideoLimits.minSeconds }, { text: 'Short.', words: [{ text: 'A', start: 1, end: 2 }, { text: 'short.', start: 9, end: shortVideoLimits.minSeconds }] }, 12));
   assert.deepEqual(parseSelection({ short_videos: 1 }), { x_posts: 0, linkedin_posts: 0, short_videos: 1 });
   assert.throws(() => parseSelection({ short_videos: 2 }));
 });
@@ -132,6 +129,9 @@ test('the real renderer makes a private portrait H264/AAC clip with fit padding 
     const { stdout } = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height', '-of', 'json', clip]);
     const metadata = JSON.parse(stdout);
     assert.ok(Math.abs(Number(metadata.format.duration) - 10) < 0.2);
+    const { stderr: loudnessStderr } = await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'info', '-i', clip, '-af', 'loudnorm=I=-14:TP=-1.0:LRA=11:print_format=json', '-f', 'null', join(directory, 'check.null')]);
+    const measuredLoudness = parseLoudnormStats(loudnessStderr);
+    assert.ok(measuredLoudness && Math.abs(measuredLoudness.inputI - (-14)) < 1.5, `Expected loudness near -14 LUFS, got ${measuredLoudness?.inputI}`);
     const video = metadata.streams.find((stream: any) => stream.codec_type === 'video');
     assert.equal(video.codec_name, 'h264');
     assert.equal(video.width, 1080);
@@ -205,7 +205,7 @@ test('stitched clips preserve selected picture and audio order while excluding t
       '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', source,
     ], { timeout: 60_000 });
     const assets = await render(selected, claim, { text: 'Three complete source thoughts.', words }, new AbortController().signal);
-    assert.ok(Math.abs(assets[0]!.durationSeconds! - 11.13) <= 0.1);
+    assert.ok(assets[0]!.durationSeconds! >= 11.13 - 0.1 && assets[0]!.durationSeconds! <= 11.13 + 0.9);
     for (const [time, channel, frequency] of [[1, 0, 440], [5, 1, 660], [9, 2, 880]] as const) {
       const frame = join(directory, `frame-${time}.png`);
       await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-ss', String(time), '-i', output, '-frames:v', '1', frame]);
@@ -225,6 +225,119 @@ test('stitched clips preserve selected picture and audio order while excluding t
     }
     const probe = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-show_entries', 'stream=codec_type,duration', '-of', 'json', output]);
     const streams = JSON.parse(probe.stdout).streams;
-    assert.ok(streams.every((stream: { duration: string }) => Math.abs(Number(stream.duration) - 11.13) <= 0.1));
+    assert.ok(Math.abs(Number(streams[0].duration) - Number(streams[1].duration)) <= 0.1, 'Audio and video stay synced across crossfaded joins');
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('waveform cut snapping places cuts in silence valleys while respecting neighbor words and 90s cap', async () => {
+  // Construct 0.133s (1067 samples @ 8kHz) where the quietest valley is around 0.10s.
+  const samples = new Int16Array(1067).fill(12000);
+  for (let i = 760; i < 860; i++) samples[i] = 20;
+  const snapped = findQuietestOffset(samples, 8000, 2 / 30, 4 / 30, 'min');
+  assert.ok(snapped >= 0.09 && snapped <= 0.11, `Expected snap near 0.10s valley, got ${snapped}`);
+
+  const padded = await resolveCutSegments(
+    { status: 'ok', segments: [{ startSeconds: 2, endSeconds: 12 }] },
+    { text: 'Before. Inside. After.', words: [{ text: 'Before.', start: 0, end: 1.96 }, { text: 'Inside.', start: 2, end: 12 }, { text: 'After.', start: 12.5, end: 13 }] },
+    15,
+    async () => samples,
+  );
+  // Head is clamped at prevWordEnd (1.96), tail snaps into the quiet valley (~12.10).
+  assert.ok(padded[0]!.startSeconds >= 1.96 && padded[0]!.startSeconds <= 2);
+  assert.ok(padded[0]!.endSeconds >= 12.09 && padded[0]!.endSeconds <= 12.12);
+
+  // Respect 90s max duration budget (zero extra padding when already 90s).
+  const capped = await resolveCutSegments(
+    { status: 'ok', segments: [{ startSeconds: 1, endSeconds: 91 }] },
+    { text: 'Full ninety.', words: [{ text: 'Full', start: 1, end: 2 }, { text: 'ninety.', start: 90, end: 91 }] },
+    100,
+    async () => samples,
+  );
+  assert.equal(capped[0]!.startSeconds, 1);
+  assert.equal(capped[0]!.endSeconds, 91);
+
+  assert.equal(parseLoudnormStats('no json'), null);
+  assert.equal(parseLoudnormStats('{"input_i":"-inf","input_tp":"-inf","input_lra":"0","input_thresh":"-70","target_offset":"0"}'), null);
+  assert.deepEqual(parseLoudnormStats('prefix {"input_i":"-21.5","input_tp":"-10.2","input_lra":"4.1","input_thresh":"-31.5","target_offset":"0.1"}'), {
+    inputI: -21.5, inputTp: -10.2, inputLra: 4.1, inputThresh: -31.5, targetOffset: 0.1,
+  });
+  const valid = { input_i: '-21.5', input_tp: '-10.2', input_lra: '4.1', input_thresh: '-31.5', target_offset: '0.1' };
+  for (const outOfRange of [{ input_i: '0.5' }, { input_lra: '-1' }, { input_lra: '100' }, { input_tp: '-100' }, { input_tp: '100' }, { input_thresh: '-100' }, { input_thresh: '1' }, { target_offset: '-100' }, { target_offset: '100' }]) {
+    assert.equal(parseLoudnormStats(JSON.stringify({ ...valid, ...outOfRange })), null, JSON.stringify(outOfRange));
+  }
+});
+
+test('quietest offset ignores shortened tail windows', () => {
+  // The truncated window at 160 looks quieter than any full 80-sample window only because it is short.
+  const samples = new Int16Array(200).fill(12000).fill(0, 170);
+  assert.equal(findQuietestOffset(samples, 8000, 0, 1), 120 / 8000);
+});
+
+test('tight gaps keep a frame of pad on silence instead of collapsing to 0ms', async () => {
+  const [cut] = await resolveCutSegments(
+    { status: 'ok', segments: [{ startSeconds: 2, endSeconds: 12 }] },
+    { text: 'Before. Inside. After.', words: [{ text: 'Before.', start: 0, end: 1.95 }, { text: 'Inside.', start: 2, end: 12 }, { text: 'After.', start: 12.05, end: 13 }] },
+    15,
+    async (_start, duration) => new Int16Array(Math.round(duration * 8000)),
+  );
+  assert.ok(2 - cut!.startSeconds >= 1 / 30 - 1e-9 && cut!.startSeconds >= 1.95, `head ${cut!.startSeconds}`);
+  assert.ok(cut!.endSeconds - 12 >= 1 / 30 - 1e-9 && cut!.endSeconds <= 12.05, `tail ${cut!.endSeconds}`);
+});
+
+test('a killed media process fails the render without retrying generation', async () => {
+  const render = createVideoRenderer({
+    ffmpegPath: 'ffmpeg', ffprobePath: 'ffprobe',
+    readSource: () => { throw Object.assign(Error('Media process timed out.'), { killed: true }); },
+    storage: { uploadFile: async () => assert.fail('Killed render cannot upload'), remove: async () => assert.fail('No upload started') },
+  });
+  const claim = { project: { uid: 'alice', id: 'killed', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim;
+  await assert.rejects(render(plan, claim, transcript, new AbortController().signal), { code: 'video_render_failed', retryable: false });
+});
+
+test('video renderer passes -format_whitelist and injected decodedMediaLimits on all untrusted source ffmpeg calls', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'riflo-video-whitelist-'));
+  const fakeFfmpeg = join(directory, 'fake-ffmpeg');
+  const fakeFfprobe = join(directory, 'fake-ffprobe');
+  const callsFile = join(directory, 'ffmpeg-calls.jsonl');
+  await writeFile(fakeFfmpeg, `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify(args) + '\\n');
+const out = args.at(-1);
+if (out.endsWith('.pcm')) fs.writeFileSync(out, Buffer.alloc(1600));
+else if (out.endsWith('.mp4')) fs.writeFileSync(out, Buffer.from('mp4-bytes'));
+`, { mode: 0o755 });
+  await writeFile(fakeFfprobe, `#!${process.execPath}
+process.stdout.write(JSON.stringify({
+  format: { duration: '10.1', format_name: 'mov,mp4,m4a,3gp,3g2,mj2' },
+  streams: [
+    { codec_type: 'video', codec_name: 'h264', width: ${shortVideoLimits.width}, height: ${shortVideoLimits.height} },
+    { codec_type: 'audio', codec_name: 'aac' },
+  ],
+}));
+`, { mode: 0o755 });
+  try {
+    const render = createVideoRenderer({
+      ffmpegPath: fakeFfmpeg,
+      ffprobePath: fakeFfprobe,
+      readSource: () => Readable.from(Buffer.from('source-bytes')),
+      storage: { uploadFile: async () => {}, remove: async () => {} },
+      decodedMediaLimits: { maxPixels: 123456 },
+    });
+    const claim = { project: { uid: 'alice', id: 'whitelist', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim;
+    await render(plan, claim, transcript, new AbortController().signal);
+    const invocations = (await readFile(callsFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as string[]);
+    // readPcm (head + tail), loudnorm-measure, and encode
+    assert.ok(invocations.length >= 4, `Expected >= 4 ffmpeg calls, got ${invocations.length}`);
+    for (const args of invocations) {
+      const formatIndex = args.indexOf('-format_whitelist');
+      const inputIndex = args.indexOf('-i');
+      assert.ok(formatIndex >= 0 && formatIndex < inputIndex, `Missing -format_whitelist before -i: ${JSON.stringify(args)}`);
+      assert.equal(args[formatIndex + 1], allowedSourceFormats);
+    }
+    const encodeArgs = invocations.at(-1)!;
+    assert.equal(encodeArgs[encodeArgs.indexOf('-max_pixels') + 1], '123456');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

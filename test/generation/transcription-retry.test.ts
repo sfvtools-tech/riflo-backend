@@ -26,7 +26,7 @@ import type { Project } from '../../src/projects/service.js';
 const now = Date.parse('2026-10-29T12:00:00Z');
 const emulatorOnly = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const transcript: Transcript = { text: 'A practical thought.', words: [{ text: 'A', start: 0, end: 1 }, { text: 'practical', start: 1, end: 2 }, { text: 'thought.', start: 2, end: 3 }] };
-const result = <T>(value: T): AttemptResult<T> => ({ value, usage: { ...unknownUsage(), seconds: 60 }, provider: 'deepgram', model: 'fixture', rates: { model: 'fixture', capturedAt: new Date(now).toISOString(), inputMicrosPerMillion: null, outputMicrosPerMillion: null, cacheReadMicrosPerMillion: null, cacheWriteMicrosPerMillion: null, transcriptionMicrosPerMinute: 5200 }, promptVersion: null });
+const result = <T>(value: T): AttemptResult<T> => ({ value, usage: { ...unknownUsage(), seconds: 60 }, provider: 'deepgram', model: 'fixture', rates: { model: 'fixture', inputMicrosPerMillion: null, outputMicrosPerMillion: null, cacheReadMicrosPerMillion: null, cacheWriteMicrosPerMillion: null, transcriptionMicrosPerMinute: 5200 }, promptVersion: null });
 
 test('transcription retry eligibility distinguishes source, failure, access and completed transcript', () => {
   const context = { uid: 'trial-owner', promotion: null, tenures: new Map() };
@@ -74,7 +74,7 @@ async function setup() {
   const store = createGenerationStore(db);
   let clock = now;
   const service = createGenerationService({ store, now: () => clock });
-  const project = await intake.create({ uid, id: randomUUID(), key: randomUUID(), now, input: { fileId: 'fixture' }, source: { fileId: 'fixture', name: 'Video', mimeType: 'video/mp4', bytes: 9, durationSeconds: 60, requiresProbe: true } });
+  const project = await intake.create({ uid, id: randomUUID(), key: randomUUID(), now, input: { source: 'drive', fileId: 'fixture' }, source: { fileId: 'fixture', name: 'Video', mimeType: 'video/mp4', bytes: 9, durationSeconds: 60, requiresProbe: true } });
   const imported = await intake.claim('importer', ++clock, 1000);
   assert.ok(imported);
   assert.equal(await intake.complete(imported, { bytes: 9, durationSeconds: 60, storagePath: sourcePath(uid, project.id, imported.attempt) }, ++clock), true);
@@ -407,13 +407,13 @@ test('explicit transcription retry survives pre-dispatch shutdown but remains te
     await service.retryTranscription(uid, project.id, 'shutdown-retry');
     const failure = { code: 'worker_shutdown', retryable: true, usage: unknownUsage(), provider: 'deepgram', model: 'fixture', rates: null };
     for (let ordinal = 1; ordinal <= 4; ordinal++) {
-      const claim = (await store.claim('worker', advance(), 1000))!;
+      const claim = (await store.claim('worker', advance(1_000), 1000))!;
       assert.ok(claim);
       assert.equal(claim.attempt, ordinal);
       assert.equal(await store.fail(claim, failure, advance()), true);
       assert.equal((await store.batch(uid, project.id))!.transcriptionFailure ?? null, null);
     }
-    const dispatched = (await store.claim('worker', advance(), 1000))!;
+    const dispatched = (await store.claim('worker', advance(1_000), 1000))!;
     assert.equal(await store.markProviderInvoked(dispatched, { provider: 'deepgram', model: 'fixture', rates: null }, advance()), true);
     assert.equal(await store.fail(dispatched, failure, advance()), true);
     assert.equal((await store.batch(uid, project.id))!.status, 'failed');
@@ -428,7 +428,7 @@ test('legacy missing dispatch evidence cannot waive an explicit retry on shutdow
     const claim = (await store.claim('worker', advance(), 1000))!;
     const events = await account.collection('usageEvents').where('batchId', '==', claim.batch.id).get();
     assert.equal(events.size, 1);
-    const { providerInvoked: _proof, ...legacyEvent } = events.docs[0]!.data();
+    const { providerStartedAt: _proof, ...legacyEvent } = events.docs[0]!.data();
     await events.docs[0]!.ref.set(legacyEvent);
     assert.equal(await store.fail(claim, { code: 'worker_shutdown', retryable: true, usage: unknownUsage(), provider: 'deepgram', model: 'fixture', rates: null }, advance()), true);
     assert.equal((await store.batch(uid, project.id))!.status, 'failed');

@@ -4,14 +4,14 @@ import { access, readFile, mkdtemp, mkdir, writeFile, utimes, rm } from 'node:fs
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
-import { cleanupAbandonedSources, createSourceImporter } from '../../src/projects/source.js';
+import { abandonedScratchMaxAgeMilliseconds, cleanupAbandonedSources, createSourceImporter, isRetryableHttpStatus } from '../../src/projects/source.js';
 import type { JobClaim } from '../../src/projects/service.js';
 
 const now = Date.parse('2026-10-18T12:00:00Z');
 const claim = (): JobClaim => ({
   workerId: 'worker-a', attempt: 1, leaseUntil: now + 60_000, startedAt: now,
   project: {
-    id: 'project-id', uid: 'alice', status: 'importing', input: { fileId: 'video-id', resourceKey: 'private-resource-key' },
+    id: 'project-id', uid: 'alice', status: 'importing', input: { source: 'drive', fileId: 'video-id', resourceKey: 'private-resource-key' },
     source: { fileId: 'video-id', name: 'video.mp4', mimeType: 'video/mp4', bytes: 8, durationSeconds: null, requiresProbe: true },
     createdAt: now, updatedAt: now, deadline: now + 86_400_000, sourceExpiresAt: null, storagePath: null,
     attempts: 1, errorCode: null, period: 'period-id', reservedSourceSeconds: 1800,
@@ -33,7 +33,7 @@ function createImportFixture() {
     files: {
       download: async (uid, input) => {
         assert.equal(uid, 'alice');
-        assert.deepEqual(input, { fileId: 'video-id', resourceKey: 'private-resource-key' });
+        assert.deepEqual(input, { source: 'drive', fileId: 'video-id', resourceKey: 'private-resource-key' });
         let sent = false;
         const body = new ReadableStream<Uint8Array>({
           pull(controller) {
@@ -68,31 +68,35 @@ function createImportFixture() {
   };
 }
 
-test('validated upload and transcription overlap, checkpoint independently, and retain scratch until both settle', async () => {
-  const deferred = () => { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; };
-  const started = deferred();
-  const finish = deferred();
-  const checkpointed = deferred();
+test('upload and checkpoint complete before local transcription, retaining scratch until transcription finishes', async () => {
+  const order: string[] = [];
   let path = '';
   const removed: string[] = [];
   const stages: string[] = [];
   const importer = createSourceImporter({
     files: { download: async () => ({ body: new Response('video').body!, finished: Promise.resolve(), cleanup: async () => {} }) },
     prepare: async local => { path = local; return { path: local, extension: 'mp4', durationSeconds: 10 }; },
-    storage: { upload: async () => { await started.promise; assert.equal(await readFile(path, 'utf8'), 'video'); }, remove: async value => { removed.push(value); } },
-    checkpoint: async (_claim, result) => { assert.equal(result.bytes, 5); checkpointed.resolve(); },
+    storage: {
+      upload: async () => {
+        order.push('upload');
+        assert.equal(await readFile(path, 'utf8'), 'video');
+      },
+      remove: async value => { removed.push(value); },
+    },
+    checkpoint: async (_claim, result) => {
+      order.push('checkpoint');
+      assert.equal(result.bytes, 5);
+    },
     transcribe: async (_claim, result, _signal, local) => {
-      assert.equal(local, path); assert.equal(result.bytes, 5); started.resolve();
-      await finish.promise;
+      order.push('transcribe');
+      assert.equal(local, path);
+      assert.equal(result.bytes, 5);
       assert.equal(await readFile(path, 'utf8'), 'video');
       throw new Error('simulated ambiguous transcript save');
     },
   });
-  const task = importer(claim(), new AbortController().signal, progress => stages.push(progress.stage));
-  await checkpointed.promise;
-  await access(path);
-  finish.resolve();
-  await assert.rejects(task, { code: 'source_import_failed' });
+  await assert.rejects(importer(claim(), new AbortController().signal, progress => stages.push(progress.stage)), { code: 'source_import_failed' });
+  assert.deepEqual(order, ['upload', 'checkpoint', 'transcribe']);
   assert.deepEqual(removed, [], 'ASR failure must not delete the uploaded source');
   assert.ok(stages.includes('transcribe'));
   await assert.rejects(access(path));
@@ -110,18 +114,22 @@ test('a durable upload receipt resumes transcription without downloading or uplo
   assert.equal(transcribed, true);
 });
 
-test('upload failure waits for independent transcription before removing scratch', async () => {
-  let uploaded!: () => void;
-  const uploadFailed = new Promise<void>(resolve => { uploaded = resolve; });
-  let path = '', transcriptSaved = false;
+test('upload failure skips checkpoint and transcription and cleans up attempted object and scratch', async () => {
+  let path = '';
+  let checkpointed = false;
+  let transcribed = false;
+  const removed: string[] = [];
   const importer = createSourceImporter({
     files: { download: async () => ({ body: new Response('video').body!, finished: Promise.resolve(), cleanup: async () => {} }) },
     prepare: async local => { path = local; return { path: local, extension: 'mp4', durationSeconds: 10 }; },
-    storage: { upload: async () => { uploaded(); throw new Error('upload interrupted'); }, remove: async () => {} },
-    transcribe: async () => { await uploadFailed; assert.equal(await readFile(path, 'utf8'), 'video'); transcriptSaved = true; },
+    storage: { upload: async () => { throw new Error('upload interrupted'); }, remove: async value => { removed.push(value); } },
+    checkpoint: async () => { checkpointed = true; },
+    transcribe: async () => { transcribed = true; },
   });
   await assert.rejects(importer(claim(), new AbortController().signal), { code: 'source_import_failed' });
-  assert.equal(transcriptSaved, true);
+  assert.equal(checkpointed, false);
+  assert.equal(transcribed, false);
+  assert.equal(removed.length, 1);
   await assert.rejects(access(path));
 });
 
@@ -335,7 +343,24 @@ test('normalized file size is checked and saved instead of trusting downloaded b
   } finally { /* Temporary files are removed by the importer. */ }
 });
 
-test('abandoned source cleanup removes only old Riflo directories', async () => {
+test('checkpoint failure skips transcription without deleting the uploaded object and removes scratch', async () => {
+  let path = '';
+  let transcribed = false;
+  const removed: string[] = [];
+  const importer = createSourceImporter({
+    files: { download: async () => ({ body: new Response('video').body!, finished: Promise.resolve(), cleanup: async () => {} }) },
+    prepare: async local => { path = local; return { path: local, extension: 'mp4', durationSeconds: 10 }; },
+    storage: { upload: async () => {}, remove: async value => { removed.push(value); } },
+    checkpoint: async () => { throw new Error('stale checkpoint'); },
+    transcribe: async () => { transcribed = true; },
+  });
+  await assert.rejects(importer(claim(), new AbortController().signal), { code: 'source_import_failed' });
+  assert.equal(transcribed, false);
+  assert.deepEqual(removed, []);
+  await assert.rejects(access(path));
+});
+
+test('abandoned source cleanup removes only Riflo directories older than one hour and respects abort', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'riflo-cleanup-test-'));
   const expired = join(directory, 'riflo-source-expired');
   const fresh = join(directory, 'riflo-source-fresh');
@@ -344,9 +369,13 @@ test('abandoned source cleanup removes only old Riflo directories', async () => 
   try {
     await Promise.all([mkdir(expired), mkdir(fresh), mkdir(unrelated), writeFile(regularFile, 'keep')]);
     for (const path of [expired, unrelated, regularFile]) {
-      await utimes(path, new Date(now - 86_400_001), new Date(now - 86_400_001));
+      await utimes(path, new Date(now - abandonedScratchMaxAgeMilliseconds - 1), new Date(now - abandonedScratchMaxAgeMilliseconds - 1));
     }
-    await utimes(fresh, new Date(now), new Date(now));
+    await utimes(fresh, new Date(now - abandonedScratchMaxAgeMilliseconds + 1000), new Date(now - abandonedScratchMaxAgeMilliseconds + 1000));
+    const aborted = new AbortController();
+    aborted.abort();
+    await cleanupAbandonedSources(now, directory, aborted.signal);
+    await access(expired);
     await cleanupAbandonedSources(now, directory);
     await assert.rejects(access(expired));
     await Promise.all([access(fresh), access(unrelated), access(regularFile)]);
@@ -441,4 +470,83 @@ test('worker coalesces chunk progress into bounded writes and closes reporting a
   finish(); await running;
   report({ attempt: 1, stage: 'upload', transferredBytes: 9, totalBytes: 9 });
   assert.equal(saved.length, 2);
+});
+
+test('configuration 503 codes are never classified as retryable', () => {
+  for (const code of [
+    'source_not_configured', 'intake_not_configured', 'youtube_not_configured', 'transcription_configuration_failed',
+    'carousel_not_configured', 'video_not_configured', 'drive_not_configured', 'generation_not_configured',
+  ]) {
+    assert.equal(isRetryableHttpStatus(503, code), false);
+  }
+  assert.equal(isRetryableHttpStatus(503, 'drive_unavailable'), true);
+  assert.equal(isRetryableHttpStatus(429), true);
+  assert.equal(isRetryableHttpStatus(403), false);
+});
+
+test('intake worker reports worker_shutdown on shutdown abort and source_processing_timeout on stage deadline', async () => {
+  const { createIntakeWorker } = await import('../../src/projects/worker.js');
+  const failures: Array<{ code: string; retryable: boolean; bytes: number }> = [];
+  const makeStore = () => {
+    const owned = claim();
+    owned.project.deadline = Date.now() + 60_000;
+    return {
+      claim: async () => owned,
+      renew: async () => true,
+      complete: async () => assert.fail('Unexpected completion'),
+      fail: async (_claim: unknown, failure: { code: string; retryable: boolean; bytes: number }) => { failures.push(failure); return true; },
+    } as unknown as import('../../src/projects/service.js').ProjectStore;
+  };
+  const shutdown = new AbortController();
+  const shutdownWorker = createIntakeWorker({
+    store: makeStore(),
+    importSource: createSourceImporter({
+      files: { download: async (_uid, _input, signal) => { shutdown.abort(); signal.throwIfAborted(); throw new Error('unreachable'); } },
+      prepare: async () => assert.fail('must not prepare'),
+      storage: { upload: async () => assert.fail('must not upload'), remove: async () => {} },
+    }),
+  });
+  await shutdownWorker.runOnce(shutdown.signal);
+  assert.deepEqual(failures[0], { code: 'worker_shutdown', retryable: true, bytes: 0 });
+
+  const timeoutWorker = createIntakeWorker({
+    store: makeStore(),
+    stageTimeoutMilliseconds: 20,
+    importSource: createSourceImporter({
+      files: { download: async (_uid, _input, signal) => new Promise((_, reject) => { signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }); }) },
+      prepare: async () => assert.fail('must not prepare'),
+      storage: { upload: async () => assert.fail('must not upload'), remove: async () => {} },
+    }),
+  });
+  await timeoutWorker.runOnce();
+  assert.deepEqual(failures[1], { code: 'source_processing_timeout', retryable: true, bytes: 0 });
+});
+
+test('intake worker cleanup stops before querying or between candidates when aborted', async () => {
+  const { createIntakeWorker } = await import('../../src/projects/worker.js');
+  let listed = 0;
+  const removed: string[] = [];
+  const controller = new AbortController();
+  const store = {
+    expiredSources: async () => {
+      listed++;
+      return [
+        { uid: 'alice', id: 'first', storagePath: null, attempts: 1, sourceExpiresAt: now },
+        { uid: 'alice', id: 'second', storagePath: null, attempts: 1, sourceExpiresAt: now },
+      ];
+    },
+    remove: async (_uid: string, id: string) => {
+      removed.push(id);
+      controller.abort();
+      return null;
+    },
+  } as unknown as import('../../src/projects/service.js').ProjectStore;
+  const worker = createIntakeWorker({ store, importSource: async () => assert.fail('must not import'), now: () => now });
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await worker.cleanup(preAborted.signal);
+  assert.equal(listed, 0);
+  await worker.cleanup(controller.signal);
+  assert.equal(listed, 1);
+  assert.deepEqual(removed, ['first']);
 });

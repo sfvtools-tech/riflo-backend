@@ -1,24 +1,22 @@
 import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import type { Worker } from 'node:worker_threads';
-import type { getStorage } from 'firebase-admin/storage';
-import { storageReadContext } from './delete.js';
-import { createStorageThread } from './thread.js';
+import { createStorageThread, decodeWorkerFailure, storageAborted, storageFailure, storageReadContext, storageWorkerEntry, type StorageBucket } from './thread.js';
 
 export const maxConcurrentStorageReads = 8;
+export const maxStorageReadBytes = 6 * 1024 ** 3;
 const readers = new Set<() => Promise<void>>();
-const failure = (code: string | number) => Object.assign(new Error(String(code)), { code });
 export type StorageReadOptions = { maxBytes?: number; milliseconds?: number; signal?: AbortSignal };
 
 /** A read owns its SDK/auth worker, so cancellation cannot leave pre-header I/O alive. */
 export class StorageReadWorker {
-  constructor(private config: Record<string, unknown>, private entry = new URL(`./read-worker.${import.meta.url.endsWith('.ts') ? 'ts' : 'js'}`, import.meta.url)) {}
+  constructor(private config: Record<string, unknown>, private entry = storageWorkerEntry('read-worker')) {}
   protected createWorker(): Worker { return createStorageThread({ rifloStorageRead: true, ...this.config }, this.entry); }
 
-  read(path: string, { maxBytes = 6_000_000_000, milliseconds = 180_000, signal }: StorageReadOptions = {}): Readable {
-    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > 6_000_000_000 || !Number.isSafeInteger(milliseconds) || milliseconds <= 0 || milliseconds > 2_147_483_647) throw failure('invalid_storage_read_limits');
-    if (signal?.aborted) throw Object.assign(failure('ABORT_ERR'), { name: 'AbortError' });
-    if (readers.size >= maxConcurrentStorageReads) throw failure('storage_read_busy');
+  read(path: string, { maxBytes = maxStorageReadBytes, milliseconds = 180_000, signal }: StorageReadOptions = {}): Readable {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > maxStorageReadBytes || !Number.isSafeInteger(milliseconds) || milliseconds <= 0 || milliseconds > 2_147_483_647) throw storageFailure('invalid_storage_read_limits');
+    if (signal?.aborted) throw storageAborted();
+    if (readers.size >= maxConcurrentStorageReads) throw storageFailure('storage_read_busy');
     const channel = new TransformStream<Uint8Array, Uint8Array>();
     const output = Readable.fromWeb(channel.readable as never, { highWaterMark: 65_536 });
     const worker = this.createWorker();
@@ -30,28 +28,28 @@ export class StorageReadWorker {
     const destroy = output._destroy.bind(output);
     output._destroy = (error, done) => {
       // Transferable-stream errors preserve Error.message, but not custom code fields.
-      if (error && !('code' in error) && /^[a-zA-Z0-9_/-]{1,60}$/.test(error.message)) error = failure(/^\d+$/.test(error.message) ? Number(error.message) : error.message);
+      if (error && !('code' in error)) error = decodeWorkerFailure(error.message, true) ?? error;
       clearTimeout(timer); signal?.removeEventListener('abort', abort);
       // A completed close is proof that even pre-header SDK/auth sockets are gone.
       void terminate().then(() => { readers.delete(dispose); destroy(error, done); });
     };
-    const abort = () => output.destroy(Object.assign(failure('ABORT_ERR'), { name: 'AbortError' }));
-    const timer = setTimeout(() => output.destroy(failure('storage_read_timeout')), milliseconds);
-    worker.on('error', () => output.destroy(failure('storage_read_worker_failed')));
-    worker.on('exit', () => { if (!ended && !output.destroyed) output.destroy(failure('storage_read_worker_exited')); });
+    const abort = () => output.destroy(storageAborted());
+    const timer = setTimeout(() => output.destroy(storageFailure('storage_read_timeout')), milliseconds);
+    worker.on('error', () => output.destroy(storageFailure('storage_read_worker_failed')));
+    worker.on('exit', () => { if (!ended && !output.destroyed) output.destroy(storageFailure('storage_read_worker_exited')); });
     worker.on('message', (value: { ok?: unknown; code?: unknown; numericCode?: unknown }) => {
       if (value?.ok === true) ended = true;
-      else if (value?.ok === false) output.destroy(failure(typeof value.code === 'string' && /^[a-zA-Z0-9_/-]{1,60}$/.test(value.code) ? value.numericCode === true && /^\d+$/.test(value.code) ? Number(value.code) : value.code : 'storage_read_failed'));
+      else if (value?.ok === false) output.destroy(decodeWorkerFailure(value.code, value.numericCode) ?? storageFailure('storage_read_failed'));
     });
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
     try { worker.postMessage({ path, sink: channel.writable, maxBytes }, [channel.writable]); }
-    catch { output.destroy(failure('invalid_storage_operation')); }
+    catch { output.destroy(storageFailure('invalid_storage_operation')); }
     return output;
   }
 }
 
-export function readStorageFile(bucket: ReturnType<ReturnType<typeof getStorage>['bucket']>, path: string, options?: StorageReadOptions): Readable {
+export function readStorageFile(bucket: StorageBucket, path: string, options?: StorageReadOptions): Readable {
   return new StorageReadWorker(storageReadContext(bucket)).read(path, options);
 }
 
@@ -65,5 +63,9 @@ export function isTransientStorageReadError(error: unknown): boolean {
     const status = Number(code);
     return status === 429 || Number.isInteger(status) && status >= 500 && status <= 599;
   }
-  return typeof code === 'string' && ['storage_read_busy', 'storage_read_timeout', 'ABORT_ERR', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE'].includes(code);
+  return typeof code === 'string' && [
+    'storage_read_busy', 'storage_read_timeout', 'storage_read_worker_failed', 'storage_read_worker_exited',
+    'storage_cleanup_busy', 'storage_cleanup_timeout', 'storage_cleanup_worker_failed', 'storage_cleanup_worker_exited',
+    'ABORT_ERR', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE',
+  ].includes(code);
 }

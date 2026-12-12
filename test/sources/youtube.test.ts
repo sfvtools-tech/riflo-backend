@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { operationalLimits } from '../../src/access/policy.js';
-import { createYouTubeSource, parseYouTubeLink, readYouTubeMetadata, testedYouTubeToolVersion, verifyYouTubeTools } from '../../src/sources/youtube.js';
+import { parseYouTubeLink } from '../../src/sources/source.js';
+import { createYouTubeSource, readYouTubeMetadata, testedYouTubeToolVersion, verifyYouTubeTools } from '../../src/sources/youtube.js';
 
 const input = { source: 'youtube' as const, videoId: 'abcdefghijk' };
 const metadata = () => ({ id: input.videoId, extractor_key: 'Youtube', title: 'Synthetic video', availability: 'public', live_status: 'not_live', age_limit: 0, duration: 60 });
@@ -26,13 +27,14 @@ test('YouTube links normalize supported single-video forms and reject redirects,
     'https://www.youtube.com/watch?v=abcdefghijk', 'https://youtube.com/watch?v=abcdefghijk&t=10',
     'https://m.youtube.com/shorts/abcdefghijk', 'https://youtu.be/abcdefghijk?si=shared',
     'https://www.youtube.com/embed/abcdefghijk', 'https://www.youtube-nocookie.com/embed/abcdefghijk',
+    'https://youtube.com/live/abcdefghijk',
   ]) assert.deepEqual(parseYouTubeLink(url), input);
   for (const url of [
     'http://youtube.com/watch?v=abcdefghijk', 'https://youtube.com.evil.example/watch?v=abcdefghijk',
     'https://youtube.com@evil.example/watch?v=abcdefghijk', 'https://user:pass@youtube.com/watch?v=abcdefghijk',
     'https://youtube.com:444/watch?v=abcdefghijk', 'https://youtube.com/watch?v=abcdefghijk&v=lmnopqrstuv',
     'https://youtube.com/watch?v=abcdefghijk&list=playlist', 'https://youtube.com/playlist?list=playlist',
-    'https://youtube.com/live/abcdefghijk', 'https://youtube.com/redirect?q=http://127.0.0.1',
+    'https://youtube.com/redirect?q=http://127.0.0.1',
     'https://youtube.com/watch?v=abcdefghijk&url=http://127.0.0.1', 'https://youtu.be/abcdefghijk?v=lmnopqrstuv',
     'https://youtube.com/watch?v=abcdefghijk#fragment', 'https://youtu.be/short',
   ]) assert.throws(() => parseYouTubeLink(url), { code: 'invalid_youtube_link' });
@@ -79,7 +81,7 @@ test('offline tool verification requires every HTTP transport capability before 
       await writeFile(ffmpegPath, `#!${process.execPath}\nprocess.stdout.write(process.argv.includes('-version')?'ffmpeg version fixture':${JSON.stringify(help)});\n`);
       await chmod(ffmpegPath, 0o700);
       if (missing === null) await verifyYouTubeTools(config);
-      else await assert.rejects(verifyYouTubeTools(config), { status: 503, code: 'youtube_not_configured', message: /HTTP request_size/ });
+      else await assert.rejects(verifyYouTubeTools(config), { status: 503, code: 'youtube_not_configured', message: /ffmpeg http protocol.*HTTP request_size/ });
     }
   });
 });
@@ -114,9 +116,10 @@ test('the YouTube adapter uses fixed canonical arguments and rechecks metadata b
 
 test('YouTube provider failures return safe source reasons without raw stderr', async () => {
   for (const [message, code] of [
-    ['Private video unavailable secret-cookie', 'youtube_video_unavailable'],
-    ['Members only. Sign in required secret-cookie', 'youtube_video_restricted'],
-    ['Confirm you are not a bot secret-cookie', 'youtube_verification_required'],
+    ['ERROR: [youtube] abcdefghijk: Private video secret-cookie', 'youtube_video_unavailable'],
+    ['ERROR: [youtube] abcdefghijk: Requested format is not available. secret-cookie', 'unsupported_video'],
+    ['ERROR: [youtube] abcdefghijk: Members only. Sign in required secret-cookie', 'youtube_video_restricted'],
+    ['ERROR: [youtube] abcdefghijk: Confirm you are not a bot secret-cookie', 'youtube_verification_required'],
   ]) await withTool(() => `process.stderr.write(${JSON.stringify(message)});process.exitCode=1;`, async (source) => {
     await assert.rejects(source.validate('alice', input), (error: unknown) => {
       assert.equal((error as { code: string }).code, code);
@@ -126,10 +129,26 @@ test('YouTube provider failures return safe source reasons without raw stderr', 
     });
     await assert.rejects(source.download('alice', input, new AbortController().signal), { code, retryable: false });
   });
+  for (const message of [
+    'ERROR: unable to download video data: HTTP Error 503: Service Unavailable',
+    'WARNING: Video unavailable in some countries\nERROR: Read timed out',
+  ]) await withTool(() => `process.stderr.write(${JSON.stringify(message)});process.exitCode=1;`, async (source) => {
+    await assert.rejects(source.download('alice', input, new AbortController().signal), { code: 'youtube_download_failed', retryable: true });
+  });
+  await withTool(() => `process.stdout.write(JSON.stringify({id:'wrong'}));`, async (source) => {
+    await assert.rejects(source.download('alice', input, new AbortController().signal), { code: 'youtube_invalid_response', retryable: true });
+  });
+  await withTool(() => `if(process.argv.includes('--print'))process.stdout.write(${JSON.stringify(JSON.stringify(metadata()))});else{process.stderr.write('[info] File is larger than max-filesize (100 > 50). Aborting.\\n');}`, async (source) => {
+    const download = await source.download('alice', input, new AbortController().signal);
+    try {
+      await new Response(download.body).arrayBuffer();
+      await assert.rejects(download.finished, { code: 'source_too_large', retryable: false });
+    } finally { await download.cleanup(); }
+  });
 });
 
 test('a media process failure remains a failed download after metadata succeeded', async () => {
-  await withTool(() => `if(process.argv.includes('--print'))process.stdout.write(${JSON.stringify(JSON.stringify(metadata()))});else{process.stdout.write('partial-video');process.stderr.write('bot verification private-response');process.exitCode=1;}`, async (source) => {
+  await withTool(() => `if(process.argv.includes('--print'))process.stdout.write(${JSON.stringify(JSON.stringify(metadata()))});else{process.stdout.write('partial-video');process.stderr.write('ERROR: bot verification private-response');process.exitCode=1;}`, async (source) => {
     const download = await source.download('alice', input, new AbortController().signal);
     try {
       const results = await Promise.allSettled([new Response(download.body).arrayBuffer(), download.finished]);

@@ -1,9 +1,8 @@
-import { parentPort, workerData } from 'node:worker_threads';
-import { initializeApp, applicationDefault } from 'firebase-admin/app';
-import { getStorage } from 'firebase-admin/storage';
+import { parentPort } from 'node:worker_threads';
 import { safeWorkerCode } from '../worker-health.js';
+import { initStorageWorkerBucket, isNumericWorkerCode, storageFailure, type StorageBucket } from './thread.js';
 
-export function serveStorageRead(bucket: ReturnType<ReturnType<typeof getStorage>['bucket']>) {
+export function serveStorageRead(bucket: StorageBucket) {
   const port = parentPort;
   if (!port) throw new Error('Storage reads require a worker.');
   port.once('message', async ({ path, sink, maxBytes }: { path: string; sink: WritableStream<Uint8Array>; maxBytes: number }) => {
@@ -12,23 +11,20 @@ export function serveStorageRead(bucket: ReturnType<ReturnType<typeof getStorage
     try {
       for await (const chunk of bucket.file(path).createReadStream()) {
         bytes += chunk.length;
-        if (bytes > maxBytes) throw Object.assign(new Error('storage_read_too_large'), { code: 'storage_read_too_large' });
+        if (bytes > maxBytes) throw storageFailure('storage_read_too_large');
         await writer.write(chunk);
       }
+      if (bytes === 0) throw storageFailure(404);
       await writer.close();
       port.postMessage({ ok: true });
     } catch (error) {
       const code = safeWorkerCode(error);
       // Never transfer SDK/provider error text through the stream or control channel.
-      await writer.abort(Object.assign(new Error(code), { code })).catch(() => undefined);
-      port.postMessage({ ok: false, code, numericCode: typeof (error as { code?: unknown })?.code === 'number' });
+      await writer.abort(storageFailure(code)).catch(() => undefined);
+      port.postMessage({ ok: false, code, numericCode: isNumericWorkerCode(error) });
     } finally { writer.releaseLock(); }
   });
 }
 
-if (workerData?.rifloStorageRead === true && workerData.projectId && workerData.bucketName) {
-  const app = initializeApp({ projectId: workerData.projectId, credential: applicationDefault() });
-  const bucket = getStorage(app).bucket(workerData.bucketName);
-  bucket.storage.retryOptions.autoRetry = false;
-  serveStorageRead(bucket);
-}
+const bucket = initStorageWorkerBucket('rifloStorageRead');
+if (bucket) serveStorageRead(bucket);

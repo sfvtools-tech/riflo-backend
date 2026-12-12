@@ -1,105 +1,371 @@
-import { decodedMediaLimitsFromEnvironment } from '../projects/adapters.js';
-import { cleanupSourceScratch, reserveSourceScratch, SourceImportError } from '../projects/source.js';
-import { prepareCaptions } from './captions.js';
-import { isTransientStorageReadError } from '../storage/read.js';
+import { decodedMediaLimitsFromEnvironment, type DecodedMediaLimits } from '../projects/adapters.js';
+import { allowedSourceFormats, runMediaTool } from '../shared/media-tool.js';
+import { rethrowScratchMediaError, stageSourceScratch } from './audio.js';
+import { captionLayout, captionLimits, prepareCaptions, segmentFrameCount, type RenderSegment } from './captions.js';
 import { videoPath } from './asset-paths.js';
-import { createWriteStream } from 'node:fs';
-import { mkdtemp, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { execFile, type ExecFileOptions } from 'node:child_process';
-import { promisify } from 'node:util';
-import { Transform, type Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
-import { acceptedSourceLimits } from '../access/source-limits.js';
+import type { Readable } from 'node:stream';
 import { shortVideoLimits } from './config.js';
 import { shortVideoDuration, validateShortVideo } from './validation.js';
 import { GenerationError, type GenerationClaim, type LegacyShortVideoContent, type OutputAsset, type ShortVideoContent, type Transcript } from './service.js';
+import { isPreconditionFailed } from '../storage/thread.js';
+import { safeWorkerCode, workerEvent } from '../worker-health.js';
 import { traceWorkerAwait, workerTrace } from '../worker-trace.js';
 
-const executeFile = promisify(execFile);
-async function execute(file: string, args: string[], options: ExecFileOptions) {
-  const execution = executeFile(file, args, { ...options, encoding: 'utf8' });
-  const closed = new Promise<void>(resolve => execution.child.once('close', () => resolve()));
-  try { return await execution; }
-  catch (error) {
-    // Abort can reject before exit, and execFile may send SIGTERM on this path.
-    try { execution.child.kill('SIGKILL'); } catch { /* Preserve the original process failure. */ }
-    throw error;
-  } finally { await closed; }
-}
+const waveformSampleRate = 8000;
+const edgeFadeSeconds = 1 / shortVideoLimits.framesPerSecond;
+const loudnormTarget = 'loudnorm=I=-14:TP=-1.0:LRA=11';
+
 export type VideoStorage = { uploadFile: (path: string, localPath: string, signal: AbortSignal) => Promise<void>; remove: (path: string) => Promise<void> };
 
-export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePath }: {
+export type ResolvedCutSegment = RenderSegment & {
+  tailCrossfadeHeadroom: number;
+  headCrossfadeHeadroom: number;
+};
+
+export type LoudnormStats = {
+  inputI: number;
+  inputTp: number;
+  inputLra: number;
+  inputThresh: number;
+  targetOffset: number;
+};
+
+// Slide a 10ms RMS energy window across PCM samples and pick the quietest cut offset inside [minOffset, maxOffset].
+export function findQuietestOffset(
+  samples: Int16Array,
+  sampleRate: number,
+  minOffsetSeconds: number,
+  maxOffsetSeconds: number,
+  prefer: 'min' | 'max' = 'min',
+): number {
+  const windowSamples = Math.max(1, Math.round(sampleRate * 0.01));
+  const minIndex = Math.max(0, Math.min(samples.length, Math.floor(minOffsetSeconds * sampleRate)));
+  const maxIndex = Math.max(minIndex, Math.min(samples.length, Math.ceil(maxOffsetSeconds * sampleRate)));
+  if (samples.length === 0 || maxIndex <= minIndex) return prefer === 'min' ? minOffsetSeconds : maxOffsetSeconds;
+  const step = Math.max(1, Math.floor(windowSamples / 2));
+  // Shortened tail windows would bias RMS, so only full windows compete when the samples allow one.
+  const lastStart = samples.length - (samples.length >= windowSamples ? windowSamples : 1);
+  let bestIndex = prefer === 'min' ? minIndex : maxIndex;
+  let bestEnergy = Number.POSITIVE_INFINITY;
+  for (let start = minIndex; start <= Math.min(maxIndex, lastStart); start += step) {
+    const end = Math.min(samples.length, start + windowSamples);
+    let sum = 0;
+    for (let index = start; index < end; index++) {
+      const value = samples[index]!;
+      sum += value * value;
+    }
+    const rms = Math.sqrt(sum / (end - start));
+    const better = rms < bestEnergy - 1e-6 || (Math.abs(rms - bestEnergy) <= 1e-6 && (prefer === 'max' ? start > bestIndex : start < bestIndex));
+    if (better) {
+      bestEnergy = rms;
+      bestIndex = start;
+    }
+  }
+  const snapped = bestIndex / sampleRate;
+  return Math.max(minOffsetSeconds, Math.min(maxOffsetSeconds, snapped));
+}
+
+export function parseLoudnormStats(stderr: string): LoudnormStats | null {
+  const start = stderr.lastIndexOf('{');
+  const end = stderr.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    const parsed = JSON.parse(stderr.slice(start, end + 1)) as Record<string, unknown>;
+    const inputI = Number(parsed.input_i);
+    const inputTp = Number(parsed.input_tp);
+    const inputLra = Number(parsed.input_lra);
+    const inputThresh = Number(parsed.input_thresh);
+    const targetOffset = Number(parsed.target_offset);
+    if (![inputI, inputTp, inputLra, inputThresh, targetOffset].every(Number.isFinite)) return null;
+    // Pass 2 rejects measurements outside ffmpeg's loudnorm option ranges; fall back to unmeasured audio instead.
+    if (inputI <= -70 || inputI > 0 || inputLra < 0 || inputLra > 99 || inputTp < -99 || inputTp > 99
+      || inputThresh < -99 || inputThresh > 0 || targetOffset < -99 || targetOffset > 99) return null;
+    return { inputI, inputTp, inputLra, inputThresh, targetOffset };
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveCutSegments(
+  plan: ShortVideoContent,
+  transcript: Transcript,
+  actualDurationSeconds: number,
+  readPcm: (startSeconds: number, durationSeconds: number, tag: string) => Promise<Int16Array | null>,
+  sourceWindow?: { startSeconds: number; endSeconds: number },
+): Promise<ResolvedCutSegment[]> {
+  const minPad = shortVideoLimits.minCutPaddingSeconds;
+  const maxPad = shortVideoLimits.maxCutPaddingSeconds;
+  const windowMin = sourceWindow ? Math.max(0, sourceWindow.startSeconds) : 0;
+  const windowMax = sourceWindow ? Math.min(actualDurationSeconds, sourceWindow.endSeconds) : actualDurationSeconds;
+  let remainingBudget = Math.max(0, shortVideoLimits.maxSeconds - shortVideoDuration(plan));
+  const resolved: ResolvedCutSegment[] = [];
+
+  for (let index = 0; index < plan.segments.length; index++) {
+    const segment = plan.segments[index]!;
+    const previousSegment = index > 0 ? plan.segments[index - 1]! : undefined;
+    const nextSegment = index + 1 < plan.segments.length ? plan.segments[index + 1]! : undefined;
+    const previousRenderEnd = index > 0 ? resolved[index - 1]!.endSeconds : windowMin;
+
+    let prevWordEnd = windowMin;
+    let nextWordStart = windowMax;
+    for (const word of transcript.words) {
+      if (word.end <= segment.startSeconds + 1e-9 && word.end > prevWordEnd) prevWordEnd = word.end;
+      if (word.start >= segment.endSeconds - 1e-9 && word.start < nextWordStart) nextWordStart = word.start;
+    }
+
+    const headGapLimit = previousSegment ? (previousSegment.endSeconds + segment.startSeconds) / 2 : windowMin;
+    const tailGapLimit = nextSegment ? (segment.endSeconds + nextSegment.startSeconds) / 2 : windowMax;
+    const safeMinStart = Math.max(windowMin, prevWordEnd, previousRenderEnd, headGapLimit);
+    const safeMaxEnd = Math.min(windowMax, nextWordStart, tailGapLimit);
+
+    const maxHeadPad = Math.min(maxPad, Math.max(0, segment.startSeconds - safeMinStart), remainingBudget);
+    let renderStart = segment.startSeconds;
+    if (maxHeadPad >= 0.01) {
+      const searchMin = segment.startSeconds - maxHeadPad;
+      const samples = await readPcm(searchMin, maxHeadPad, `head-${index}`);
+      if (samples && samples.length > 0) {
+        // Inside [searchMin .. segment.startSeconds], distance from speech start is (maxHeadPad - offset).
+        // Prefer the ideal 2..4 frame padding zone when available, choosing the quietest valley closest to 2 frames on ties.
+        // A tight gap still keeps one frame of pad so silent ties never collapse it to 0ms.
+        const zoneEnd = maxHeadPad - (maxHeadPad >= minPad ? minPad : Math.min(maxHeadPad, edgeFadeSeconds));
+        const offset = findQuietestOffset(samples, waveformSampleRate, 0, zoneEnd, 'max');
+        renderStart = Math.max(safeMinStart, Math.min(segment.startSeconds, searchMin + offset));
+      } else {
+        renderStart = segment.startSeconds - Math.min(minPad, maxHeadPad);
+      }
+      remainingBudget = Math.max(0, remainingBudget - (segment.startSeconds - renderStart));
+    }
+
+    const maxTailPad = Math.min(maxPad, Math.max(0, safeMaxEnd - segment.endSeconds), remainingBudget);
+    let renderEnd = segment.endSeconds;
+    if (maxTailPad >= 0.01) {
+      const samples = await readPcm(segment.endSeconds, maxTailPad, `tail-${index}`);
+      if (samples && samples.length > 0) {
+        // Frame flooring trims the tail, so a tight gap keeps at least one frame of pad after the final word.
+        const zoneStart = maxTailPad >= minPad ? minPad : Math.min(maxTailPad, edgeFadeSeconds);
+        const offset = findQuietestOffset(samples, waveformSampleRate, zoneStart, maxTailPad, 'min');
+        renderEnd = Math.max(segment.endSeconds, Math.min(safeMaxEnd, segment.endSeconds + offset));
+      } else {
+        renderEnd = segment.endSeconds + Math.min(minPad, maxTailPad);
+      }
+      remainingBudget = Math.max(0, remainingBudget - (renderEnd - segment.endSeconds));
+    }
+
+    resolved.push({
+      startSeconds: renderStart,
+      endSeconds: renderEnd,
+      headCrossfadeHeadroom: Math.max(0, renderStart - Math.max(windowMin, prevWordEnd, headGapLimit)),
+      tailCrossfadeHeadroom: Math.max(0, Math.min(windowMax, nextWordStart, tailGapLimit) - renderEnd),
+    });
+  }
+
+  return resolved;
+}
+
+function buildAudioGraph(
+  segments: ResolvedCutSegment[],
+  frameDurations: number[],
+  crossfadeJoins: boolean[],
+  audioLeads: number[],
+  audioTrails: number[],
+  loudnormFilter?: string,
+) {
+  const filters: string[] = [];
+  const totalDuration = frameDurations.reduce((sum, seconds) => sum + seconds, 0);
+  const xfade = shortVideoLimits.crossfadeSeconds;
+
+  for (let index = 0; index < segments.length; index++) {
+    const duration = frameDurations[index]! + audioLeads[index]! + audioTrails[index]!;
+    const chain = [`atrim=start=0:duration=${duration.toFixed(6)}`, 'asetpts=PTS-STARTPTS'];
+    // If an adjacent join has no crossfade headroom, apply a 1-frame micro-fade so it never clicks.
+    if (index > 0 && !crossfadeJoins[index - 1] && duration > edgeFadeSeconds * 2) {
+      chain.push(`afade=t=in:st=0:d=${edgeFadeSeconds.toFixed(6)}:curve=qsin`);
+    }
+    if (index + 1 < segments.length && !crossfadeJoins[index] && duration > edgeFadeSeconds * 2) {
+      chain.push(`afade=t=out:st=${(duration - edgeFadeSeconds).toFixed(6)}:d=${edgeFadeSeconds.toFixed(6)}:curve=qsin`);
+    }
+    filters.push(`[${index}:a:0]${chain.join(',')}[a${index}]`);
+  }
+
+  let currentAudio = '[a0]';
+  for (let index = 1; index < segments.length; index++) {
+    const out = `[aj${index}]`;
+    if (crossfadeJoins[index - 1]) {
+      filters.push(`${currentAudio}[a${index}]acrossfade=d=${xfade.toFixed(6)}:c1=qsin:c2=qsin${out}`);
+    } else {
+      filters.push(`${currentAudio}[a${index}]concat=n=2:v=0:a=1${out}`);
+    }
+    currentAudio = out;
+  }
+
+  const tailChain: string[] = [];
+  if (totalDuration > edgeFadeSeconds * 3) {
+    tailChain.push(
+      `afade=t=in:st=0:d=${edgeFadeSeconds.toFixed(6)}:curve=qsin`,
+      `afade=t=out:st=${Math.max(0, totalDuration - edgeFadeSeconds).toFixed(6)}:d=${edgeFadeSeconds.toFixed(6)}:curve=qsin`,
+    );
+  }
+  if (loudnormFilter) tailChain.push(loudnormFilter);
+  if (tailChain.length > 0) {
+    filters.push(`${currentAudio}${tailChain.join(',')}[audio]`);
+  } else {
+    filters.push(`${currentAudio}acopy[audio]`);
+  }
+  return filters;
+}
+
+export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePath, decodedMediaLimits = decodedMediaLimitsFromEnvironment() }: {
   storage: VideoStorage; readSource: (path: string) => Readable | Promise<Readable>; ffmpegPath: string; ffprobePath: string;
+  decodedMediaLimits?: Pick<DecodedMediaLimits, 'maxPixels'>;
 }) {
-  const { maxPixels } = decodedMediaLimitsFromEnvironment();
-  if (!Number.isSafeInteger(maxPixels) || maxPixels <= 0) throw new Error('Invalid decoded media limits.');
+  const { maxPixels } = decodedMediaLimits;
   return async (value: ShortVideoContent | LegacyShortVideoContent, claim: GenerationClaim, transcript: Transcript, signal: AbortSignal): Promise<OutputAsset[]> => {
-    const limits = acceptedSourceLimits(claim.project);
-    const plan = validateShortVideo(value, transcript, claim.project.source.durationSeconds!, claim.batch?.controls).content;
-    const duration = shortVideoDuration(plan);
+    const actualDurationSeconds = claim.project.source.durationSeconds!;
+    const plan = validateShortVideo(value, transcript, actualDurationSeconds, claim.batch?.controls).content;
     if (!claim.project.storagePath) throw new GenerationError(409, 'source_not_ready', 'The original video is no longer available.');
-    const directory = await mkdtemp(join(tmpdir(), 'riflo-source-')).catch(() => { throw new GenerationError(503, 'scratch_capacity_unavailable', 'Temporary media storage is unavailable.', true); });
-    const source = join(directory, 'source.video');
-    const output = join(directory, 'clip.mp4');
-    const path = videoPath(claim.project.uid, claim.project.id, claim.slot!.id, claim.attempt);
     let uploadStarted = false;
-    let releaseScratch: (() => void) | undefined;
-    const trace = { projectId: claim.project.id, slotId: claim.slot!.id, attempt: claim.attempt };
+    let path: string | undefined;
+    let scratch: Awaited<ReturnType<typeof stageSourceScratch>> | undefined;
+    const trace = { projectId: claim.project.id, slotId: claim.slot?.id, attempt: claim.attempt };
     try {
-      releaseScratch = await reserveSourceScratch(directory, limits.maxSourceBytes, undefined, shortVideoLimits.maxBytes);
-      let bytes = 0;
-      await traceWorkerAwait('video.source-read', async () => pipeline(await readSource(claim.project.storagePath!), new Transform({ transform(chunk: Buffer, _encoding, done) {
-        bytes += chunk.length;
-        done(bytes > limits.maxSourceBytes ? new Error('Source exceeds its bound.') : null, chunk);
-      } }), createWriteStream(source, { flags: 'wx' }), { signal }), trace, false, 190_000);
+      scratch = await stageSourceScratch(claim.project, readSource, shortVideoLimits.maxBytes, signal, 'video.source-read', trace);
+      path = videoPath(claim.project.uid, claim.project.id, claim.slot!.id, claim.attempt);
+      const { directory, source, bytes } = scratch;
+      const output = join(directory, 'clip.mp4');
       workerTrace('video.source-bytes', { ...trace, bytes });
-      // Seek each excerpt so a short clip does not require decoding the entire source.
-      const inputs = plan.segments.flatMap((segment) => ['-protocol_whitelist', 'file,pipe', '-max_pixels', String(maxPixels), '-ss', String(segment.startSeconds), '-t', String(segment.endSeconds - segment.startSeconds), '-i', source]);
-      // Keep low-frame-rate rounding from extending every join beyond the selected speech.
-      const filters = plan.segments.flatMap((segment, index) => {
-        const seconds = segment.endSeconds - segment.startSeconds;
-        const frames = Math.max(1, Math.floor(seconds * shortVideoLimits.framesPerSecond));
-        return [
-          `[${index}:V:0]setpts=PTS-STARTPTS,fps=${shortVideoLimits.framesPerSecond},trim=end_frame=${frames},setpts=PTS-STARTPTS[v${index}]`,
-          `[${index}:a:0]atrim=duration=${seconds},asetpts=PTS-STARTPTS[a${index}]`,
-        ];
+
+      const readPcm = async (startSeconds: number, durationSeconds: number, tag: string): Promise<Int16Array | null> => {
+        const pcmPath = join(directory, `wave-${tag}.pcm`);
+        try {
+          await runMediaTool(ffmpegPath, [
+            '-nostdin', '-v', 'error', '-protocol_whitelist', 'file,pipe', '-format_whitelist', allowedSourceFormats,
+            '-ss', startSeconds.toFixed(6), '-t', durationSeconds.toFixed(6), '-i', source,
+            '-map', '0:a:0', '-ac', '1', '-ar', String(waveformSampleRate), '-f', 's16le', '-acodec', 'pcm_s16le', '-y', pcmPath,
+          ], { signal, timeout: 15_000 });
+          const raw = await readFile(pcmPath);
+          const count = Math.floor(raw.byteLength / 2);
+          const samples = new Int16Array(count);
+          for (let index = 0; index < count; index++) samples[index] = raw.readInt16LE(index * 2);
+          return samples;
+        } catch (error) {
+          if (signal.aborted) throw error;
+          workerEvent('video.pcm_skipped', { ...trace, code: safeWorkerCode(error) }, 'warn');
+          return null;
+        } finally {
+          await unlink(pcmPath).catch(() => undefined);
+        }
+      };
+
+      const renderSegments = await traceWorkerAwait(
+        'video.waveform-cuts',
+        () => resolveCutSegments(plan, transcript, actualDurationSeconds, readPcm, claim.batch?.controls?.sourceWindow),
+        trace,
+        false,
+        30_000,
+      );
+
+      const fps = shortVideoLimits.framesPerSecond;
+      const halfCrossfade = shortVideoLimits.crossfadeSeconds / 2;
+      const frameCounts = renderSegments.map(segmentFrameCount);
+      const frameDurations = frameCounts.map(frames => frames / fps);
+      const renderedDuration = frameDurations.reduce((sum, seconds) => sum + seconds, 0);
+
+      const crossfadeJoins = renderSegments.slice(0, -1).map((segment, index) => {
+        const next = renderSegments[index + 1]!;
+        return segment.tailCrossfadeHeadroom >= halfCrossfade && next.headCrossfadeHeadroom >= halfCrossfade;
       });
-      const captions = claim.batch?.controls?.formats.short_videos?.captions === 'clean'
-        ? await traceWorkerAwait('video.captions', () => prepareCaptions(plan, transcript, directory, signal), trace, false, 35_000) : undefined;
+      const audioLeads = renderSegments.map((_, index) => (index > 0 && crossfadeJoins[index - 1] ? halfCrossfade : 0));
+      const audioTrails = renderSegments.map((_, index) => (index + 1 < renderSegments.length && crossfadeJoins[index] ? halfCrossfade : 0));
+
+      // Seek each excerpt so a short clip does not require decoding the entire source.
+      const segmentInputs = renderSegments.flatMap((segment, index) => {
+        const seekStart = Math.max(0, segment.startSeconds - audioLeads[index]!);
+        const seekDuration = frameDurations[index]! + audioLeads[index]! + audioTrails[index]!;
+        return ['-protocol_whitelist', 'file,pipe', '-format_whitelist', allowedSourceFormats, '-max_pixels', String(maxPixels), '-ss', seekStart.toFixed(6), '-t', seekDuration.toFixed(6), '-i', source];
+      });
+
+      // Pass 1: measure integrated loudness (-14 LUFS social target) on the assembled audio chain.
+      let loudnormFilter: string | undefined;
+      try {
+        const measureFilters = buildAudioGraph(
+          renderSegments,
+          frameDurations,
+          crossfadeJoins,
+          audioLeads,
+          audioTrails,
+          `${loudnormTarget}:print_format=json`,
+        );
+        const { stderr } = await traceWorkerAwait('video.loudnorm-measure', () => runMediaTool(ffmpegPath, [
+          '-nostdin', '-v', 'info', ...segmentInputs,
+          '-filter_complex', measureFilters.join(';'), '-map', '[audio]', '-vn',
+          '-f', 'null', join(directory, 'loudnorm.null'),
+        ], { signal, timeout: 60_000, maxBuffer: 256 * 1024 }), trace, false, 70_000);
+        const stats = parseLoudnormStats(stderr);
+        if (stats) {
+          loudnormFilter = `${loudnormTarget}:measured_I=${stats.inputI.toFixed(2)}:measured_TP=${stats.inputTp.toFixed(2)}:measured_LRA=${stats.inputLra.toFixed(2)}:measured_thresh=${stats.inputThresh.toFixed(2)}:offset=${stats.targetOffset.toFixed(2)}:linear=true,aresample=48000`;
+        } else {
+          workerEvent('video.loudnorm_skipped', { ...trace, code: 'invalid_stats' }, 'warn');
+        }
+      } catch (error) {
+        if (signal.aborted) throw error;
+        workerEvent('video.loudnorm_skipped', { ...trace, code: safeWorkerCode(error) }, 'warn');
+      }
+
+      const captions = claim.batch?.controls?.formats.short_videos?.captions === true
+        ? await traceWorkerAwait('video.captions', () => prepareCaptions(plan, transcript, directory, signal, renderSegments, claim.batch?.brand?.profile), trace, false, captionLimits.preparationMilliseconds)
+        : undefined;
+
+      const inputs = [...segmentInputs];
       if (captions) inputs.push('-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '0', '-i', captions.path);
-      const selected = plan.segments.map((_segment, index) => `[v${index}][a${index}]`).join('');
-      filters.push(`${selected}concat=n=${plan.segments.length}:v=1:a=1[video][audio]`, `[video]scale=${shortVideoLimits.width}:${shortVideoLimits.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${shortVideoLimits.width}:${shortVideoLimits.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[${captions ? 'scaled' : 'out'}]`);
-      if (captions) filters.push(`[${plan.segments.length}:v]fps=30[cap]`, '[scaled][cap]overlay=x=54:y=1440:eof_action=pass:repeatlast=0[out]');
-      await traceWorkerAwait('video.encode', () => execute(ffmpegPath, [
+
+      const videoFilters = renderSegments.map((_, index) => {
+        const lead = audioLeads[index]!;
+        const frames = frameCounts[index]!;
+        const trimLead = lead > 0 ? `trim=start=${lead.toFixed(6)},setpts=PTS-STARTPTS,` : '';
+        return `[${index}:V:0]setpts=PTS-STARTPTS,${trimLead}fps=${fps},trim=end_frame=${frames},setpts=PTS-STARTPTS[v${index}]`;
+      });
+      const audioFilters = buildAudioGraph(renderSegments, frameDurations, crossfadeJoins, audioLeads, audioTrails, loudnormFilter);
+      const selectedVideo = renderSegments.map((_, index) => `[v${index}]`).join('');
+      const filters = [
+        ...videoFilters,
+        ...audioFilters,
+        `${selectedVideo}concat=n=${renderSegments.length}:v=1:a=0[video]`,
+        `[video]scale=${shortVideoLimits.width}:${shortVideoLimits.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${shortVideoLimits.width}:${shortVideoLimits.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}[${captions ? 'scaled' : 'out'}]`,
+      ];
+      if (captions) {
+        filters.push(`[${renderSegments.length}:v]fps=${fps}[cap]`, `[scaled][cap]overlay=x=${captionLayout.x}:y=${captionLayout.y}:eof_action=pass:repeatlast=0[out]`);
+      }
+
+      await traceWorkerAwait('video.encode', () => runMediaTool(ffmpegPath, [
         '-nostdin', '-v', 'error', ...inputs,
         '-filter_complex', filters.join(';'), '-map', '[out]', '-map', '[audio]',
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-maxrate', '8M', '-bufsize', '16M',
-        '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-map_metadata', '-1', '-map_chapters', '-1', '-fs', String(shortVideoLimits.maxBytes), output,
-      ], { signal, timeout: 180_000, maxBuffer: 64 * 1024, windowsHide: true, killSignal: 'SIGKILL' }), trace, false, 190_000);
-      const { stdout } = await execute(ffprobePath, ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-show_entries', 'format=duration,format_name:stream=codec_type,codec_name,width,height', '-of', 'json', output], { signal, timeout: 30_000, maxBuffer: 64 * 1024, windowsHide: true, killSignal: 'SIGKILL' });
+        '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-map_metadata', '-1', '-map_chapters', '-1', '-fs', String(shortVideoLimits.maxBytes), output,
+      ], { signal, timeout: 180_000 }), trace, false, 190_000);
+
+      const { stdout } = await runMediaTool(ffprobePath, ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-show_entries', 'format=duration,format_name:stream=codec_type,codec_name,width,height', '-of', 'json', output], { signal, timeout: 30_000 });
       const metadata = JSON.parse(stdout) as { format?: { duration?: string; format_name?: string }; streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number }> };
       const durationSeconds = Number(metadata.format?.duration);
       const size = (await stat(output)).size;
-      if (!Number.isFinite(durationSeconds) || Math.abs(durationSeconds - duration) > 0.1 || durationSeconds > shortVideoLimits.maxSeconds + 0.1 || size <= 0 || size >= shortVideoLimits.maxBytes || !metadata.format?.format_name?.split(',').includes('mp4') || !metadata.streams?.some((stream) => stream.codec_type === 'video' && stream.codec_name === 'h264' && stream.width === shortVideoLimits.width && stream.height === shortVideoLimits.height) || !metadata.streams.some((stream) => stream.codec_type === 'audio' && stream.codec_name === 'aac')) throw new Error('Rendered video did not meet its bounds.');
+      if (!Number.isFinite(durationSeconds) || Math.abs(durationSeconds - renderedDuration) > 0.15 || durationSeconds > shortVideoLimits.maxSeconds + 0.1 || size <= 0 || size >= shortVideoLimits.maxBytes || !metadata.format?.format_name?.split(',').includes('mp4') || !metadata.streams?.some((stream) => stream.codec_type === 'video' && stream.codec_name === 'h264' && stream.width === shortVideoLimits.width && stream.height === shortVideoLimits.height) || !metadata.streams.some((stream) => stream.codec_type === 'audio' && stream.codec_name === 'aac')) throw new Error('Rendered video did not meet its bounds.');
       signal.throwIfAborted();
+      const uploadPath = path;
       uploadStarted = true;
-      try { await traceWorkerAwait('video.upload', () => storage.uploadFile(path, output, signal), trace, false, 190_000); }
+      try { await traceWorkerAwait('video.upload', () => storage.uploadFile(uploadPath, output, signal), trace, false, 190_000); }
       catch (error) {
         // A rejected creation belongs to an earlier attempt and must survive cleanup.
-        if ((error as { code?: unknown })?.code === 412) uploadStarted = false;
+        if (isPreconditionFailed(error)) uploadStarted = false;
         throw error;
       }
-      workerTrace('video.output-measured', { ...trace, bytes: size, durationSeconds, cuts: plan.segments.length });
+      workerTrace('video.output-measured', { ...trace, bytes: size, durationSeconds, cuts: renderSegments.length });
       return [{ id: 'clip', storagePath: path, contentType: 'video/mp4', bytes: size, width: shortVideoLimits.width, height: shortVideoLimits.height, durationSeconds }];
     } catch (error) {
-      if (uploadStarted) await storage.remove(path).catch(() => undefined);
-      if (error instanceof SourceImportError) throw new GenerationError(503, error.code, 'Temporary media storage is unavailable.', error.retryable);
-      throw new GenerationError(502, 'video_render_failed', 'The original video clip could not be prepared.', signal.aborted || isTransientStorageReadError(error) || ['ENOSPC', 'EDQUOT'].includes(String((error as { code?: unknown })?.code)));
+      if (uploadStarted && path) await storage.remove(path).catch(() => undefined);
+      rethrowScratchMediaError(error, signal, { code: signal.aborted ? 'generation_interrupted' : 'video_render_failed', message: 'The original video clip could not be prepared.' });
     } finally {
-      await cleanupSourceScratch(directory);
-      releaseScratch?.();
+      await scratch?.cleanup();
     }
   };
 }

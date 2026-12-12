@@ -20,7 +20,7 @@ function createDownloadFixture(request: typeof fetch) {
   const access = createDriveSourceAccess({
     codec, request,
     store: { read: async (uid) => uid === 'alice' ? { version: 1, token } : null },
-    google: { refresh: async (token) => { refreshes.push(token); return { accessToken: 'private-access-token', expiresIn: 3600, scope: driveScope }; }, metadata: async () => { throw Error('must not fetch metadata'); } },
+    google: { refresh: async (token) => { refreshes.push(token); return { accessToken: 'private-access-token', expiresInSeconds: 3600, scope: driveScope }; }, metadata: async () => { throw Error('must not fetch metadata'); } },
   });
   return { access, refreshes };
 }
@@ -31,7 +31,7 @@ test('source download uses the fixed media endpoint and the owner credentials', 
     requests.push({ url: String(input), options: options! });
     return new Response('video');
   });
-  const download = await fixture.access.download('alice', { fileId: 'video-id', resourceKey: 'private-resource-key' }, new AbortController().signal);
+  const download = await fixture.access.download('alice', { source: 'drive', fileId: 'video-id', resourceKey: 'private-resource-key' }, new AbortController().signal);
   assert.equal(await new Response(download.body).text(), 'video');
   await download.finished;
   await download.cleanup();
@@ -41,17 +41,23 @@ test('source download uses the fixed media endpoint and the owner credentials', 
   assert.equal(headers.get('authorization'), 'Bearer private-access-token');
   assert.equal(headers.get('x-goog-drive-resource-keys'), 'video-id/private-resource-key');
   assert.deepEqual(fixture.refreshes, ['private-refresh-token']);
-  await assert.rejects(fixture.access.download('bob', { fileId: 'video-id' }, new AbortController().signal), { retryable: false, code: 'drive_reconnect_required' });
-  await assert.rejects(fixture.access.download('alice', { fileId: 'https://evil.example/video' }, new AbortController().signal));
+  await assert.rejects(fixture.access.download('bob', { source: 'drive', fileId: 'video-id' }, new AbortController().signal), { retryable: false, code: 'drive_reconnect_required' });
+  await assert.rejects(fixture.access.download('alice', { source: 'drive', fileId: 'https://evil.example/video' }, new AbortController().signal));
   assert.equal(requests.length, 1);
 });
 
 test('source download cancels oversized responses and identifies temporary failures', async () => {
   let cancelled = false;
   const oversized = createDownloadFixture(async () => new Response(new ReadableStream({ cancel() { cancelled = true; } }), { headers: { 'content-length': String(2 * 1024 ** 3 + 1) } }));
-  await assert.rejects(oversized.access.download('alice', { fileId: 'video-id' }, new AbortController().signal), { retryable: false, code: 'source_too_large' });
+  await assert.rejects(oversized.access.download('alice', { source: 'drive', fileId: 'video-id' }, new AbortController().signal), { retryable: false, code: 'source_too_large' });
   assert.equal(cancelled, true);
-  for (const status of [403, 404, 429, 500]) {
+  const preAborted = new AbortController();
+  preAborted.abort();
+  let calledOnPreAbort = false;
+  const preAbortFixture = createDownloadFixture(async () => { calledOnPreAbort = true; return new Response('video'); });
+  await assert.rejects(preAbortFixture.access.download('alice', { source: 'drive', fileId: 'video-id' }, preAborted.signal), { name: 'AbortError' });
+  assert.equal(calledOnPreAbort, false);
+  for (const status of [401, 404, 429, 500]) {
     for (const rejectCancellation of [false, true]) {
       let cancellations = 0;
       const fixture = createDownloadFixture(async () => new Response(new ReadableStream({
@@ -60,16 +66,35 @@ test('source download cancels oversized responses and identifies temporary failu
           if (rejectCancellation) throw Error('private-cancellation-error');
         },
       }), { status }));
-      await assert.rejects(fixture.access.download('alice', { fileId: 'video-id' }, new AbortController().signal), { retryable: status >= 500 || status === 429, code: 'drive_file_unavailable' });
+      const expectedCode = status === 401 ? 'drive_reconnect_required' : status >= 500 || status === 429 ? 'drive_unavailable' : 'drive_file_unavailable';
+      await assert.rejects(fixture.access.download('alice', { source: 'drive', fileId: 'video-id' }, new AbortController().signal), { retryable: status >= 500 || status === 429, code: expectedCode });
       assert.equal(cancellations, 1);
     }
   }
+  const forbidden = createDownloadFixture(async () => Response.json({ error: { errors: [{ reason: 'forbidden' }] } }, { status: 403 }));
+  await assert.rejects(forbidden.access.download('alice', { source: 'drive', fileId: 'video-id' }, new AbortController().signal), { retryable: false, code: 'drive_file_unavailable' });
+  for (const reason of ['rateLimitExceeded', 'userRateLimitExceeded']) {
+    const rateLimited = createDownloadFixture(async () => Response.json({ error: { errors: [{ reason }] } }, { status: 403 }));
+    await assert.rejects(rateLimited.access.download('alice', { source: 'drive', fileId: 'video-id' }, new AbortController().signal), { retryable: true, code: 'drive_unavailable' });
+  }
+  const codec = createDriveCodec(Buffer.alloc(32, 8).toString('base64'));
+  const token = codec.seal('private-refresh-token', 'alice');
+  let reads = 0;
+  const stale = createDriveSourceAccess({
+    codec, request: async () => new Response('video'),
+    store: { read: async () => ({ version: ++reads, token }) },
+    google: { refresh: async () => ({ accessToken: 'access', expiresInSeconds: 3600, scope: driveScope }), metadata: async () => ({}) },
+  });
+  await assert.rejects(stale.download('alice', { source: 'drive', fileId: 'video-id' }, new AbortController().signal), { retryable: true, code: 'drive_unavailable' });
   const failedCancellation = createDownloadFixture(async () => new Response(new ReadableStream({
     cancel() { throw Error('private-cancellation-error'); },
   }), { headers: { 'content-length': String(2 * 1024 ** 3 + 1) } }));
-  await assert.rejects(failedCancellation.access.download('alice', { fileId: 'video-id' }, new AbortController().signal), { retryable: false, code: 'source_too_large' });
+  await assert.rejects(failedCancellation.access.download('alice', { source: 'drive', fileId: 'video-id' }, new AbortController().signal), { retryable: false, code: 'source_too_large' });
   const network = createDownloadFixture(async () => { throw Error('private-network-error'); });
-  await assert.rejects(network.access.download('alice', { fileId: 'video-id' }, new AbortController().signal), { retryable: true, code: 'drive_unavailable' });
+  await assert.rejects(network.access.download('alice', { source: 'drive', fileId: 'video-id' }, new AbortController().signal), { retryable: true, code: 'drive_unavailable' });
+  const abortController = new AbortController();
+  const aborted = createDownloadFixture(async () => { abortController.abort(); throw abortController.signal.reason; });
+  await assert.rejects(aborted.access.download('alice', { source: 'drive', fileId: 'video-id' }, abortController.signal), { retryable: true, code: 'import_interrupted' });
 });
 
 test('stored sources keep private cache settings and no public download token', {
@@ -140,7 +165,7 @@ test('Drive progress totals require valid unencoded response byte lengths', asyn
     [{}, null],
   ] as Array<[Record<string, string>, number | null]>) {
     const fixture = createDownloadFixture(async () => new Response('video', { headers }));
-    const download = await fixture.access.download('alice', { fileId: 'video-id' }, new AbortController().signal);
+    const download = await fixture.access.download('alice', { source: 'drive', fileId: 'video-id' }, new AbortController().signal);
     assert.equal(download.totalBytes, expected);
     await download.cleanup();
   }

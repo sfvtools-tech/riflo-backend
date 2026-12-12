@@ -60,7 +60,7 @@ function createApiFixture() {
     validateCalls++;
     assert.equal(uid, 'alice');
     if (sourceUnavailable) throw Error('Drive access revoked.');
-    if ('source' in input) return { source: 'youtube', videoId: input.videoId, name: 'YouTube video', mimeType: 'video/mp4', bytes: null, durationSeconds: null, requiresProbe: true };
+    if (input.source === 'youtube') return { source: 'youtube', videoId: input.videoId, name: 'YouTube video', mimeType: 'video/mp4', bytes: null, durationSeconds: null, requiresProbe: true };
     return { fileId: input.fileId, name: 'video.mp4', mimeType: 'video/mp4', bytes: 9, durationSeconds: 60, requiresProbe: true };
   } });
   return { service, projects, store, validationCount: () => validateCalls, revokeSource: () => { sourceUnavailable = true; } };
@@ -134,7 +134,7 @@ for (const access of ['active', 'inactive', 'denied'] as const) {
         availableAt: null,
       });
       assert.equal(result.importRetry.available, status === 'failed' && access === 'active');
-      if (access !== 'active') assert.equal(result.importRetry.reason, 'subscription_required');
+      if (access !== 'active') assert.equal(result.importRetry.reason, status === 'failed' ? 'subscription_required' : 'import_not_failed');
     });
   }
 }
@@ -249,10 +249,11 @@ test('invalid direct YouTube imports fail before source validation or queue admi
   });
 });
 
-test('direct URL normalization precedes service hooks and preserves trial activation order', async () => {
+test('direct URL normalization precedes service hooks and activates trial only after validation succeeds', async () => {
   const fixture = createApiFixture();
   const canonical = { source: 'youtube' as const, videoId: 'abcdefghijk' };
   const calls: string[] = [];
+  let failValidation = true;
   const lookup = fixture.store.lookup;
   fixture.store.lookup = async (uid, key, input) => { calls.push('lookup'); assert.deepEqual(input, canonical); return lookup(uid, key, input); };
   fixture.store.preflight = async () => { calls.push('preflight'); };
@@ -261,12 +262,17 @@ test('direct URL normalization precedes service hooks and preserves trial activa
     startTrial: async (_uid, _now, input) => { calls.push('trial'); assert.deepEqual(input, canonical); },
     validateSource: async (_uid, input) => {
       calls.push('validate'); assert.deepEqual(input, canonical);
+      if (failValidation) throw new ProjectError(422, 'youtube_video_unavailable', 'Unavailable.');
       return { ...canonical, name: 'YouTube video', mimeType: 'video/mp4', bytes: null, durationSeconds: 60, requiresProbe: true };
     },
   });
   const authorize = async () => { calls.push('authorize'); };
+  await assert.rejects(service.create('alice', { source: 'youtube', url: 'https://youtu.be/abcdefghijk' }, 'failed-service-key', authorize), { code: 'youtube_video_unavailable' });
+  assert.deepEqual(calls, ['lookup', 'authorize', 'preflight', 'budget', 'validate']);
+  calls.length = 0;
+  failValidation = false;
   const accepted = await service.create('alice', { source: 'youtube', url: 'https://youtu.be/abcdefghijk' }, 'direct-service-key', authorize);
-  assert.deepEqual(calls, ['lookup', 'authorize', 'preflight', 'budget', 'trial', 'validate']);
+  assert.deepEqual(calls, ['lookup', 'authorize', 'preflight', 'budget', 'validate', 'trial']);
   calls.length = 0;
   assert.deepEqual(await service.create('alice', canonical, 'direct-service-key', authorize), accepted);
   assert.deepEqual(calls, ['lookup']);
@@ -361,7 +367,7 @@ test('retry allowance rejection returns structured 403 details without cooldown 
     const result = await request(`/v1/projects/${project.id}/retry-import`, { token: 'alice', method: 'POST', key: 'quota-rejected-key' });
     assert.equal(result.status, 403);
     assert.equal(result.retryAfter, null);
-    assert.deepEqual(result.body.error, { code: 'allowance_exceeded', message: 'Not enough source video allowance remains.', allowance: { requiredSeconds: 1025, remainingSeconds: 775 } });
+    assert.deepEqual(result.body.error, { code: 'allowance_exceeded', message: 'Not enough source video allowance remains.', allowance: { requiredSeconds: 1025, remainingSeconds: 775 }, idempotencyNotCommitted: true });
     assert.equal(project.status, 'failed');
   });
 });
@@ -460,7 +466,7 @@ test('source access retry guidance includes Drive errors and preserves cooldown,
     const project = fixture.projects.get(created.body.data.id)!;
     project.status = 'failed'; project.retryAvailableAt = now;
     const path = `/v1/projects/${project.id}`;
-    for (const errorCode of ['drive_file_unavailable', 'drive_reconnect_required', 'youtube_video_restricted', 'youtube_video_unavailable', 'youtube_verification_required', 'file_not_found', 'file_access_denied']) {
+    for (const errorCode of ['drive_file_unavailable', 'drive_reconnect_required', 'youtube_video_restricted', 'youtube_video_unavailable', 'youtube_verification_required']) {
       project.errorCode = errorCode;
       const read = await request(path, { token: 'alice' });
       assert.equal(read.body.data.importRetry.reason, 'source_access_required', errorCode);
@@ -521,6 +527,15 @@ test('restore hints reject missing or malformed source policy but preserve faile
   assert.equal((await fixture.service.get('alice', project.id)).sourceRestore.available, false);
   project.status = 'failed';
   project.importIntent = 'source_restore';
+  project.errorCode = 'drive_file_unavailable';
   project.retryAvailableAt = now;
-  assert.equal((await fixture.service.get('alice', project.id)).sourceRestore.available, true);
+  const failedRestore = await fixture.service.get('alice', project.id);
+  assert.equal(failedRestore.sourceRestore.available, true);
+  assert.equal(failedRestore.sourceRestore.reason, 'source_access_required');
+  assert.deepEqual(failedRestore.importRetry, {
+    available: false,
+    reason: 'import_not_failed',
+    availableAt: null,
+    allowance: { requiredSeconds: 60, remainingSeconds: 1740 },
+  });
 });

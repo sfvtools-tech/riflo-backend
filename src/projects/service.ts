@@ -2,15 +2,15 @@ import { legacySourceLimits, type SourceLimits } from '../access/source-limits.j
 import type { CreditAccounting } from '../access/accounting.js';
 import type { Allocation } from '../access/funding.js';
 import type { RequestIdentity } from '../access/trial-abuse.js';
-import { isRetentionPolicy } from '../access/retention.js';
+import { isRetentionPolicy, type RetentionOrigin, type RetentionPolicy } from '../access/retention.js';
 import { operationalLimits } from '../access/policy.js';
-import { createId } from '../shared/id.js';
-import type { RetentionOrigin, RetentionPolicy } from '../generation/retention.js';
+import { createId, HttpError, isStableId, markIdempotencyNotCommitted } from '../shared/id.js';
 import { originalSourceUrl, parseSourceInput, type SourceInput, type SourceDetails } from '../sources/source.js';
-export type { SourceDetails } from '../sources/source.js';
 
-export class ProjectError extends Error {
-  constructor(public status: number, public code: string, message: string, public retryAfterSeconds?: number, public allowance?: { requiredSeconds: number; remainingSeconds: number }) { super(message); }
+export class ProjectError extends HttpError {
+  constructor(status: number, code: string, message: string, retryAfterSeconds?: number, allowance?: { requiredSeconds: number; remainingSeconds: number }) {
+    super(status, code, message, { retryAfterSeconds, allowance });
+  }
 }
 export class OperationSupersededError extends ProjectError {
   readonly operation: { projectId: string; kind: 'import'; id: string };
@@ -19,8 +19,11 @@ export class OperationSupersededError extends ProjectError {
     this.operation = { projectId, kind: 'import', id };
   }
 }
-export type ImportProgress = { attempt: number; stage: 'download' | 'prepare' | 'upload' | 'transcribe'; transferredBytes: number; totalBytes: number | null };
+export const importProgressStages = ['download', 'prepare', 'upload', 'transcribe'] as const;
+export type ImportProgress = { attempt: number; stage: typeof importProgressStages[number]; transferredBytes: number; totalBytes: number | null };
 export type Project = {
+  deletedAt?: number | null;
+  sourceCleanupError?: string;
   transcriptionStage?: import('../generation/service.js').TranscriptionStage;
   preparation?: 'pending' | 'transcribing' | 'ready' | 'failed';
   importUpload?: ImportResult & { attempt: number; operationId: string };
@@ -64,24 +67,48 @@ export type ProjectStore = {
   expiredSources: (now: number) => Promise<SourceCleanup[]>;
 };
 
-export type PublicSource = {
+type PublicSource = {
   name: string; bytes: number | null; durationSeconds: number | null;
 } & ({ source: 'drive'; fileId: string } | { source: 'youtube'; videoId: string });
 
 function publicSource(source: SourceDetails): PublicSource {
   const details = { name: source.name, bytes: source.bytes, durationSeconds: source.durationSeconds };
-  return source.source === 'youtube'
-    ? { source: 'youtube', videoId: source.videoId, ...details }
-    : { source: 'drive', fileId: source.fileId, ...details };
+  switch (source.source) {
+    case 'youtube': return { source: 'youtube', videoId: source.videoId, ...details };
+    case 'drive':
+    case undefined: return { source: 'drive', fileId: source.fileId, ...details };
+    default: return source satisfies never;
+  }
 }
 
+export const retryAvailableAt = (project: Pick<Project, 'status' | 'retryAvailableAt' | 'updatedAt'>) =>
+  project.status === 'failed' ? project.retryAvailableAt ?? project.updatedAt + operationalLimits.importRetryCooldownSeconds * 1000 : null;
+
+export function assertRetryCooldown(project: Pick<Project, 'status' | 'retryAvailableAt' | 'updatedAt'>, now: number) {
+  const availableAt = retryAvailableAt(project);
+  if (availableAt !== null && availableAt > now) {
+    throw new ProjectError(429, 'retry_cooldown', 'Wait a moment before retrying this import.', Math.ceil((availableAt - now) / 1000));
+  }
+}
+
+export const requiredSourceSeconds = (source: Pick<SourceDetails, 'durationSeconds'>, limits: SourceLimits) =>
+  source.durationSeconds === null ? limits.maxSourceSeconds : Math.ceil(source.durationSeconds);
+
+export function assertIdempotencyKey(key: string) {
+  if (!isStableId(key)) throw new ProjectError(400, 'invalid_idempotency_key', 'Provide an Idempotency-Key of 8 to 128 letters, numbers, underscores or hyphens.');
+}
+
+const isRetryableImport = (project: Project) => project.status === 'failed' && project.importIntent !== 'source_restore';
+
 export function publicProject(project: Project, now = Date.now(), allowance?: { requiredSeconds: number; remainingSeconds: number }) {
-  const retryAvailableAt = project.status === 'failed' ? project.retryAvailableAt ?? project.updatedAt + operationalLimits.importRetryCooldownSeconds * 1000 : null;
-  const coolingDown = retryAvailableAt !== null && retryAvailableAt > now;
+  const retryAt = retryAvailableAt(project);
+  const coolingDown = retryAt !== null && retryAt > now;
   const canRestore = restorableSource(project, now);
-  const sourceAccessRequired = ['youtube_video_restricted', 'youtube_video_unavailable', 'youtube_verification_required', 'file_not_found', 'file_access_denied', 'drive_file_unavailable', 'drive_reconnect_required'].includes(project.errorCode ?? '');
-  const retryReason = project.status !== 'failed' ? 'import_not_failed'
-    : coolingDown ? 'retry_cooldown' : allowance && allowance.requiredSeconds > allowance.remainingSeconds ? 'allowance_exceeded' : sourceAccessRequired ? 'source_access_required' : 'revalidation_required';
+  const retryableImport = isRetryableImport(project);
+  const lacksAllowance = Boolean(allowance && allowance.requiredSeconds > allowance.remainingSeconds);
+  const sourceAccessRequired = ['youtube_video_restricted', 'youtube_video_unavailable', 'youtube_verification_required', 'drive_file_unavailable', 'drive_reconnect_required'].includes(project.errorCode ?? '');
+  const retryReason = !retryableImport ? 'import_not_failed'
+    : coolingDown ? 'retry_cooldown' : lacksAllowance ? 'allowance_exceeded' : sourceAccessRequired ? 'source_access_required' : 'revalidation_required';
   return {
     ...(project.preparation === 'transcribing' && project.transcriptionStage ? { transcriptionStage: project.transcriptionStage } : {}),
     id: project.id, ...(project.preparation ? { preparation: project.preparation } : {}), ...(project.importIntent ? { importIntent: project.importIntent } : {}), importOperationId: project.importOperationId ?? null, status: project.status, source: publicSource(project.source),
@@ -91,20 +118,24 @@ export function publicProject(project: Project, now = Date.now(), allowance?: { 
     sourceExpiresAt: project.sourceExpiresAt === null ? null : new Date(project.sourceExpiresAt).toISOString(),
     errorCode: project.status === 'failed' ? project.errorCode : null,
     sourceRestore: {
-      available: canRestore && !coolingDown && !(allowance && allowance.requiredSeconds > allowance.remainingSeconds),
+      available: canRestore && !coolingDown && !lacksAllowance,
       reason: !canRestore ? 'source_restore_not_available'
         : coolingDown ? 'retry_cooldown'
-        : allowance && allowance.requiredSeconds > allowance.remainingSeconds ? 'allowance_exceeded' : 'revalidation_required',
-      availableAt: project.importIntent === 'source_restore' && retryAvailableAt !== null ? new Date(retryAvailableAt).toISOString() : null,
+        : lacksAllowance ? 'allowance_exceeded'
+        : project.status === 'failed' && sourceAccessRequired ? 'source_access_required' : 'revalidation_required',
+      availableAt: project.importIntent === 'source_restore' && retryAt !== null ? new Date(retryAt).toISOString() : null,
     },
-    importRetry: { available: project.importIntent !== 'source_restore' && project.status === 'failed' && !coolingDown && retryReason !== 'allowance_exceeded', reason: retryReason, availableAt: retryAvailableAt === null ? null : new Date(retryAvailableAt).toISOString(), ...(allowance ? { allowance } : {}) },
+    importRetry: { available: retryableImport && !coolingDown && !lacksAllowance, reason: retryReason, availableAt: retryableImport && retryAt !== null ? new Date(retryAt).toISOString() : null, ...(allowance ? { allowance } : {}) },
   };
 }
-export type PublicProject = ReturnType<typeof publicProject>;
 
 export function restorableSource(project: Project, now: number) {
   if (project.status === 'failed' && project.importIntent === 'source_restore') return true;
-  return isRetentionPolicy(project.sourceRetention) && project.sourceExpiresAt !== null && (project.status === 'source_expired' || (project.status === 'source_ready' && project.sourceExpiresAt !== null && project.sourceExpiresAt <= now));
+  return isRetentionPolicy(project.sourceRetention) && project.sourceExpiresAt !== null && (project.status === 'source_expired' || (project.status === 'source_ready' && project.sourceExpiresAt <= now));
+}
+
+export function matchesImportReceipt(receipt: Project['importUpload'], operationId: string | undefined, source: ImportResult) {
+  return Boolean(receipt && receipt.operationId === operationId && receipt.storagePath === source.storagePath && receipt.sourceSha256 === source.sourceSha256 && receipt.bytes === source.bytes && receipt.durationSeconds === source.durationSeconds && receipt.mimeType === source.mimeType);
 }
 
 export function createProjectService({ store, validateSource, startTrial, beforeValidateSource, now = Date.now }: {
@@ -115,61 +146,67 @@ export function createProjectService({ store, validateSource, startTrial, before
   now?: () => number;
 }) {
   async function retryImport(uid: string, id: string, key: string, authorizeNewRequest?: () => Promise<void>, identity?: RequestIdentity, signal?: AbortSignal, intent?: 'source_restore') {
-    if (!/^[A-Za-z0-9_-]{8,128}$/.test(key)) throw new ProjectError(400, 'invalid_idempotency_key', 'Provide an Idempotency-Key of 8 to 128 letters, numbers, underscores or hyphens.');
+    const at = now();
+    assertIdempotencyKey(key);
     const existing = await store.lookupRetry(uid, id, key, intent);
-    if (existing) return publicProject(existing, now());
-    if (authorizeNewRequest) { await authorizeNewRequest(); }
-    const project = await store.get(uid, id);
-    if (!project) throw new ProjectError(404, 'project_not_found', 'Project not found.');
-    if (intent ? !restorableSource(project, now()) : project.status !== 'failed' || project.importIntent === 'source_restore') throw new ProjectError(409, intent ? 'source_restore_not_available' : 'import_not_failed', intent ? 'Only an unavailable source copy can be restored.' : 'Only a failed import can be retried. Use Restore source for a failed restoration.');
-    const retryAvailableAt = project.retryAvailableAt ?? project.updatedAt + operationalLimits.importRetryCooldownSeconds * 1000;
-    if (project.status === 'failed' && retryAvailableAt > now()) throw new ProjectError(429, 'retry_cooldown', 'Wait a moment before retrying this import.', Math.ceil((retryAvailableAt - now()) / 1000));
-    await store.preflight?.(uid, now());
-    await beforeValidateSource?.(uid, project.input, identity);
-    const source = await validateSource(uid, project.input, signal);
-    return publicProject(await store.retry({ ...(intent ? { intent } : {}), uid, id, key, source, attempts: project.attempts, updatedAt: project.updatedAt, now: now() }), now());
+    if (existing) return publicProject(existing, at);
+    try {
+      if (authorizeNewRequest) { await authorizeNewRequest(); }
+      const project = await store.get(uid, id);
+      if (!project) throw new ProjectError(404, 'project_not_found', 'Project not found.');
+      if (intent ? !restorableSource(project, at) : !isRetryableImport(project)) throw new ProjectError(409, intent ? 'source_restore_not_available' : 'import_not_failed', intent ? 'Only an unavailable source copy can be restored.' : 'Only a failed import can be retried. Use Restore source for a failed restoration.');
+      assertRetryCooldown(project, at);
+      await store.preflight?.(uid, at);
+      await beforeValidateSource?.(uid, project.input, identity);
+      const source = await validateSource(uid, project.input, signal);
+      return publicProject(await store.retry({ ...(intent ? { intent } : {}), uid, id, key, source, attempts: project.attempts, updatedAt: project.updatedAt, now: at }), at);
+    } catch (error) {
+      markIdempotencyNotCommitted(error);
+      throw error;
+    }
   }
   return {
     async create(uid: string, value: unknown, key: string, authorizeNewRequest?: () => Promise<void>, identity?: RequestIdentity, signal?: AbortSignal) {
-      if (!/^[A-Za-z0-9_-]{8,128}$/.test(key)) throw new ProjectError(400, 'invalid_idempotency_key', 'Provide an Idempotency-Key of 8 to 128 letters, numbers, underscores or hyphens.');
+      const at = now();
+      assertIdempotencyKey(key);
       const input = parseSourceInput(value);
       const existing = await store.lookup(uid, key, input);
-      if (existing) return publicProject(existing, now());
-      if (authorizeNewRequest) { await authorizeNewRequest(); }
-      await store.preflight?.(uid, now());
-      await beforeValidateSource?.(uid, input, identity);
-      if (startTrial) { await startTrial(uid, now(), input, identity); }
-      const source = await validateSource(uid, input, signal);
-      return publicProject(await store.create({ uid, id: createId(), key, input, source, now: now() }), now());
+      if (existing) return publicProject(existing, at);
+      try {
+        if (authorizeNewRequest) { await authorizeNewRequest(); }
+        await store.preflight?.(uid, at);
+        await beforeValidateSource?.(uid, input, identity);
+        const source = await validateSource(uid, input, signal);
+        if (startTrial) { await startTrial(uid, at, input, identity); }
+        return publicProject(await store.create({ uid, id: createId(), key, input, source, now: at }), at);
+      } catch (error) {
+        markIdempotencyNotCommitted(error);
+        throw error;
+      }
     },
     retry: retryImport,
     restoreSource: (uid: string, id: string, key: string, authorizeNewRequest?: () => Promise<void>, identity?: RequestIdentity, signal?: AbortSignal) => retryImport(uid, id, key, authorizeNewRequest, identity, signal, 'source_restore'),
     async get(uid: string, id: string) {
+      const at = now();
       const project = await store.get(uid, id);
       if (!project) throw new ProjectError(404, 'project_not_found', 'Project not found.');
-      if (project.status !== 'failed' && !restorableSource(project, now())) { return publicProject(project, now()); }
-      try {
-        const usage = await store.usage(uid, now());
-        if (usage.access && !usage.access.active) {
-          const result = publicProject(project, now());
-          result.importRetry.available = false;
-          result.importRetry.reason = 'subscription_required';
-          result.sourceRestore.available = false;
-          if (restorableSource(project, now())) result.sourceRestore.reason = 'subscription_required';
-          return result;
-        }
-        return publicProject(project, now(), { requiredSeconds: project.source.durationSeconds === null ? (usage.sourceLimits ?? legacySourceLimits).maxSourceSeconds : Math.ceil(project.source.durationSeconds), remainingSeconds: usage.remaining.sourceSeconds! });
-      } catch (error) {
+      if (project.status !== 'failed' && !restorableSource(project, at)) { return publicProject(project, at); }
+      let usage;
+      try { usage = await store.usage(uid, at); }
+      catch (error) {
         if (!(error instanceof ProjectError) || error.code !== 'subscription_required') { throw error; }
-        const result = publicProject(project, now());
+      }
+      if (!usage || (usage.access && !usage.access.active)) {
+        const result = publicProject(project, at);
         result.importRetry.available = false;
-        result.importRetry.reason = 'subscription_required';
+        if (isRetryableImport(project)) result.importRetry.reason = 'subscription_required';
         result.sourceRestore.available = false;
-        if (restorableSource(project, now())) result.sourceRestore.reason = 'subscription_required';
+        if (restorableSource(project, at)) result.sourceRestore.reason = 'subscription_required';
         return result;
       }
+      return publicProject(project, at, { requiredSeconds: requiredSourceSeconds(project.source, usage.sourceLimits ?? legacySourceLimits), remainingSeconds: usage.remaining.sourceSeconds! });
     },
-    async list(uid: string) { return (await store.list(uid)).map(project => publicProject(project, now())); },
+    async list(uid: string) { const at = now(); return (await store.list(uid)).map(project => publicProject(project, at)); },
     async usage(uid: string) { const { sourceLimits: _internalLimits, ...usage } = await store.usage(uid, now()); return usage; },
     async remove(uid: string, id: string) {
       await store.remove(uid, id, now());

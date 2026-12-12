@@ -391,7 +391,8 @@ test('a slow HTTP consumer has a bounded notification buffer and releases observ
     assert.ok(published < 20_000, 'slow consumer retained an unbounded observer');
     assert.equal(f.listeners.size, 0); assert.equal(f.counts().detached, 1);
     let received = 0;
-    while (await stream.next()) received++;
+    try { while (await stream.next()) received++; }
+    catch (error) { if (error instanceof assert.AssertionError) throw error; }
     assert.ok(received < 2000, 'slow client accumulated too many notifications');
     assert.equal(f.projects.get(operation.projectId)?.status, 'queued');
     assert.equal(f.counts().creates, 1);
@@ -418,7 +419,7 @@ test('configured connection lifetime, token expiry, revocation and shutdown clos
       f.dependencies.streamHeartbeatMilliseconds = 10;
       f.dependencies.verifyToken = async token => {
         if (revoked) throw reason === 'transient' ? Error('private-provider-unavailable') : new AuthenticationError('private-revocation-secret');
-        return { uid: token, ...(reason === 'expiry' ? { exp: (Date.now() + 80) / 1000 } : {}) };
+        return { uid: token, ...(reason === 'expiry' ? { exp: (now + 80) / 1000 } : {}) };
       };
     });
   }
@@ -444,6 +445,37 @@ test('superseded accepted requests resolve their original identity through safe 
       assert.equal(saved.importOperationId, 'newer-operation'); assert.equal(saved.status, 'source_ready');
     }
   });
+});
+
+test('accepted commands degrade to acknowledgeOperation when token expires or server shuts down before stream attachment', async () => {
+  for (const mode of ['expired', 'shutdown'] as const) {
+    const shutdown = new AbortController();
+    let clock = now;
+    await withApi(async ({ request, fixture: f }) => {
+      const response = await request('/v1/projects', post(`${mode}-key`));
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get('content-type')!, /^text\/event-stream; charset=utf-8$/);
+      const stream = frames(response);
+      const accepted = await stream.next();
+      assert.equal(accepted?.event, 'accepted');
+      const error = await stream.next();
+      assert.equal(error?.event, 'stream_error');
+      assert.equal(error?.data.code, mode === 'expired' ? 'authentication_required' : 'server_shutdown');
+      assert.equal(await stream.next(), null);
+      assert.equal(f.counts().creates, 1);
+    }, f => {
+      f.dependencies.now = () => clock;
+      f.dependencies.shutdown = shutdown.signal;
+      f.dependencies.verifyToken = async token => ({ uid: token, ...(mode === 'expired' ? { exp: (now + 10) / 1000 } : {}) });
+      const originalCreate = f.dependencies.projects!.create;
+      f.dependencies.projects!.create = async (...args) => {
+        const result = await originalCreate(...args);
+        if (mode === 'expired') clock += 20;
+        else shutdown.abort();
+        return result;
+      };
+    });
+  }
 });
 
 test('real Firestore snapshots drive HTTP notifications after commit and recover already completed imports', { skip: !process.env.FIRESTORE_EMULATOR_HOST }, async () => {

@@ -10,6 +10,7 @@ const environment = {
 
 test('production configuration validates without starting services or enabling optional features', () => {
   assert.doesNotThrow(() => validateProductionConfig(environment));
+  assert.doesNotThrow(() => validateProductionConfig({ ...environment, FIRESTORE_EMULATOR_HOST: '', FIREBASE_AUTH_EMULATOR_HOST: '   ' }));
 });
 
 test('production deployment rejects disabled generation, incomplete integrations and invalid operational settings', () => {
@@ -22,6 +23,9 @@ test('production deployment rejects disabled generation, incomplete integrations
     { GENERATION_MAX_OUTPUT_TOKENS: '1' },
     { CORS_ALLOWED_ORIGINS: 'http://unsafe.example' },
     { STREAM_MAX_ACTIVE: 'NaN' },
+    { FFMPEG_PATH: 'ffmpeg' },
+    { FFPROBE_PATH: 'ffprobe' },
+    { SOURCE_VALIDATION_MAX_ACTIVE: '   ' },
     { FIRESTORE_EMULATOR_HOST: 'localhost:8080' },
   ]) assert.throws(() => validateProductionConfig({ ...environment, ...override }));
 });

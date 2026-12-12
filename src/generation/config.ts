@@ -1,6 +1,8 @@
+import { isAbsolute } from 'node:path';
+
 export type GenerationConfig = {
   anthropicKey: string; deepgramKey: string; ffmpegPath: string; textModel: string; videoModel: string; newsletterModel: string; transcriptionModel: string;
-  transcriptionLanguage: string; maxOutputTokens: number; longFormMaxOutputTokens?: number; stageTimeoutMilliseconds: number;
+  transcriptionLanguage: string; maxOutputTokens: number; longFormMaxOutputTokens?: number; stageTimeoutMilliseconds: number; videoRenderTimeoutMilliseconds?: number;
   videoRates: GenerationConfig['rates'];
   newsletterRates: GenerationConfig['rates'];
   rates: {
@@ -13,38 +15,53 @@ export type GenerationConfig = {
 function integer(value: string | undefined, fallback: number | null, name: string, maximum = Number.MAX_SAFE_INTEGER) {
   if (value === undefined || value === '') return fallback;
   const number = Number(value);
-  if (!Number.isSafeInteger(number) || number < 0 || number > maximum) throw new Error(`${name} must be a nonnegative whole number within its supported range.`);
+  if (!value.trim() || !Number.isSafeInteger(number) || number < 0 || number > maximum) throw new Error(`${name} must be a nonnegative whole number within its supported range.`);
   return number;
 }
 // Standard synchronous API prices verified 2026-10-31 against Anthropic model docs.
 // Cache-write TTL is not retained in our usage shape, so its rate stays unknown.
+export const knownAnthropicModels: Readonly<Record<string, {
+  input: number;
+  output: number;
+  cacheRead: number;
+  thinking?: { type: 'between_tools' };
+}>> = {
+  'claude-sonnet-5-5': { input: 2_000_000, output: 10_000_000, cacheRead: 100_000, thinking: { type: 'between_tools' } },
+  'claude-opus-5-5': { input: 4_000_000, output: 20_000_000, cacheRead: 200_000 },
+};
+
 function modelRates(env: NodeJS.ProcessEnv, model: string, prefix: string, fallback?: GenerationConfig['rates']): GenerationConfig['rates'] {
-  const known = model === 'claude-sonnet-5-5' ? [2_000_000, 10_000_000, 100_000] : model === 'claude-opus-5-5' ? [4_000_000, 20_000_000, 200_000] : [];
+  const known = Object.hasOwn(knownAnthropicModels, model) ? knownAnthropicModels[model] : undefined;
   return {
-    inputMicrosPerMillion: integer(env[`${prefix}INPUT_MICROS_PER_MILLION`], fallback?.inputMicrosPerMillion ?? known[0] ?? null, `${prefix}INPUT_MICROS_PER_MILLION`),
-    outputMicrosPerMillion: integer(env[`${prefix}OUTPUT_MICROS_PER_MILLION`], fallback?.outputMicrosPerMillion ?? known[1] ?? null, `${prefix}OUTPUT_MICROS_PER_MILLION`),
-    cacheReadMicrosPerMillion: integer(env[`${prefix}CACHE_READ_MICROS_PER_MILLION`], fallback?.cacheReadMicrosPerMillion ?? known[2] ?? null, `${prefix}CACHE_READ_MICROS_PER_MILLION`),
+    inputMicrosPerMillion: integer(env[`${prefix}INPUT_MICROS_PER_MILLION`], fallback?.inputMicrosPerMillion ?? known?.input ?? null, `${prefix}INPUT_MICROS_PER_MILLION`),
+    outputMicrosPerMillion: integer(env[`${prefix}OUTPUT_MICROS_PER_MILLION`], fallback?.outputMicrosPerMillion ?? known?.output ?? null, `${prefix}OUTPUT_MICROS_PER_MILLION`),
+    cacheReadMicrosPerMillion: integer(env[`${prefix}CACHE_READ_MICROS_PER_MILLION`], fallback?.cacheReadMicrosPerMillion ?? known?.cacheRead ?? null, `${prefix}CACHE_READ_MICROS_PER_MILLION`),
     cacheWriteMicrosPerMillion: integer(env[`${prefix}CACHE_WRITE_MICROS_PER_MILLION`], fallback?.cacheWriteMicrosPerMillion ?? null, `${prefix}CACHE_WRITE_MICROS_PER_MILLION`),
     transcriptionMicrosPerMinute: integer(env.DEEPGRAM_MICROS_PER_MINUTE, null, 'DEEPGRAM_MICROS_PER_MINUTE'),
   };
 }
 export function readGenerationConfig(env: NodeJS.ProcessEnv): GenerationConfig | undefined {
   if (!env.ANTHROPIC_API_KEY && !env.DEEPGRAM_API_KEY) return undefined;
-  if (!env.ANTHROPIC_API_KEY?.trim() || !env.DEEPGRAM_API_KEY?.trim() || !env.FFMPEG_PATH?.trim()) throw new Error('Generation requires ANTHROPIC_API_KEY, DEEPGRAM_API_KEY and FFMPEG_PATH.');
-  const textModel = env.ANTHROPIC_TEXT_MODEL ?? 'claude-sonnet-5-5';
-  const videoModel = env.ANTHROPIC_VIDEO_MODEL ?? 'claude-opus-5-5';
-  const newsletterModel = env.ANTHROPIC_NEWSLETTER_MODEL ?? 'claude-opus-5-5';
-  const transcriptionModel = env.DEEPGRAM_MODEL ?? 'nova-3';
-  const transcriptionLanguage = env.DEEPGRAM_LANGUAGE ?? 'multi';
+  const anthropicKey = env.ANTHROPIC_API_KEY?.trim();
+  const deepgramKey = env.DEEPGRAM_API_KEY?.trim();
+  const ffmpegPath = env.FFMPEG_PATH?.trim();
+  if (!anthropicKey || !deepgramKey || !ffmpegPath) throw new Error('Generation requires ANTHROPIC_API_KEY, DEEPGRAM_API_KEY and FFMPEG_PATH.');
+  if (!isAbsolute(ffmpegPath)) throw new Error('FFMPEG_PATH must be an absolute path.');
+  const textModel = env.ANTHROPIC_TEXT_MODEL?.trim() ?? anthropicDefaults.textModel;
+  const videoModel = env.ANTHROPIC_VIDEO_MODEL?.trim() ?? anthropicDefaults.longFormModel;
+  const newsletterModel = env.ANTHROPIC_NEWSLETTER_MODEL?.trim() ?? anthropicDefaults.longFormModel;
+  const transcriptionModel = env.DEEPGRAM_MODEL?.trim() ?? 'nova-3';
+  const transcriptionLanguage = env.DEEPGRAM_LANGUAGE?.trim() ?? 'multi';
   if (![textModel, videoModel, newsletterModel, transcriptionModel].every(model => /^[a-z0-9][a-z0-9.-]{0,99}$/.test(model)) || !/^[a-z-]{2,20}$/.test(transcriptionLanguage)) throw new Error('Generation model and language settings are invalid.');
-  const maxOutputTokens = integer(env.GENERATION_MAX_OUTPUT_TOKENS, 1200, 'GENERATION_MAX_OUTPUT_TOKENS', 8192)!;
-  const stageTimeoutMilliseconds = integer(env.GENERATION_STAGE_TIMEOUT_MS, 180_000, 'GENERATION_STAGE_TIMEOUT_MS', 600_000)!;
-  const longFormMaxOutputTokens = integer(env.GENERATION_LONG_FORM_MAX_OUTPUT_TOKENS, 4096, 'GENERATION_LONG_FORM_MAX_OUTPUT_TOKENS', 8192)!;
-  if (longFormMaxOutputTokens < 256 || maxOutputTokens < 256 || stageTimeoutMilliseconds < 1000) throw new Error('Generation token and timeout bounds are too small.');
+  const maxOutputTokens = integer(env.GENERATION_MAX_OUTPUT_TOKENS, anthropicDefaults.textMaxTokens, 'GENERATION_MAX_OUTPUT_TOKENS', anthropicDefaults.maxTokensLimit)!;
+  const stageTimeoutMilliseconds = integer(env.GENERATION_STAGE_TIMEOUT_MS, anthropicDefaults.stageTimeoutMilliseconds, 'GENERATION_STAGE_TIMEOUT_MS', 600_000)!;
+  const videoRenderTimeoutMilliseconds = integer(env.GENERATION_VIDEO_RENDER_TIMEOUT_MS, anthropicDefaults.videoRenderTimeoutMilliseconds, 'GENERATION_VIDEO_RENDER_TIMEOUT_MS', 1_800_000)!;
+  const longFormMaxOutputTokens = integer(env.GENERATION_LONG_FORM_MAX_OUTPUT_TOKENS, anthropicDefaults.longFormMaxTokens, 'GENERATION_LONG_FORM_MAX_OUTPUT_TOKENS', anthropicDefaults.maxTokensLimit)!;
+  if (longFormMaxOutputTokens < 256 || maxOutputTokens < 256 || stageTimeoutMilliseconds < 1000 || videoRenderTimeoutMilliseconds < 1000) throw new Error('Generation token and timeout bounds are too small.');
   const rates = modelRates(env, textModel, 'ANTHROPIC_');
   return {
-    anthropicKey: env.ANTHROPIC_API_KEY, deepgramKey: env.DEEPGRAM_API_KEY, ffmpegPath: env.FFMPEG_PATH,
-    textModel, videoModel, newsletterModel, transcriptionModel, transcriptionLanguage, maxOutputTokens, stageTimeoutMilliseconds,
+    anthropicKey, deepgramKey, ffmpegPath,
+    textModel, videoModel, newsletterModel, transcriptionModel, transcriptionLanguage, maxOutputTokens, stageTimeoutMilliseconds, videoRenderTimeoutMilliseconds,
     longFormMaxOutputTokens,
     rates,
     videoRates: modelRates(env, videoModel, 'ANTHROPIC_VIDEO_', videoModel === textModel ? rates : undefined),
@@ -52,13 +69,67 @@ export function readGenerationConfig(env: NodeJS.ProcessEnv): GenerationConfig |
   };
 }
 
+export const anthropicDefaults = {
+  textModel: 'claude-sonnet-5-5',
+  longFormModel: 'claude-opus-5-5',
+  textMaxTokens: 1200,
+  longFormMaxTokens: 4096,
+  maxTokensLimit: 8192,
+  stageTimeoutMilliseconds: 180_000,
+  carouselRenderTimeoutMilliseconds: 180_000,
+  videoRenderTimeoutMilliseconds: 600_000,
+  stageTimeoutSlackMilliseconds: 10_000,
+} as const;
+
+export const transcriptLimits = {
+  maxCharacters: 100_000,
+  maxWords: 12_000,
+  maxWordCharacters: 200,
+  maxJsonBytes: 750_000,
+} as const;
+
+export const shortPostLimits = { x_posts: 280, linkedin_posts: 3000 } as const;
+export const threadLimits = { minPosts: 2, maxPosts: 10 } as const;
+
+export const longFormFields = {
+  blogs: ['title', 'bodyMarkdown'],
+  newsletters: ['subject', 'previewText', 'bodyMarkdown'],
+} as const;
+
 export const longFormLimits = {
   blogs: { maxWords: 1200, maxCharacters: 16_000, titleCharacters: 120 },
   newsletters: { maxWords: 1500, maxCharacters: 21_000, subjectCharacters: 100, previewCharacters: 160 },
-};
+} as const;
 
-export const carouselLimits = { minSlides: 5, maxSlides: 10, titleCharacters: 80, titleWords: 12, bodyCharacters: 240, bodyWords: 45, width: 1080, height: 1080, maxImageBytes: 5_000_000 };
-const lightCarouselLimits = { titleCharacters: 60, titleWords: 9, bodyCharacters: 160, bodyWords: 28 };
+export const carouselLimits = { minSlides: 5, maxSlides: 10, titleCharacters: 80, titleWords: 12, bodyCharacters: 240, bodyWords: 45, width: 1080, height: 1080, maxImageBytes: 5_000_000 } as const;
+export const lightCarouselLimits = { titleCharacters: 60, titleWords: 9, bodyCharacters: 160, bodyWords: 28 } as const;
 export const carouselTextLimits = (density?: 'auto' | 'standard' | 'light') => density === 'light' ? lightCarouselLimits : carouselLimits;
 
-export const shortVideoLimits = { minSeconds: 10, maxSeconds: 60, width: 1080, height: 1920, framesPerSecond: 30, maxBytes: 100_000_000 };
+export const focusMaxCharacters = 500;
+const videoFps = 30;
+const videoDurations = [15, 30, 45, 60, 90] as const;
+export const shortVideoLimits = {
+  minSeconds: 10,
+  maxSeconds: videoDurations[videoDurations.length - 1] as number,
+  maxSegments: 3,
+  durationChoices: ['auto', ...videoDurations] as const,
+  width: 1080,
+  height: 1920,
+  framesPerSecond: videoFps,
+  maxBytes: 150_000_000,
+  minCutPaddingSeconds: 2 / videoFps,
+  maxCutPaddingSeconds: 4 / videoFps,
+  crossfadeSeconds: 2 / videoFps,
+} as const;
+
+export const suggestedMomentLimits = {
+  maxCount: 5,
+  minSeconds: shortVideoLimits.minSeconds,
+  maxSeconds: shortVideoLimits.maxSeconds,
+  titleCharacters: 80,
+  hookCharacters: 140,
+  payoffCharacters: 140,
+  summaryCharacters: 200,
+  maxOutputTokens: 1200,
+  timeoutMilliseconds: 30_000,
+} as const;

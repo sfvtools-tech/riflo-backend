@@ -1,11 +1,18 @@
+import { extname } from 'node:path';
 import { readStorageFile } from '../storage/read.js';
 import type { VideoStorage } from './video.js';
 import { finished } from 'node:stream/promises';
 import type { App } from 'firebase-admin/app';
 import { boundedStorageBucket, deleteStorageObject, uploadStorageObject } from '../storage/delete.js';
 import type { CarouselStorage } from './carousel.js';
+import { carouselLimits, shortVideoLimits } from './config.js';
 
-export function createOutputStorage(app: App, bucketName: string): CarouselStorage & VideoStorage & { read: (path: string) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }> } {
+const outputAssetFormats = new Map<string, { contentType: 'video/mp4' | 'image/png'; maxBytes: number }>([
+  ['.mp4', { contentType: 'video/mp4', maxBytes: shortVideoLimits.maxBytes }],
+  ['.png', { contentType: 'image/png', maxBytes: carouselLimits.maxImageBytes }],
+]);
+
+export function createOutputStorage(app: App, bucketName: string): CarouselStorage & VideoStorage & { read: (path: string, signal?: AbortSignal) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }> } {
   const bucket = boundedStorageBucket(app, bucketName);
   return {
     async uploadBytes(path, bytes, signal) {
@@ -15,8 +22,10 @@ export function createOutputStorage(app: App, bucketName: string): CarouselStora
       await uploadStorageObject(bucket, path, { localPath }, { contentType: 'video/mp4', cacheControl: 'private, no-store' }, signal);
     },
     async remove(path) { await deleteStorageObject(bucket, path); },
-    async read(path) {
-      const source = readStorageFile(bucket, path, { maxBytes: path.endsWith('.mp4') ? 100_000_000 : 5_000_000 });
+    async read(path, signal) {
+      const format = outputAssetFormats.get(extname(path));
+      if (!format) throw new Error('Unsupported output asset type.');
+      const source = readStorageFile(bucket, path, { maxBytes: format.maxBytes, signal });
       const iterator = source[Symbol.asyncIterator]();
       const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
@@ -26,7 +35,7 @@ export function createOutputStorage(app: App, bucketName: string): CarouselStora
         },
         async cancel() { source.destroy(); await finished(source).catch(() => undefined); },
       });
-      return { body, contentType: path.endsWith('.mp4') ? 'video/mp4' : 'image/png' };
+      return { body, contentType: format.contentType };
     },
   };
 }

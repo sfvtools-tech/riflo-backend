@@ -5,7 +5,7 @@ import type { Transcript } from '../../src/generation/service.js';
 
 const transcript: Transcript = {
   text: 'A complete opening, explanation and takeaway.',
-  words: Array.from({ length: 90 }, (_, index) => ({ text: `word${index}`, start: index, end: index + 1 })),
+  words: Array.from({ length: 120 }, (_, index) => ({ text: `word${index}`, start: index, end: index + 1 })),
 };
 const segment = (startSeconds: number, endSeconds: number) => ({ startSeconds, endSeconds });
 const select = (segments: unknown[]) => ({ status: 'ok', segments });
@@ -16,7 +16,7 @@ test('clip plans preserve ordered excerpts and measure delivered duration rather
   assert.deepEqual(checked.content, plan);
   assert.equal(shortVideoDuration(checked.content), 10);
   assert.equal(checked.text, 'Original video clip: 1–5, 20–23, 40–43 seconds');
-  assert.equal(shortVideoDuration(validateShortVideo(select([segment(0, 30), segment(40, 70)]), transcript, 90).content), 60);
+  assert.equal(shortVideoDuration(validateShortVideo(select([segment(0, 45), segment(60, 105)]), transcript, 120).content), 90);
 });
 
 test('saved single-range plans normalize without requiring a data migration', () => {
@@ -32,8 +32,8 @@ test('invalid multi-cut plans cannot reorder, repeat, overlap or escape timing a
     select([]), select([segment(0, 3), segment(5, 8), segment(10, 13), segment(15, 18)]),
     select([segment(10, 16), segment(0, 5)]), select([segment(0, 6), segment(5, 10)]),
     select([segment(0, 10), segment(0, 10)]), select([segment(0, 5), segment(10, 14)]),
-    select([segment(0, 31), segment(40, 70)]), select([segment(0, 0), segment(1, 12)]),
-    select([segment(-1, 10)]), select([segment(80, 91)]), select([segment(NaN, 10)]),
+    select([segment(0, 46), segment(60, 105)]), select([segment(0, 0), segment(1, 12)]),
+    select([segment(-1, 10)]), select([segment(110, 121)]), select([segment(NaN, 10)]),
     select([segment(0, Infinity)]), select([segment(0.25, 11)]), select([segment(0, 10.25)]),
     select([{ startSeconds: '0', endSeconds: 10 }]), select([{ ...segment(0, 10), command: 'publish' }]),
     { ...select([segment(0, 10)]), startSeconds: 0, endSeconds: 10 },
@@ -42,7 +42,7 @@ test('invalid multi-cut plans cannot reorder, repeat, overlap or escape timing a
     { status: 'other', segments: [segment(0, 10)] }, { status: 'ok', segments: null },
   ];
   for (const value of invalid) {
-    assert.throws(() => validateShortVideo(value, transcript, 90), { code: 'invalid_generated_output' }, JSON.stringify(value));
+    assert.throws(() => validateShortVideo(value, transcript, 120), { code: 'invalid_generated_output' }, JSON.stringify(value));
   }
   assert.throws(() => validateShortVideo(select([segment(0, 10)]), transcript, NaN), { code: 'invalid_generated_output' });
 });
@@ -57,13 +57,13 @@ test('each excerpt must follow valid word timing, not merely match two endpoint 
 
 
 test('fractional word boundaries use the combined duration at both limits', () => {
-  for (const total of [10, 60]) {
+  for (const total of [10, 90]) {
     const segments = [segment(0.125, 3.375), segment(20.25, 20.25 + total - 3.25)];
     const fractional = { text: 'A complete pair of excerpts.', words: segments.flatMap(({ startSeconds, endSeconds }) => [
       { text: 'A', start: startSeconds, end: startSeconds + 0.25 },
       { text: 'thought.', start: endSeconds - 0.25, end: endSeconds },
     ]) };
-    assert.equal(shortVideoDuration(validateShortVideo(select(segments), fractional, 90).content), total);
+    assert.equal(shortVideoDuration(validateShortVideo(select(segments), fractional, 120).content), total);
   }
 });
 

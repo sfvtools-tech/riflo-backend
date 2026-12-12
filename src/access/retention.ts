@@ -1,64 +1,88 @@
-const day = 86_400_000;
+import { isRecord, isStableId, isValidTimestampMs, isValidUid } from '../shared/id.js';
+
+export const DAY_MS = 86_400_000;
+export const PAID_RETENTION_MS = 60 * DAY_MS;
 export type RetentionOrigin = { kind: 'trial'; startsAt: number } | { kind: 'paid'; tenureId: string };
 export type RetentionPolicy = RetentionOrigin & { version: 1; promisedUntil: number; deletedAt?: number };
 export type PaidTenure = { id: string; uid: string; startsAt: number; paidAccessEndsAt: number; revision: number };
 export type TrialPromotion = { at: number; tenureId: string };
 export type AccountRetention = { version: 1; paidTenureId: string | null; trialPromotion?: TrialPromotion };
-export type RetentionContext = { uid: string; tenures: ReadonlyMap<string, PaidTenure>; promotion?: TrialPromotion | null };
+export type RetentionContext = { uid: string; tenures: ReadonlyMap<string, PaidTenure>; promotion: TrialPromotion | null | undefined };
 export type RetentionKind = 'source' | 'transcript' | 'output';
-type RetainedResource = { kind: RetentionKind; retention?: unknown; importedAt?: number };
-export const validDeadline = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 8_640_000_000_000_000;
-const identity = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(value);
-function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
+export type RetentionResource = { kind: RetentionKind; retention?: unknown; importedAt?: number };
 export function isAccountRetention(value: unknown): value is AccountRetention {
-  return record(value) && value.version === 1 && (value.paidTenureId === null || identity(value.paidTenureId))
-    && (value.trialPromotion === undefined || record(value.trialPromotion) && validDeadline(value.trialPromotion.at) && identity(value.trialPromotion.tenureId));
+  return isRecord(value) && value.version === 1 && (value.paidTenureId === null || isStableId(value.paidTenureId))
+    && (value.trialPromotion === undefined || isRecord(value.trialPromotion) && isValidTimestampMs(value.trialPromotion.at) && isStableId(value.trialPromotion.tenureId));
 }
 export function isRetentionOrigin(value: unknown): value is RetentionOrigin {
-  return record(value) && (value.kind === 'trial' ? validDeadline(value.startsAt) : value.kind === 'paid' && identity(value.tenureId));
+  return isRecord(value) && (value.kind === 'trial' ? isValidTimestampMs(value.startsAt) : value.kind === 'paid' && isStableId(value.tenureId));
 }
 export function isRetentionPolicy(value: unknown): value is RetentionPolicy {
-  return record(value) && value.version === 1 && validDeadline(value.promisedUntil)
-    && (value.deletedAt === undefined || validDeadline(value.deletedAt))
+  return isRecord(value) && value.version === 1 && isValidTimestampMs(value.promisedUntil)
+    && (value.deletedAt === undefined || isValidTimestampMs(value.deletedAt))
     && isRetentionOrigin(value);
 }
 export function isPaidTenure(value: unknown): value is PaidTenure {
-  return record(value) && identity(value.id) && typeof value.uid === 'string' && value.uid.length > 0
-    && validDeadline(value.startsAt) && validDeadline(value.paidAccessEndsAt) && value.startsAt < value.paidAccessEndsAt
-    && validDeadline(value.paidAccessEndsAt + 60 * day) && Number.isSafeInteger(value.revision) && (value.revision as number) >= 0;
+  return isRecord(value) && isStableId(value.id) && isValidUid(value.uid)
+    && isValidTimestampMs(value.startsAt) && isValidTimestampMs(value.paidAccessEndsAt) && value.startsAt < value.paidAccessEndsAt
+    && isValidTimestampMs(value.paidAccessEndsAt + PAID_RETENTION_MS) && Number.isSafeInteger(value.revision) && (value.revision as number) >= 0;
+}
+export function isOwnedPaidTenure(value: unknown, uid: string, id: string): value is PaidTenure {
+  return isPaidTenure(value) && value.uid === uid && value.id === id;
 }
 function tenure(context: RetentionContext | undefined, id: string) {
   const value = context?.tenures.get(id);
-  return isPaidTenure(value) && value.id === id && value.uid === context?.uid ? value : null;
+  return context && isOwnedPaidTenure(value, context.uid, id) ? value : null;
 }
-export function resolveRetention(resource: RetainedResource, now: number, context?: RetentionContext) {
-  const invalid = { available: false, valid: false, expiresAt: null, mode: 'fixed' as const };
-  if (!validDeadline(now)) return invalid;
-  if (!isRetentionPolicy(resource.retention)) return invalid;
-  const policy = resource.retention;
+function evaluateRetention(
+  kind: RetentionKind,
+  origin: RetentionOrigin,
+  promisedUntil: number | undefined,
+  importedAt: number | undefined,
+  context?: RetentionContext,
+): { deadline: number; paid: PaidTenure | null } | null {
   let paid: PaidTenure | null = null;
-  let deadline: number;
-  if (policy.kind === 'trial') {
-    deadline = Math.max(policy.promisedUntil, policy.startsAt + (resource.kind === 'source' ? 14 : 30) * day);
+  let deadline: number | undefined;
+  if (origin.kind === 'trial') {
+    const base = origin.startsAt + (kind === 'source' ? 14 : 30) * DAY_MS;
+    deadline = promisedUntil === undefined ? base : Math.max(promisedUntil, base);
     const promotion = context?.promotion;
     // Missing account history cannot prove that trial content was never upgraded.
-    if (promotion === undefined) return invalid;
+    if (promotion === undefined) return null;
     if (promotion !== null) {
-      if (!validDeadline(promotion.at) || !identity(promotion.tenureId)) return invalid;
-      if (promotion.at < policy.startsAt) return invalid;
+      if (!isValidTimestampMs(promotion.at) || !isStableId(promotion.tenureId)) return null;
+      if (promotion.at < origin.startsAt) return null;
       if (deadline > promotion.at) paid = tenure(context, promotion.tenureId);
-      if (deadline > promotion.at && (!paid || paid.startsAt > promotion.at || paid.paidAccessEndsAt <= promotion.at)) return invalid;
+      if (deadline > promotion.at && (!paid || paid.startsAt > promotion.at || paid.paidAccessEndsAt <= promotion.at)) return null;
     }
   } else {
-    paid = tenure(context, policy.tenureId);
-    if (!paid) return invalid;
-    deadline = policy.promisedUntil;
+    paid = tenure(context, origin.tenureId);
+    if (!paid) return null;
+    deadline = promisedUntil;
   }
   if (paid) {
-    if (resource.kind === 'source' && !validDeadline(resource.importedAt)) return invalid;
-    deadline = Math.max(deadline, (resource.kind === 'source' ? resource.importedAt! : paid.paidAccessEndsAt) + 60 * day);
+    if (kind === 'source' && !isValidTimestampMs(importedAt)) return null;
+    const paidDeadline = (kind === 'source' ? importedAt! : paid.paidAccessEndsAt) + PAID_RETENTION_MS;
+    deadline = deadline === undefined ? paidDeadline : Math.max(deadline, paidDeadline);
   }
-  if (!validDeadline(deadline)) return invalid;
-  return { available: policy.deletedAt === undefined && deadline > now, valid: true, expiresAt: deadline, mode: paid && resource.kind !== 'source' && paid.paidAccessEndsAt > now ? 'while_paid' as const : 'fixed' as const };
+  if (deadline === undefined || !isValidTimestampMs(deadline)) return null;
+  return { deadline, paid };
+}
+export function initialRetentionDeadline(kind: RetentionKind, origin: RetentionOrigin, context: RetentionContext, importedAt?: number): number | null {
+  if (!isRetentionOrigin(origin)) return null;
+  return evaluateRetention(kind, origin, undefined, importedAt, context)?.deadline ?? null;
+}
+export function retentionDeadline(resource: RetentionResource, context?: RetentionContext): number | null {
+  if (!isRetentionPolicy(resource.retention)) return null;
+  return evaluateRetention(resource.kind, resource.retention, resource.retention.promisedUntil, resource.importedAt, context)?.deadline ?? null;
+}
+export function resolveRetention(resource: RetentionResource, now: number, context?: RetentionContext) {
+  const invalid = { available: false, valid: false, expiresAt: null, mode: 'fixed' as const };
+  if (!isValidTimestampMs(now)) return invalid;
+  if (!isRetentionPolicy(resource.retention)) return invalid;
+  const evaluated = evaluateRetention(resource.kind, resource.retention, resource.retention.promisedUntil, resource.importedAt, context);
+  if (!evaluated) return invalid;
+  const { deadline, paid } = evaluated;
+  return { available: resource.retention.deletedAt === undefined && deadline > now, valid: true, expiresAt: deadline, mode: paid && resource.kind !== 'source' && paid.paidAccessEndsAt > now ? 'while_paid' as const : 'fixed' as const };
 }
 

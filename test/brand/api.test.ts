@@ -87,7 +87,7 @@ test('brand API rejects unauthenticated requests, invalid JSON/media, methods, q
 test('brand body budget accepts every field at its text limit, including multibyte and escaped JSON', async () => {
   const profile = Object.fromEntries(Object.entries(brandLimits).map(([field, limit]) => [field,
     typeof limit === 'number' ? '界'.repeat(limit)
-      : Array.from({ length: limit.count }, () => field === 'colours' ? '#abcdef' : '界'.repeat(limit.length)),
+      : Array.from({ length: limit.count }, () => field === 'colours' ? '#abcdef' : field === 'fonts' ? 'Plus Jakarta Sans' : '界'.repeat(limit.length)),
   ]));
   await withApi(async request => {
     const compact = JSON.stringify(profile);
@@ -114,7 +114,9 @@ test('brand API hides storage failures and saved metadata', async () => {
   await withApi(async (request, profiles) => {
     profiles.set('alice', { name: 'Example', privateToken: 'never-return' } as BrandProfile);
     assert.deepEqual((await request()).body, { data: { name: 'Example' } });
-    profiles.set('alice', { name: 42 } as unknown as BrandProfile);
+    profiles.set('alice', { name: 42, voice: 'Warm' } as unknown as BrandProfile);
+    assert.deepEqual((await request()).body, { data: { voice: 'Warm' } });
+    profiles.set('alice', 42 as unknown as BrandProfile);
     const corrupt = await request();
     assert.equal(corrupt.status, 503);
     assert.equal(corrupt.body.error.code, 'brand_unavailable');

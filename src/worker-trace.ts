@@ -1,15 +1,10 @@
-import { monitorWorkerAwait, safeWorkerCode, type WorkerFields as Fields } from './worker-health.js';
+import { emitWorkerLog, monitorWorkerAwait, safeWorkerCode, type WorkerFields as Fields } from './worker-health.js';
 const lastReported = new Map<string, number>();
 type TraceFields = Fields & Partial<Record<'bytes' | 'sourceBytes' | 'audioBytes' | 'durationSeconds' | 'cuts', number>> & { extension?: string };
 
 export function workerTrace(event: string, fields: TraceFields = {}) {
   if (process.env.RIFLO_WORKER_TRACE !== '1') return;
-  try {
-    const safe = Object.fromEntries(Object.entries(fields).filter(([, value]) =>
-      typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value)
-      || typeof value === 'string' && /^[a-zA-Z0-9_/-]{1,100}$/.test(value)));
-    console.info('[worker trace]', JSON.stringify({ at: new Date().toISOString(), event, ...safe }));
-  } catch { /* Diagnostic output must not change processing. */ }
+  emitWorkerLog('[worker trace]', event, fields);
 }
 
 // Detailed tracing is opt-in; health checks also run when tracing is disabled.

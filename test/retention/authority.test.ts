@@ -78,7 +78,7 @@ test('missing admission authority leaves imports, generation reservations and re
   const source = { fileId: 'fixture-video', name: 'Video', mimeType: 'video/mp4', bytes: 100, durationSeconds: 10, requiresProbe: false };
   const imports = createProjectStore(db);
   const id = randomUUID();
-  await assert.rejects(imports.create({ uid, id, key: 'missing-authority-import', input: { fileId: source.fileId }, source, now: start }), { code: 'retention_unavailable' });
+  await assert.rejects(imports.create({ uid, id, key: 'missing-authority-import', input: { source: 'drive', fileId: source.fileId }, source, now: start }), { code: 'retention_unavailable' });
   for (const collection of ['projects', 'intakeKeys', 'allowances', 'processing']) assert.equal((await account.collection(collection).get()).size, 0, collection);
   assert.equal((await db.collection('intakeJobs').doc(id).get()).exists, false);
 

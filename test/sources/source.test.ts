@@ -34,10 +34,11 @@ test('shared YouTube admission bounds accounts and process, releases failures an
   assert.equal(calls, 4);
 });
 
-test('source parsing preserves existing Drive fingerprints and accepts only bounded typed sources', () => {
+test('source parsing normalizes Drive inputs with explicit source discriminator and accepts only bounded typed sources', () => {
   const drive = { fileId: 'video-id', resourceKey: 'private-resource-key' };
-  assert.equal(JSON.stringify(parseSourceInput(drive)), JSON.stringify(drive));
-  assert.equal(JSON.stringify(parseSourceInput({ source: 'drive', ...drive })), JSON.stringify(drive));
+  const normalizedDrive = { source: 'drive', ...drive };
+  assert.equal(JSON.stringify(parseSourceInput(drive)), JSON.stringify(normalizedDrive));
+  assert.equal(JSON.stringify(parseSourceInput(normalizedDrive)), JSON.stringify(normalizedDrive));
   assert.deepEqual(parseSourceInput({ videoId: 'abcdefghijk', source: 'youtube' }), { source: 'youtube', videoId: 'abcdefghijk' });
   for (const url of ['https://youtu.be/abcdefghijk?si=shared', 'https://www.youtube.com/watch?v=abcdefghijk&t=30']) {
     assert.equal(JSON.stringify(parseSourceInput({ source: 'youtube', url })), JSON.stringify({ source: 'youtube', videoId: 'abcdefghijk' }));
@@ -78,7 +79,7 @@ test('source adapters receive only their own input and verified account while me
   };
   const access = createSourceAccess({ drive, youtube });
   assert.deepEqual(access.availability, { drive: { configured: true }, youtube: { configured: true } });
-  assert.equal((await access.validate('alice', { fileId: 'drive-file' })).name, 'Drive video');
+  assert.equal((await access.validate('alice', { source: 'drive', fileId: 'drive-file' })).name, 'Drive video');
   assert.deepEqual(await access.validate('bob', { source: 'youtube', videoId: 'abcdefghijk' }), youtubeMetadata);
   assert.equal(await access.download('bob', { source: 'youtube', videoId: 'abcdefghijk' }, new AbortController().signal), download);
   assert.deepEqual(calls, ['drive/alice/drive-file', 'youtube/bob/abcdefghijk', 'youtube-download/bob/abcdefghijk']);
@@ -87,7 +88,7 @@ test('source adapters receive only their own input and verified account while me
 test('an unconfigured source fails before attempting another adapter', async () => {
   const access = createSourceAccess({});
   assert.deepEqual(access.availability, { drive: { configured: false }, youtube: { configured: false } });
-  for (const input of [{ fileId: 'video-id' }, { source: 'youtube' as const, videoId: 'abcdefghijk' }]) {
+  for (const input of [{ source: 'drive' as const, fileId: 'video-id' }, { source: 'youtube' as const, videoId: 'abcdefghijk' }]) {
     await assert.rejects(access.validate('alice', input), { status: 503, code: 'source_not_configured' });
     await assert.rejects(access.download('alice', input, new AbortController().signal), { status: 503, code: 'source_not_configured' });
   }

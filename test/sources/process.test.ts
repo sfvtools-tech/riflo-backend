@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { access } from 'node:fs/promises';
 import test from 'node:test';
-import { startSourceProcess } from '../../src/sources/process.js';
+import { spawnErrorCode, startSourceProcess } from '../../src/sources/process.js';
 
 const start = (script: string, options: { signal?: AbortSignal; timeoutMilliseconds?: number; maxOutputBytes?: number } = {}) => startSourceProcess({
   executable: process.execPath, args: ['-e', script], nodePath: process.execPath,
@@ -80,4 +80,35 @@ test('cancelling a source process terminates its child group, including a parent
     await reader.cancel().catch(() => undefined);
     await download.cleanup();
   }
+});
+
+test('stderr classification ignores warnings and transient HTTP 5xx/429 errors, and transient spawn errors stay retryable', async () => {
+  for (const stderr of [
+    'ERROR: unable to download video data: HTTP Error 503: Service Unavailable\n',
+    'ERROR: HTTP Error 429: Too Many Requests\n',
+    'WARNING: [youtube] Private video unavailable in region\nERROR: Socket timeout\n',
+  ]) {
+    const download = await start(`process.stderr.write(${JSON.stringify(stderr)});process.exitCode=1;`);
+    try {
+      await assert.rejects(download.finished, { code: 'source_process_failed', reason: null });
+    } finally { await download.cleanup(); }
+  }
+  const unavailable = await start('process.stderr.write("WARNING: ignore\\nERROR: [youtube] abc: Private video\\n");process.exitCode=1;');
+  try {
+    await assert.rejects(unavailable.finished, { code: 'source_process_failed', reason: 'unavailable' });
+  } finally { await unavailable.cleanup(); }
+  const unsupported = await start('process.stderr.write("ERROR: [youtube] abc: Requested format is not available\\n");process.exitCode=1;');
+  try {
+    await assert.rejects(unsupported.finished, { code: 'source_process_failed', reason: 'unsupported' });
+  } finally { await unsupported.cleanup(); }
+  const cleanExitWithWarning = await start('process.stdout.write("ok");process.stderr.write("WARNING: No supported JavaScript runtime\\n");');
+  try {
+    assert.equal(await new Response(cleanExitWithWarning.body).text(), 'ok');
+    await cleanExitWithWarning.finished;
+  } finally { await cleanExitWithWarning.cleanup(); }
+  assert.equal(spawnErrorCode(Object.assign(new Error('spawn EAGAIN'), { code: 'EAGAIN' })), 'source_process_failed');
+  assert.equal(spawnErrorCode(Object.assign(new Error('spawn EMFILE'), { code: 'EMFILE' })), 'source_process_failed');
+  assert.equal(spawnErrorCode(Object.assign(new Error('spawn ENOMEM'), { code: 'ENOMEM' })), 'source_process_failed');
+  assert.equal(spawnErrorCode(Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' })), 'source_process_unavailable');
+  assert.equal(spawnErrorCode(Object.assign(new Error('spawn EACCES'), { code: 'EACCES' })), 'source_process_unavailable');
 });

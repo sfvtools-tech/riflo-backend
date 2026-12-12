@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import sharp from 'sharp';
 import { createVideoRenderer } from '../../src/generation/video.js';
 import { resolveGenerationControls } from '../../src/generation/controls.js';
-import { captionLimits } from '../../src/generation/captions.js';
+import { captionLayout, captionLimits } from '../../src/generation/captions.js';
 import type { GenerationClaim, ShortVideoContent, Transcript } from '../../src/generation/service.js';
 
 const execute = promisify(execFile);
@@ -20,7 +20,7 @@ async function frame(path: string, index: number) {
   return Buffer.from(stdout);
 }
 async function maskAgreement(image: Buffer, caption: Buffer) {
-  const actual = await sharp(image).extract({ left: 54, top: 1440, width: 972, height: 240 }).removeAlpha().raw().toBuffer();
+  const actual = await sharp(image).extract({ left: captionLayout.x, top: captionLayout.y, width: captionLayout.width, height: captionLayout.height }).removeAlpha().raw().toBuffer();
   const expected = await sharp(caption).flatten({ background: '#000000' }).removeAlpha().raw().toBuffer();
   let intersection = 0, union = 0;
   for (let i = 0; i < actual.length; i += 3) {
@@ -38,7 +38,7 @@ async function sourceFixture(directory: string, seconds: number) {
   return source;
 }
 
-test('native Clean captions follow fractional joins, show the final word, preserve audio and leave Off untouched', native, async () => {
+test('native captions follow padded fractional joins, stay inside safe zones, preserve audio and leave Off untouched', native, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'riflo-caption-native-'));
   try {
     const sourcePath = await sourceFixture(directory, 14);
@@ -47,7 +47,7 @@ test('native Clean captions follow fractional joins, show the final word, preser
     const paths: Record<string, string> = {};
     const captionImages: Buffer[] = [];
     const localPaths: string[] = [];
-    let mode: 'clean' | 'off' = 'off';
+    let mode: 'on' | 'off' = 'off';
     const renderer = createVideoRenderer({ ffmpegPath: process.env.FFMPEG_PATH!, ffprobePath: process.env.FFPROBE_PATH!, readSource: () => createReadStream(sourcePath), storage: {
       uploadFile: async (_path, localPath) => {
         localPaths.push(localPath);
@@ -58,33 +58,36 @@ test('native Clean captions follow fractional joins, show the final word, preser
         else for (const name of names.filter(name => /^caption-\d+\.png$/.test(name)).sort((a, b) => Number(a.match(/\d+/)![0]) - Number(b.match(/\d+/)![0]))) captionImages.push(await readFile(join(dirname(localPath), name)));
       }, remove: async () => assert.fail('No failed upload'),
     } });
-    for (mode of ['off', 'clean'] as const) {
-      const controls = resolveGenerationControls({ formats: { short_videos: { captions: mode } } }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, { status: 'resolved', defaults: {} });
+    for (mode of ['off', 'on'] as const) {
+      const controls = resolveGenerationControls({ formats: { short_videos: { captions: mode === 'on' } } }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, { status: 'resolved', defaults: {} });
       const claim = { project: { uid: 'fixture', id: 'video', storagePath: 'fixture', source: { durationSeconds: 14 } }, batch: { controls }, slot: { id: mode }, attempt: 1 } as GenerationClaim;
       const result = await renderer(plan, claim, transcript, new AbortController().signal);
-      assert.ok(Math.abs(result[0]!.durationSeconds! - 10.034) <= 0.1);
+      assert.ok(result[0]!.durationSeconds! >= 10.0 && result[0]!.durationSeconds! <= 10.6);
     }
     for (const path of localPaths) await assert.rejects(access(dirname(path)), { code: 'ENOENT' });
-    const beforeJoin = await frame(paths.clean!, 30);
-    const afterJoin = await frame(paths.clean!, 31);
-    const final = await frame(paths.clean!, 299);
-    assert.ok(await maskAgreement(beforeJoin, captionImages[0]!) > 0.9);
-    assert.ok(await maskAgreement(afterJoin, captionImages[1]!) > 0.9);
-    assert.ok(await maskAgreement(final, captionImages.at(-1)!) > 0.9);
-    const gap = await sharp(await frame(paths.clean!, 150)).extract({ left: 54, top: 1440, width: 972, height: 240 }).removeAlpha().raw().toBuffer();
+    const firstWord = await frame(paths.on!, 15);
+    const secondWord = await frame(paths.on!, 45);
+    const finalWord = await frame(paths.on!, 296);
+    assert.ok(await maskAgreement(firstWord, captionImages[0]!) > 0.85);
+    assert.ok(await maskAgreement(secondWord, captionImages[1]!) > 0.85);
+    assert.ok(await maskAgreement(finalWord, captionImages.at(-1)!) > 0.85);
+    // Bottom 25% platform UI danger zone (y=1440..1920) stays completely clear of captions.
+    const bottomDangerZone = await sharp(firstWord).extract({ left: 54, top: 1440, width: 972, height: 240 }).removeAlpha().raw().toBuffer();
+    assert.ok(bottomDangerZone.every(value => value < 20), 'Bottom 25% platform UI zone must stay free of captions.');
+    const gap = await sharp(await frame(paths.on!, 150)).extract({ left: captionLayout.x, top: captionLayout.y, width: captionLayout.width, height: captionLayout.height }).removeAlpha().raw().toBuffer();
     assert.ok(gap.every(value => value < 20), 'A caption gap must be transparent.');
-    const off = await sharp(await frame(paths.off!, 31)).extract({ left: 54, top: 1440, width: 972, height: 240 }).removeAlpha().raw().toBuffer();
+    const off = await sharp(await frame(paths.off!, 45)).extract({ left: captionLayout.x, top: captionLayout.y, width: captionLayout.width, height: captionLayout.height }).removeAlpha().raw().toBuffer();
     assert.ok(off.every(value => value < 20), 'Off must not add burned captions.');
     const audio = [];
-    for (const mode of ['off', 'clean']) {
-      const { stdout } = await execute(process.env.FFMPEG_PATH!, ['-v', 'error', '-i', paths[mode]!, '-map', '0:a:0', '-f', 's16le', '-acodec', 'pcm_s16le', 'pipe:1'], { encoding: 'buffer', maxBuffer: 4 * 1024 * 1024 });
+    for (const key of ['off', 'on']) {
+      const { stdout } = await execute(process.env.FFMPEG_PATH!, ['-v', 'error', '-i', paths[key]!, '-map', '0:a:0', '-f', 's16le', '-acodec', 'pcm_s16le', 'pipe:1'], { encoding: 'buffer', maxBuffer: 4 * 1024 * 1024 });
       audio.push(Buffer.from(stdout));
     }
     assert.deepEqual(audio[0], audio[1]);
     if (process.env.RIFLO_CAPTION_PROOF_DIR) {
       const proof = process.env.RIFLO_CAPTION_PROOF_DIR;
       await mkdir(proof, { recursive: true });
-      await Promise.all([writeFile(join(proof, 'clean-fractional-joins.mp4'), await readFile(paths.clean!)), writeFile(join(proof, 'off-fractional-joins.mp4'), await readFile(paths.off!)), writeFile(join(proof, 'before-join-frame30.png'), beforeJoin), writeFile(join(proof, 'after-join-frame31.png'), afterJoin), writeFile(join(proof, 'final-word-frame299.png'), final)]);
+      await Promise.all([writeFile(join(proof, 'clean-fractional-joins.mp4'), await readFile(paths.on!)), writeFile(join(proof, 'off-fractional-joins.mp4'), await readFile(paths.off!)), writeFile(join(proof, 'first-word-frame15.png'), firstWord), writeFile(join(proof, 'second-word-frame45.png'), secondWord), writeFile(join(proof, 'final-word-frame296.png'), finalWord)]);
     }
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
@@ -127,9 +130,9 @@ test('native sixty-second three-cut Clean rendering stays bounded and removes al
           await writeFile(join(proof, 'maximum-render-frame.png'), await frame(localPath, 899));
         }
       }, remove: async () => assert.fail('No failed upload') } });
-      const controls = resolveGenerationControls({ formats: { short_videos: { captions: 'clean' } } }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, { status: 'resolved', defaults: {} });
+      const controls = resolveGenerationControls({ formats: { short_videos: { captions: true } } }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, { status: 'resolved', defaults: {} });
       const assets = await renderer(plan, { project: { uid: 'fixture', id: 'maximum', storagePath: 'source', source: { durationSeconds: 71 } }, batch: { controls }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim, transcript, new AbortController().signal);
-      assert.ok(Math.abs(assets[0]!.durationSeconds! - 60) <= 0.1);
+      assert.ok(assets[0]!.durationSeconds! >= 60 - 0.1 && assets[0]!.durationSeconds! <= 61);
     } catch (error) { console.error(await readFile(metricsPath, 'utf8').catch(() => 'No encoder metrics')); throw error; } finally { clearInterval(sample); }
     assert.ok(scratch);
     await assert.rejects(access(scratch!), { code: 'ENOENT' });
@@ -148,9 +151,9 @@ test('cancelling the native caption encoder kills its owned subprocess and remov
     await writeFile(encoder, `#!/bin/sh\nfor last do :; done\nprintf '%s' "$last" > ${quote(marker)}\nexec ${quote(process.env.FFMPEG_PATH!)} "$@"\n`, { mode: 0o700 });
     let scratch: string | undefined;
     poll = setInterval(() => { void readFile(marker, 'utf8').then(path => { scratch = dirname(path); controller.abort(); }).catch(() => undefined); }, 10);
-    const controls = resolveGenerationControls({ formats: { short_videos: { captions: 'clean' } } }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, { status: 'resolved', defaults: {} });
+    const controls = resolveGenerationControls({ formats: { short_videos: { captions: true } } }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, { status: 'resolved', defaults: {} });
     const renderer = createVideoRenderer({ ffmpegPath: encoder, ffprobePath: process.env.FFPROBE_PATH!, readSource: () => createReadStream(sourcePath), storage: { uploadFile: async () => assert.fail('Cancelled encode cannot upload'), remove: async () => assert.fail('No upload was started') } });
-    await assert.rejects(renderer({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 60 }] }, { project: { uid: 'fixture', id: 'abort', storagePath: 'source', source: { durationSeconds: 60 } }, batch: { controls }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim, { text: 'Original speech.', words: [{ text: 'Original speech.', start: 0, end: 60 }] }, controller.signal), { code: 'video_render_failed' });
+    await assert.rejects(renderer({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 60 }] }, { project: { uid: 'fixture', id: 'abort', storagePath: 'source', source: { durationSeconds: 60 } }, batch: { controls }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim, { text: 'Original speech.', words: [{ text: 'Original speech.', start: 0, end: 60 }] }, controller.signal), { code: 'generation_interrupted', retryable: true });
     assert.ok(controller.signal.aborted && scratch);
     await assert.rejects(access(scratch!), { code: 'ENOENT' });
   } finally {

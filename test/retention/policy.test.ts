@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveRetention, type RetentionContext, type RetentionPolicy } from '../../src/generation/retention.js';
+import { resolveRetention, retentionDeadline, sourceUnavailableReason, transcriptExpiry, type RetentionContext, type RetentionPolicy } from '../../src/generation/retention.js';
 
 const day = 86_400_000;
 const start = Date.parse('2026-10-01T00:00:00Z');
@@ -24,7 +24,7 @@ test('trial resources share the first initiation anchor, independently of import
 test('paid originals expire sixty days after successful import even through renewal', () => {
   const importedAt = start + 2 * day;
   const source = { kind: 'source' as const, expiresAt: start + 3 * day, importedAt, retention: paid(start + 3 * day) };
-  const renewed: RetentionContext = { uid, tenures: new Map([[tenure.id, { ...tenure, paidAccessEndsAt: start + 120 * day, revision: 2 }]]) };
+  const renewed: RetentionContext = { uid, promotion: null, tenures: new Map([[tenure.id, { ...tenure, paidAccessEndsAt: start + 120 * day, revision: 2 }]]) };
   for (const facts of [context, renewed]) {
     assert.equal(resolveRetention(source, importedAt + 60 * day - 1, facts).available, true);
     assert.equal(resolveRetention(source, importedAt + 60 * day, facts).available, false);
@@ -40,7 +40,7 @@ test('paid transcripts and outputs follow the actual paid end and contiguous ten
     assert.equal(resolveRetention(resource, expiry - 1, context).available, true);
     assert.equal(resolveRetention(resource, expiry, context).available, false);
     const extended = { ...tenure, paidAccessEndsAt: tenure.paidAccessEndsAt + 31 * day, revision: 2 };
-    assert.equal(resolveRetention(resource, start + 40 * day, { uid, tenures: new Map([[tenure.id, extended]]) }).expiresAt, expiry + 31 * day);
+    assert.equal(resolveRetention(resource, start + 40 * day, { uid, promotion: null, tenures: new Map([[tenure.id, extended]]) }).expiresAt, expiry + 31 * day);
   }
 });
 
@@ -57,11 +57,11 @@ test('reactivation extends a surviving archive through its retained tenure; a ne
   const resource = { kind: 'output' as const, retention: paid(start + day) };
   const archiveEnd = tenure.paidAccessEndsAt + 60 * day;
   const reactivated = { ...tenure, paidAccessEndsAt: archiveEnd + 31 * day, revision: 2 };
-  const survivingFacts = { uid, tenures: new Map([[tenure.id, reactivated]]) };
+  const survivingFacts: RetentionContext = { uid, promotion: null, tenures: new Map([[tenure.id, reactivated]]) };
   assert.equal(resolveRetention(resource, archiveEnd + day, survivingFacts).available, true);
   assert.equal(resolveRetention(resource, archiveEnd + day, survivingFacts).expiresAt, archiveEnd + 91 * day);
   const laterTenure = { ...tenure, id: 'new-tenure', startsAt: archiveEnd, paidAccessEndsAt: archiveEnd + 31 * day };
-  const expiredFacts = { uid, tenures: new Map([[tenure.id, tenure], [laterTenure.id, laterTenure]]) };
+  const expiredFacts: RetentionContext = { uid, promotion: null, tenures: new Map([[tenure.id, tenure], [laterTenure.id, laterTenure]]) };
   assert.equal(resolveRetention(resource, archiveEnd, expiredFacts).available, false);
   assert.equal(resolveRetention(resource, archiveEnd + day, expiredFacts).available, false);
   assert.equal(resolveRetention({ ...resource, retention: { ...resource.retention, deletedAt: archiveEnd - day } }, archiveEnd + day, survivingFacts).available, false);
@@ -142,7 +142,7 @@ test('nonfinite deadlines and malformed versioned metadata never authorize deliv
 
 test('missing and cross-owner tenure facts fail closed even with an unexpired stored promise', () => {
   const resource = { kind: 'output' as const, retention: paid(start + 200 * day) };
-  for (const facts of [undefined, { uid, tenures: new Map() }, { uid, tenures: new Map([[tenure.id, { ...tenure, uid: 'another-owner' }]]) }]) {
+  for (const facts of [undefined, { uid, promotion: null, tenures: new Map() }, { uid, promotion: null, tenures: new Map([[tenure.id, { ...tenure, uid: 'another-owner' }]]) }]) {
     const result = resolveRetention(resource, start + 2 * day, facts);
     assert.equal(result.available, false);
     assert.equal(result.valid, false);
@@ -151,11 +151,22 @@ test('missing and cross-owner tenure facts fail closed even with an unexpired st
 });
 
 test('unknown promotion history cannot expire trial content, while paid origins use their own tenure', () => {
-  const unknown = { uid, tenures: context.tenures };
+  const unknown: RetentionContext = { uid, promotion: undefined, tenures: context.tenures };
   for (const kind of ['source', 'transcript', 'output'] as const) {
     const resource = { kind, importedAt: start, retention: trial(start + 30 * day) };
     assert.equal(resolveRetention(resource, start + 40 * day, unknown).valid, false);
     assert.equal(resolveRetention(resource, start + 40 * day, context).valid, true);
   }
   assert.equal(resolveRetention({ kind: 'output', retention: paid(start + 91 * day) }, start + 40 * day, unknown).available, true);
+});
+
+test('retentionDeadline, transcriptExpiry and sourceUnavailableReason use retention facts without magic zeros or NaN', () => {
+  assert.equal(transcriptExpiry({ text: 'hi', words: [] }, context), null);
+  assert.equal(transcriptExpiry({ text: 'hi', words: [], retention: paid(start + day) }, context), tenure.paidAccessEndsAt + 60 * day);
+  assert.equal(retentionDeadline({ kind: 'output', retention: paid(start + day) }, context), tenure.paidAccessEndsAt + 60 * day);
+  const promoted: RetentionContext = { ...context, promotion: { at: start + 5 * day, tenureId: tenure.id } };
+  const project = { status: 'source_ready' as const, importedAt: start + day, sourceExpiresAt: start + 14 * day, sourceRetention: trial(start + 14 * day) };
+  assert.equal(sourceUnavailableReason(project, start + 20 * day, promoted), 'source_not_ready');
+  assert.equal(sourceUnavailableReason(project, start + 20 * day), 'requires_reimport');
+  assert.equal(sourceUnavailableReason({ ...project, sourceRetention: { ...project.sourceRetention, deletedAt: start + 2 * day } }, start + 3 * day, promoted), 'requires_reimport');
 });

@@ -28,7 +28,12 @@ test('exact origin preflight, errors and stream headers preserve bearer authenti
       assert.equal(response.headers.get('access-control-allow-origin'), null);
     }
     for (const headers of [{ 'Access-Control-Request-Method': 'PATCH' }, { 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'X-Evil' }] as Record<string, string>[]) {
-      assert.equal((await fetch(url, { method: 'OPTIONS', headers: { Origin: origin, ...headers } })).status, 403);
+      const denied = await fetch(url, { method: 'OPTIONS', headers: { Origin: origin, ...headers } });
+      assert.equal(denied.status, 403);
+      assert.equal(denied.headers.get('access-control-allow-origin'), null);
+      assert.equal(denied.headers.get('access-control-expose-headers'), null);
+      assert.match(denied.headers.get('content-type')!, /^application\/json/);
+      assert.equal((await denied.json() as any).error.code, 'cors_preflight_denied');
     }
     assert.equal(calls, 0);
     const missingToken = await fetch(url, { headers: { Origin: origin } });
@@ -39,7 +44,11 @@ test('exact origin preflight, errors and stream headers preserve bearer authenti
     assert.equal(stream.headers.get('access-control-allow-origin'), origin);
     assert.match(stream.headers.get('access-control-expose-headers')!, /Retry-After/);
     assert.equal(await stream.text(), 'data: {}\n\n');
-    assert.equal((await fetch(url)).status, 401);
+    const noOrigin = await fetch(url);
+    assert.equal(noOrigin.status, 401);
+    assert.equal(noOrigin.headers.get('vary'), 'Origin');
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
-  for (const value of ['*', 'http://example.com', 'https://example.com/', 'https://example.com/path']) assert.throws(() => withCors(() => {}, value));
+  for (const value of [',', ' , ', '*', 'http://example.com', 'https://example.com/', 'https://example.com/path', 'secret-invalid-origin']) {
+    assert.throws(() => withCors(() => {}, value), (error: unknown) => error instanceof Error && error.message === 'CORS_ALLOWED_ORIGINS must contain exact HTTPS origins.');
+  }
 });

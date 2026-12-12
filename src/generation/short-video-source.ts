@@ -16,6 +16,8 @@ export function transcriptWordSeparators(transcript: Transcript): string[] {
   return offset === source.length ? separators : transcript.words.map(() => ' ');
 }
 
+export const sentenceEndPattern = /[.!?。！？؟।॥]["'”’»」』】\])}]*$/u;
+
 // ASR punctuation is a conservative selection hint, not proof of a complete idea.
 // Abbreviations/ellipses can still split a thought; semantic review stays in the prompt.
 export function shortVideoSentences(transcript: Transcript) {
@@ -24,7 +26,7 @@ export function shortVideoSentences(transcript: Transcript) {
   let first = 0;
   for (let index = 0; index < transcript.words.length; index++) {
     const word = transcript.words[index]!;
-    const complete = /[.!?。！？؟।॥]["'”’»」』】\])}]*$/u.test(word.text);
+    const complete = sentenceEndPattern.test(word.text);
     if (!complete && index < transcript.words.length - 1) continue;
     const words = transcript.words.slice(first, index + 1);
     sentences.push({ start: words[0]!.start, end: word.end, text: words.map((word, position) => (position ? separators[first + position]! : '') + word.text).join(''), complete });

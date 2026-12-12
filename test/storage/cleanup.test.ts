@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
-import { cleanupFailure, cleanupOwner, cleanupRetry, runStorageCleanup as runUnverifiedCleanup, storageCleanupLimits } from '../../src/storage/cleanup.js';
+import { cleanupFailure, cleanupOwner, cleanupRetry, queueStorageCleanup, runStorageCleanup as runUnverifiedCleanup, storageCleanupLimits } from '../../src/storage/cleanup.js';
 import { sourceAttemptPaths } from '../../src/projects/source.js';
 
 const runStorageCleanup = (db: Firestore, storage: { remove(path: string): Promise<void> }, now: number) => runUnverifiedCleanup(db, storage, now, async () => true);
@@ -42,12 +42,16 @@ test('cleanup validates every supported source extension and rejects cross-owner
   assert.deepEqual(cleanupOwner(sourceAttemptPaths('alice', 'project', 1)), { uid: 'alice', projectId: 'project' });
   assert.deepEqual(cleanupOwner(['accounts/alice/projects/project/outputs/slot/attempt-1/slide-5.png']), { uid: 'alice', projectId: 'project' });
   assert.deepEqual(cleanupOwner(['accounts/alice/projects/project/outputs/slot/attempt-1/slide-10.png']), { uid: 'alice', projectId: 'project' });
-  assert.equal(cleanupOwner(['accounts/alice/projects/project/outputs/slot/attempt-1/slide-11.png']), undefined);
-  for (const paths of [[], [path(1), path(1).replace('alice', 'bob')], ['drive/file'], [path(0)], [path(1).replace('alice', '..')], [path(1), null]]) assert.equal(cleanupOwner(paths), undefined);
+  assert.deepEqual(cleanupOwner(['accounts/alice/projects/project/outputs/slot/attempt-1/slide-11.png']), { uid: 'alice', projectId: 'project' });
+  for (const paths of [[], [path(1), path(1).replace('alice', 'bob')], ['drive/file'], [path(0)], [path(1).replace('alice', '..')], ['accounts/alice/projects/project/outputs/./attempt-1/clip.mp4'], ['accounts/alice/projects/project/outputs/../attempt-1/clip.mp4'], [path(1), null]]) assert.equal(cleanupOwner(paths), undefined);
   assert.equal(cleanupFailure({ code: 403 }).quarantine, true);
+  assert.equal(cleanupFailure({ code: 401 }).quarantine, false);
   assert.equal(cleanupFailure({ code: 503 }).quarantine, false);
   assert.equal(cleanupRetry(1), 1_000);
   assert.equal(cleanupRetry(100), storageCleanupLimits.maxRetryMilliseconds);
+  let queued: Record<string, unknown> | undefined;
+  queueStorageCleanup({ set: (_ref, data) => { queued = data; } }, {} as any, [path(1)], 42);
+  assert.equal('deletionClaimed' in queued!, false);
 });
 
 test('legacy manifests are scheduled, malformed manifests quarantined, successful empty fences acknowledged', async () => {
@@ -57,6 +61,7 @@ test('legacy manifests are scheduled, malformed manifests quarantined, successfu
   assert.deepEqual(removed, [path(1)]);
   assert.equal(rows.has('legacy'), false);
   assert.equal(rows.get('invalid')!.status, 'quarantined');
+  assert.equal(rows.get('invalid')!.quarantinedAt, 10);
   assert.equal(rows.get('invalid')!.nextCheckAt, undefined);
 });
 
@@ -67,6 +72,7 @@ test('failures back off without starving later tasks; permission holds quarantin
   await runStorageCleanup(db, storage, 100);
   assert.equal(rows.get('a')!.nextCheckAt, 1100);
   assert.equal(rows.get('b')!.status, 'quarantined');
+  assert.equal(rows.get('b')!.quarantinedAt, 100);
   assert.equal(rows.has('c'), false);
   await runStorageCleanup(db, storage, 101);
   assert.equal(removed.length, 3);
@@ -111,6 +117,7 @@ test('path ownership alone never authorizes deletion, including merged new marke
   const { db, rows } = fixture({ a: { paths: [path(1)], nextCheckAt: 0, deletionClaimed: true } });
   await runUnverifiedCleanup(db, { remove: async () => { throw Error('must not delete'); } }, 1);
   assert.equal(rows.get('a')!.status, 'quarantined');
+  assert.equal(rows.get('a')!.quarantinedAt, 1);
   assert.equal(rows.get('a')!.lastErrorCode, 'unverified_deletion');
 });
 
@@ -136,6 +143,7 @@ test('more than a page of active leases move to their lease deadline; nonfinite 
   for (let pass = 0; pass < 4; pass++) await runStorageCleanup(db, { remove: async value => { removed.push(value); } }, 10);
   assert.deepEqual(removed, [path(2)]);
   assert.equal(rows.get('invalid')!.status, 'quarantined');
+  assert.equal(rows.get('invalid')!.quarantinedAt, 10);
   assert.equal(rows.get('invalid')!.nextCheckAt, undefined);
   assert.ok([...rows.entries()].filter(([id]) => id.startsWith('a-')).every(([, row]) => row.nextCheckAt === 1000));
 });
@@ -153,4 +161,53 @@ test('a missing bucket or failed fence PUT returning 404 cannot acknowledge a ma
   await runStorageCleanup(db, { remove: async () => { calls++; } }, 1001);
   assert.equal(calls, 2);
   assert.equal(rows.has('task'), false, 'only the successful empty fence save acknowledges retirement');
+});
+
+test('runStorageCleanup stops promptly on AbortSignal without dropping remaining paths', async () => {
+  const { db, rows } = fixture({
+    first: { paths: [path(1), path(2), path(3)], nextCheckAt: 0 },
+    second: { paths: [path(4)], nextCheckAt: 0 },
+  });
+  const preAborted = new AbortController();
+  preAborted.abort();
+  const removed: string[] = [];
+  await runUnverifiedCleanup(db, { remove: async value => { removed.push(value); } }, 10, async () => true, { signal: preAborted.signal });
+  assert.equal(removed.length, 0);
+
+  const controller = new AbortController();
+  await runUnverifiedCleanup(db, {
+    remove: async value => {
+      removed.push(value);
+      controller.abort();
+    },
+  }, 10, async () => true, { signal: controller.signal });
+  assert.deepEqual(removed, [path(1)]);
+  assert.equal(rows.has('first'), true);
+  assert.equal(rows.get('first')!.nextPath, 1);
+  assert.equal(rows.get('first')!.claimId, undefined);
+  assert.equal(rows.get('first')!.nextCheckAt, 10);
+  assert.equal(rows.has('second'), true);
+});
+
+test('cleanup.quarantined logs include the manifest id as projectId and only fire after commit', async context => {
+  const logged: Array<Record<string, unknown>> = [];
+  context.mock.method(console, 'error', (_prefix: string, payload: string) => {
+    logged.push(JSON.parse(payload) as Record<string, unknown>);
+  });
+  const { db } = fixture({ 'proj-123-deleted': { paths: ['upstream/bad'], nextCheckAt: 0 } });
+  await runStorageCleanup(db, { remove: async () => {} }, 10);
+  assert.ok(logged.some(entry => entry.event === 'cleanup.quarantined' && entry.projectId === 'proj-123-deleted' && entry.code === 'invalid_manifest'));
+
+  logged.length = 0;
+  const { db: failingDb } = fixture({ 'proj-uncommitted': { paths: ['upstream/bad'], nextCheckAt: 0 } });
+  (failingDb as unknown as { runTransaction: () => Promise<never> }).runTransaction = async () => { throw new Error('tx_aborted'); };
+  await assert.rejects(runStorageCleanup(failingDb, { remove: async () => {} }, 10), /tx_aborted/);
+  assert.equal(logged.length, 0);
+});
+
+test('runStorageCleanup reads dynamic clock functions across long sweeps', async () => {
+  let clock = 100;
+  const { db, rows } = fixture({ a: { paths: [path(1)], nextCheckAt: 0 } });
+  await runUnverifiedCleanup(db, { remove: async () => { clock = 5000; throw { code: 503 }; } }, () => clock, async () => true);
+  assert.equal(rows.get('a')!.nextCheckAt, 6000);
 });

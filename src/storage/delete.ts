@@ -1,20 +1,23 @@
 import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import type { Worker, Transferable } from 'node:worker_threads';
-import { createStorageThread } from './thread.js';
+import { clearStorageReadContexts, createStorageThread, decodeWorkerFailure, registerStorageReadContext, storageAborted, storageFailure, storageWorkerEntry, type StorageBucket, type StorageIORequest, type StorageIOResponse } from './thread.js';
 import { disposeStorageReads } from './read.js';
 import { applicationDefault, type App } from 'firebase-admin/app';
 import { getStorage } from 'firebase-admin/storage';
 import { storageCleanupLimits } from './cleanup.js';
 
-type Bucket = ReturnType<ReturnType<typeof getStorage>['bucket']>;
-const uploadLanes = new WeakMap<Bucket['storage'], Map<string, StorageIOWorker>>();
-const deletionLanes = new WeakMap<Bucket['storage'], Map<string, StorageIOWorker>>();
+type BucketEntry = { deletion: StorageIOWorker; upload: StorageIOWorker };
+const bucketEntries = new WeakMap<StorageBucket['storage'], Map<string, BucketEntry>>();
+const activeBucketMaps = new Set<Map<string, BucketEntry>>();
 const lanes = new Set<StorageIOWorker>();
-const readContexts = new WeakMap<Bucket['storage'], Map<string, { projectId: string; bucketName: string }>>();
-const failure = (code: string | number) => Object.assign(new Error(String(code)), { code });
-const aborted = () => Object.assign(new Error('Storage upload aborted.'), { name: 'AbortError', code: 'ABORT_ERR' });
-type Operation = { op: 'fence' | 'upload'; path: string; body?: unknown; localPath?: string; metadata?: Record<string, unknown> };
+type UploadRequest = Extract<StorageIORequest, { op: 'upload' }>;
+
+function bucketEntry(bucket: StorageBucket): BucketEntry {
+  const entry = bucketEntries.get(bucket.storage)?.get(bucket.name);
+  if (!entry) throw storageFailure('unsupported_cleanup_credentials');
+  return entry;
+}
 
 /** One SDK/auth environment per lane; termination cancels authentication and transfer I/O. */
 export class StorageIOWorker {
@@ -24,23 +27,23 @@ export class StorageIOWorker {
   private closed = false;
   private cancel?: () => Promise<void>;
   private requestId = 0;
-  constructor(private config: Record<string, unknown>, private entry = new URL(`./io-worker.${import.meta.url.endsWith('.ts') ? 'ts' : 'js'}`, import.meta.url)) {}
+  constructor(private config: Record<string, unknown>, private entry = storageWorkerEntry('io-worker')) {}
 
   remove(path: string, milliseconds = storageCleanupLimits.requestMilliseconds as number): Promise<void> {
     return this.schedule({ op: 'fence', path }, milliseconds);
   }
 
-  upload(operation: Omit<Operation, 'op'>, signal: AbortSignal, transfers: Transferable[] = [], onProgress?: (bytes: number) => void) {
-    return this.schedule({ ...operation, op: 'upload' }, undefined, signal, transfers, onProgress);
+  upload(operation: UploadRequest, signal: AbortSignal, transfers: Transferable[] = [], onProgress?: (bytes: number) => void) {
+    return this.schedule(operation, undefined, signal, transfers, onProgress);
   }
 
-  private schedule(operation: Operation, milliseconds?: number, signal?: AbortSignal, transfers: Transferable[] = [], onProgress?: (bytes: number) => void): Promise<void> {
+  private schedule(operation: StorageIORequest, milliseconds?: number, signal?: AbortSignal, transfers: Transferable[] = [], onProgress?: (bytes: number) => void): Promise<void> {
     const limit = operation.op === 'upload' ? 1 : storageCleanupLimits.pageSize;
-    if (this.closed || this.pending >= limit) return Promise.reject(failure('storage_cleanup_busy'));
-    if (signal?.aborted) return Promise.reject(aborted());
+    if (this.closed || this.pending >= limit) return Promise.reject(storageFailure('storage_cleanup_busy'));
+    if (signal?.aborted) return Promise.reject(storageAborted('Storage upload aborted.'));
     this.pending++;
-    const result = this.tail.then(() => this.run(operation, milliseconds, signal, transfers, onProgress));
-    this.tail = result.catch(() => {}).finally(() => { this.pending--; });
+    const result = this.tail.then(() => this.run(operation, milliseconds, signal, transfers, onProgress)).finally(() => { this.pending--; });
+    this.tail = result.catch(() => {});
     return result;
   }
 
@@ -48,10 +51,10 @@ export class StorageIOWorker {
     return createStorageThread({ rifloStorageIO: true, ...this.config }, this.entry);
   }
 
-  private run(operation: Operation, milliseconds?: number, signal?: AbortSignal, transfers: Transferable[] = [], onProgress?: (bytes: number) => void): Promise<void> {
-    if (this.closed) return Promise.reject(failure('storage_cleanup_closed'));
-    if (signal?.aborted) return Promise.reject(aborted());
-    if (milliseconds !== undefined && (!Number.isFinite(milliseconds) || milliseconds <= 0)) return Promise.reject(failure('invalid_storage_timeout'));
+  private run(operation: StorageIORequest, milliseconds?: number, signal?: AbortSignal, transfers: Transferable[] = [], onProgress?: (bytes: number) => void): Promise<void> {
+    if (this.closed) return Promise.reject(storageFailure('storage_cleanup_closed'));
+    if (signal?.aborted) return Promise.reject(storageAborted('Storage upload aborted.'));
+    if (milliseconds !== undefined && (!Number.isFinite(milliseconds) || milliseconds <= 0)) return Promise.reject(storageFailure('invalid_storage_timeout'));
     if (!this.worker) {
       this.worker = this.createWorker();
       const created = this.worker;
@@ -77,21 +80,24 @@ export class StorageIOWorker {
         if (error) reject(error); else resolve();
       };
       const message = (value: unknown) => {
-        const result = value as { id?: unknown; ok?: unknown; code?: unknown; numericCode?: unknown; transferredBytes?: unknown } | null;
+        const result = value as Partial<StorageIOResponse> & { id?: unknown; ok?: unknown; code?: unknown; numericCode?: unknown; transferredBytes?: unknown } | null;
         if (result?.id !== id) return;
         if (typeof result.transferredBytes === 'number' && Number.isSafeInteger(result.transferredBytes) && result.transferredBytes >= 0) { onProgress?.(result.transferredBytes); return; }
         if (result.ok === true) void finish();
-        else if (result.ok === false && typeof result.code === 'string' && /^[a-zA-Z0-9_/-]{1,60}$/.test(result.code)) void finish(failure(result.numericCode === true && /^\d+$/.test(result.code) ? Number(result.code) : result.code));
+        else if (result.ok === false) {
+          const error = decodeWorkerFailure(result.code, result.numericCode);
+          void finish(error ?? storageFailure('storage_io_failed'));
+        }
       };
-      const errored = () => { void finish(failure('storage_cleanup_worker_failed'), true); };
-      const exited = () => { void finish(failure('storage_cleanup_worker_exited'), true); };
-      const timer = milliseconds === undefined ? undefined : setTimeout(() => { void finish(failure('storage_cleanup_timeout'), true); }, milliseconds);
-      const onAbort = () => { void finish(aborted(), true); };
+      const errored = () => { void finish(storageFailure('storage_cleanup_worker_failed'), true); };
+      const exited = () => { void finish(storageFailure('storage_cleanup_worker_exited'), true); };
+      const timer = milliseconds === undefined ? undefined : setTimeout(() => { void finish(storageFailure('storage_cleanup_timeout'), true); }, milliseconds);
+      const onAbort = () => { void finish(storageAborted('Storage upload aborted.'), true); };
       signal?.addEventListener('abort', onAbort, { once: true });
-      this.cancel = () => finish(failure('storage_cleanup_closed'), true);
+      this.cancel = () => finish(storageFailure('storage_cleanup_closed'), true);
       worker.on('message', message); worker.once('error', errored); worker.once('exit', exited);
       try { worker.postMessage({ id, ...operation }, transfers); }
-      catch { void finish(failure('invalid_storage_operation'), true); }
+      catch { void finish(storageFailure('invalid_storage_operation'), true); }
     });
   }
 
@@ -103,55 +109,43 @@ export class StorageIOWorker {
   }
 }
 
-export { StorageIOWorker as StorageDeletionWorker };
-
 export function boundedStorageBucket(app: App, bucketName: string) {
   // Firebase composition uses ADC. Never replace a custom credential's identity.
-  if (app.options.credential?.constructor !== applicationDefault().constructor || !app.options.projectId) throw failure('unsupported_cleanup_credentials');
+  if (app.options.credential?.constructor !== applicationDefault().constructor || !app.options.projectId) throw storageFailure('unsupported_cleanup_credentials');
   const bucket = getStorage(app).bucket(bucketName);
   const canonicalName = bucket.name;
-  let reads = readContexts.get(bucket.storage);
-  if (!reads) { reads = new Map(); readContexts.set(bucket.storage, reads); }
-  reads.set(canonicalName, { projectId: app.options.projectId, bucketName: canonicalName });
-  let buckets = deletionLanes.get(bucket.storage);
-  if (!buckets) { buckets = new Map(); deletionLanes.set(bucket.storage, buckets); }
-  if (!buckets.has(canonicalName)) {
-    const lane = new StorageIOWorker({ projectId: app.options.projectId, bucketName: canonicalName });
-    buckets.set(canonicalName, lane); lanes.add(lane);
-    let uploads = uploadLanes.get(bucket.storage);
-    if (!uploads) { uploads = new Map(); uploadLanes.set(bucket.storage, uploads); }
-    const upload = new StorageIOWorker({ projectId: app.options.projectId, bucketName: canonicalName });
-    uploads.set(canonicalName, upload); lanes.add(upload);
+  let entries = bucketEntries.get(bucket.storage);
+  if (!entries) { entries = new Map(); bucketEntries.set(bucket.storage, entries); }
+  activeBucketMaps.add(entries);
+  const context = { projectId: app.options.projectId, bucketName: canonicalName };
+  registerStorageReadContext(bucket, context);
+  if (!entries.has(canonicalName)) {
+    const deletion = new StorageIOWorker(context);
+    const upload = new StorageIOWorker(context);
+    entries.set(canonicalName, { deletion, upload });
+    lanes.add(deletion);
+    lanes.add(upload);
   }
   return bucket;
 }
 
-export function storageReadContext(bucket: Bucket) {
-  const context = readContexts.get(bucket.storage)?.get(bucket.name);
-  if (!context) throw failure('unsupported_cleanup_credentials');
-  return context;
-}
-
 /** Remove private payload while retaining a live, empty barrier against late create-only uploads. */
-export async function deleteStorageObject(bucket: Bucket, path: string, milliseconds: number = storageCleanupLimits.requestMilliseconds) {
-  const lane = deletionLanes.get(bucket.storage)?.get(bucket.name);
-  if (!lane) throw failure('unsupported_cleanup_credentials');
-  await lane.remove(path, milliseconds);
+export async function deleteStorageObject(bucket: StorageBucket, path: string, milliseconds: number = storageCleanupLimits.requestMilliseconds) {
+  await bucketEntry(bucket).deletion.remove(path, milliseconds);
 }
 
 /** Upload clocks come from the already accepted work signal, independently of cleanup. */
-export async function uploadStorageObject(bucket: Bucket, path: string, source: Readable | Uint8Array | { localPath: string }, metadata: Record<string, unknown>, signal: AbortSignal, onProgress?: (bytes: number) => void) {
-  const lane = uploadLanes.get(bucket.storage)?.get(bucket.name);
-  if (!lane) throw failure('unsupported_cleanup_credentials');
-  let operation: Omit<Operation, 'op'>;
+export async function uploadStorageObject(bucket: StorageBucket, path: string, source: Readable | Uint8Array | { localPath: string }, metadata: Record<string, unknown>, signal: AbortSignal, onProgress?: (bytes: number) => void) {
+  const lane = bucketEntry(bucket).upload;
+  let operation: UploadRequest;
   const transfers: Transferable[] = [];
   if (source instanceof Readable) {
     const stream = Readable.toWeb(source, { strategy: { highWaterMark: 65_536, size: chunk => chunk.byteLength } });
-    operation = { path, body: stream, metadata }; transfers.push(stream);
+    operation = { op: 'upload', path, body: stream, metadata }; transfers.push(stream);
   } else if (source instanceof Uint8Array) {
     const bytes = new Uint8Array(source);
-    operation = { path, body: bytes, metadata }; transfers.push(bytes.buffer);
-  } else operation = { path, localPath: source.localPath, metadata };
+    operation = { op: 'upload', path, body: bytes, metadata }; transfers.push(bytes.buffer);
+  } else operation = { op: 'upload', path, localPath: source.localPath, metadata };
   const destroy = () => { if (source instanceof Readable) source.destroy(); };
   signal.addEventListener('abort', destroy, { once: true });
   try { await lane.upload(operation, signal, transfers, onProgress); }
@@ -162,6 +156,10 @@ export async function uploadStorageObject(bucket: Bucket, path: string, source: 
 }
 
 export async function disposeStorageDeletions() {
-  await Promise.all([disposeStorageReads(), ...[...lanes].map(lane => lane.dispose())]);
+  const toDispose = [...lanes];
   lanes.clear();
+  for (const entries of activeBucketMaps) entries.clear();
+  activeBucketMaps.clear();
+  clearStorageReadContexts();
+  await Promise.all([disposeStorageReads(), ...toDispose.map(lane => lane.dispose())]);
 }

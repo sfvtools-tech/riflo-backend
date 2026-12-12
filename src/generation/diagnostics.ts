@@ -26,3 +26,6 @@ export function safeValidationIssue(value: unknown): ValidationIssue | undefined
     return safe;
   } catch { return undefined; }
 }
+
+export const readValidationIssue = (owner: unknown): ValidationIssue | undefined =>
+  owner && typeof owner === 'object' ? safeValidationIssue(Object.getOwnPropertyDescriptor(owner, 'validation')?.value) : undefined;

@@ -1,4 +1,5 @@
 import { ProjectError } from '../../src/projects/service.js';
+import { HttpError } from '../../src/shared/id.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createGenerationWorker } from '../../src/generation/worker.js';
@@ -167,7 +168,7 @@ for (const scenario of ['transport', 'validation', 'render', 'before_request', '
     assert.ok(failed);
     if (scenario === 'before_request') {
       assert.equal(invoked, undefined);
-      assert.equal(failed.model, 'unknown');
+      assert.equal(failed.model, null);
       assert.equal(failed.promptVersion, null);
     } else if (scenario === 'transcription') {
       assert.equal(invoked!.promptVersion, null);
@@ -289,4 +290,200 @@ test('worker preserves retention authority failures without retrying', async () 
   await createGenerationWorker({ store, providers: {} as GenerationProviders, now: () => 1000 }).runOnce();
   assert.equal(failed?.code, 'retention_unavailable');
   assert.equal(failed?.retryable, false);
+});
+
+test('worker retries transient 503 HttpErrors, respects non-retryable config codes, threads cleanup signal, and bounds previousOutputs', async () => {
+  const genErr = new GenerationError(429, 'rate_limited', 'Slow down.', true, unknownUsage(), 12);
+  assert.ok(genErr instanceof HttpError);
+  assert.equal(genErr instanceof ProjectError, false);
+  assert.equal(genErr.retryAfterSeconds, 12);
+  assert.equal(genErr.retryable, true);
+
+  const claim = { project: { id: 'project', uid: 'alice' }, batch: { deadline: 10000 }, stage: 'generate', slot: { id: 'output', feature: 'x_posts' } } as GenerationClaim;
+  let failed: Parameters<GenerationStore['fail']>[1] | undefined;
+  let observedLimit: number | undefined;
+  let observedSignal: AbortSignal | undefined;
+  let transcriptError: Error | undefined;
+  const store = {
+    claim: async () => claim,
+    transcript: async () => {
+      if (transcriptError) throw transcriptError;
+      return { text: 'Source', words: [] };
+    },
+    outputs: async (_uid: string, _projectId: string, _now: number, _feature?: GeneratedOutput['feature'], limit?: number) => {
+      observedLimit = limit;
+      return [];
+    },
+    saveOutput: async () => true,
+    fail: async (_claim: GenerationClaim, failure: Parameters<GenerationStore['fail']>[1]) => { failed = failure; return true; },
+    cleanup: async (_now: number, signal?: AbortSignal) => { observedSignal = signal; },
+  } as unknown as GenerationStore;
+  const providers: GenerationProviders = {
+    transcribe: async () => { throw new Error('unused'); },
+    generate: async () => ({ value: 'Post', usage: unknownUsage(), provider: 'fixture', model: 'fixture', promptVersion: null, rates: null }),
+  };
+  const worker = createGenerationWorker({ store, providers, now: () => 1000 });
+
+  await worker.runOnce();
+  assert.equal(observedLimit, 50);
+
+  transcriptError = new HttpError(503, 'service_unavailable', 'Transient outage.');
+  await worker.runOnce();
+  assert.equal(failed?.code, 'service_unavailable');
+  assert.equal(failed?.retryable, true);
+
+  transcriptError = new HttpError(503, 'source_not_configured', 'Missing config.');
+  await worker.runOnce();
+  assert.equal(failed?.code, 'source_not_configured');
+  assert.equal(failed?.retryable, false);
+
+  transcriptError = new HttpError(502, 'invalid_generation_controls', 'Bad controls.');
+  await worker.runOnce();
+  assert.equal(failed?.code, 'invalid_generation_controls');
+  assert.equal(failed?.retryable, false);
+
+  const controller = new AbortController();
+  await worker.cleanup(controller.signal);
+  assert.equal(observedSignal, controller.signal);
+});
+
+for (const scenario of ['shutdown', 'timeout', 'lease-lost'] as const) {
+  test(`worker distinguishes ${scenario} between LLM completion and render`, async context => {
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    const shutdown = new AbortController();
+    let clock = 1000;
+    let failed: Parameters<GenerationStore['fail']>[1] | undefined;
+    const claim = {
+      project: { uid: 'worker-fixture', id: 'project', sourceExpiresAt: 10000, source: { durationSeconds: 60 } },
+      batch: { deadline: 10000, selection: { carousels: 1 } },
+      stage: 'generate', slot: { id: 'output', feature: 'carousels' },
+    } as GenerationClaim;
+    const store = {
+      claim: async () => claim,
+      transcript: async () => ({ text: 'Source', words: [] }),
+      outputs: async () => [],
+      renew: async () => scenario !== 'lease-lost',
+      fail: async (_claim: GenerationClaim, failure: Parameters<GenerationStore['fail']>[1]) => { failed = failure; return true; },
+    } as unknown as GenerationStore;
+    const providers = {
+      transcribe: async () => { throw new Error('unused'); },
+      generate: async () => {
+        if (scenario === 'shutdown') shutdown.abort();
+        if (scenario === 'timeout') { clock = 1500; context.mock.timers.tick(500); }
+        return { value: { status: 'ok', slides: [] }, usage: { ...unknownUsage(), inputTokens: 10, outputTokens: 5 }, provider: 'anthropic', model: 'fixture', promptVersion: null, rates: null };
+      },
+    } as GenerationProviders;
+    const worker = createGenerationWorker({ store, providers, now: () => clock, stageTimeoutMilliseconds: 500, renderCarousel: async () => assert.fail('must not render') });
+    await worker.runOnce(shutdown.signal);
+    assert.equal(failed?.code, scenario === 'shutdown' ? 'worker_shutdown' : scenario === 'timeout' ? 'generation_interrupted' : 'stale_generation');
+    assert.equal(failed?.retryable, scenario !== 'lease-lost');
+    assert.equal(failed?.usage.inputTokens, 10);
+  });
+}
+
+test('short_videos render gets its own renderTimeoutMilliseconds budget while still honoring render and batch deadlines', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  const videoAsset = { id: 'clip', storagePath: 'clip.mp4', contentType: 'video/mp4' as const, bytes: 10, width: 1080, height: 1920, durationSeconds: 15 };
+
+  // 1) Render outlasts stageTimeoutMilliseconds (100ms) and succeeds inside renderTimeoutMilliseconds.short_videos (400ms).
+  {
+    let clock = 1000;
+    let saved = false;
+    let finishRender!: () => void;
+    let renderStarted!: () => void;
+    const started = new Promise<void>(resolve => { renderStarted = resolve; });
+    const claim = {
+      project: { uid: 'alice', id: 'project', sourceExpiresAt: 5000, source: { durationSeconds: 60 } },
+      batch: { deadline: 5000, selection: { x_posts: 0, linkedin_posts: 0, short_videos: 1 } },
+      stage: 'generate', slot: { id: 'video-1', feature: 'short_videos' }, transcriptExpiresAt: 5000,
+    } as GenerationClaim;
+    const store = {
+      claim: async () => claim,
+      transcript: async () => ({ text: 'Source', words: [] }),
+      outputs: async () => [],
+      renew: async () => true,
+      saveOutput: async () => { saved = true; return true; },
+      fail: async () => assert.fail('Render within renderTimeoutMilliseconds must not fail.'),
+    } as unknown as GenerationStore;
+    const providers = {
+      transcribe: async () => { throw new Error('unused'); },
+      generate: async () => {
+        clock += 80;
+        context.mock.timers.tick(80);
+        return { value: { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 15 }] }, usage: unknownUsage(), provider: 'anthropic', model: 'fixture', promptVersion: null, rates: null };
+      },
+    } as GenerationProviders;
+    const worker = createGenerationWorker({
+      store, providers, now: () => clock, stageTimeoutMilliseconds: 100, renderTimeoutMilliseconds: { short_videos: 400 },
+      renderVideo: async (_plan, _claim, _transcript, signal) => {
+        renderStarted();
+        await new Promise<void>((resolve, reject) => {
+          finishRender = resolve;
+          signal.addEventListener('abort', () => reject(new Error('Aborted prematurely.')), { once: true });
+        });
+        assert.equal(signal.aborted, false);
+        return [videoAsset];
+      },
+    });
+    const run = worker.runOnce();
+    await started;
+    // Advance well past original stageTimeoutMilliseconds (100ms) while staying within renderTimeoutMilliseconds (400ms).
+    clock += 250;
+    context.mock.timers.tick(250);
+    await flush();
+    finishRender();
+    assert.equal(await run, true);
+    assert.equal(saved, true);
+  }
+
+  // 2) Render still aborts when either renderTimeoutMilliseconds or batch.deadline expires.
+  for (const scenario of ['render-timeout', 'batch-deadline'] as const) {
+    let clock = 1000;
+    let renderSignal!: AbortSignal;
+    let renderStarted!: () => void;
+    let failed: Parameters<GenerationStore['fail']>[1] | undefined;
+    const started = new Promise<void>(resolve => { renderStarted = resolve; });
+    const claim = {
+      project: { uid: 'alice', id: 'project', sourceExpiresAt: 5000, source: { durationSeconds: 60 } },
+      batch: { deadline: scenario === 'batch-deadline' ? 1250 : 5000, selection: { x_posts: 0, linkedin_posts: 0, short_videos: 1 } },
+      stage: 'generate', slot: { id: 'video-1', feature: 'short_videos' }, transcriptExpiresAt: 5000,
+    } as GenerationClaim;
+    const store = {
+      claim: async () => claim,
+      transcript: async () => ({ text: 'Source', words: [] }),
+      outputs: async () => [],
+      renew: async () => true,
+      fail: async (_claim: GenerationClaim, failure: Parameters<GenerationStore['fail']>[1]) => { failed = failure; return true; },
+    } as unknown as GenerationStore;
+    const providers = {
+      transcribe: async () => { throw new Error('unused'); },
+      generate: async () => {
+        clock += 50;
+        context.mock.timers.tick(50);
+        return { value: { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 15 }] }, usage: unknownUsage(), provider: 'anthropic', model: 'fixture', promptVersion: null, rates: null };
+      },
+    } as GenerationProviders;
+    const worker = createGenerationWorker({
+      store, providers, now: () => clock, stageTimeoutMilliseconds: 100, renderTimeoutMilliseconds: { short_videos: 400 },
+      renderVideo: async (_plan, _claim, _transcript, signal) => {
+        renderSignal = signal;
+        renderStarted();
+        return new Promise<never>((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('Aborted at deadline.')), { once: true }));
+      },
+    });
+    const run = worker.runOnce();
+    await started;
+    const limit = scenario === 'batch-deadline' ? 200 : 400;
+    clock += limit - 1;
+    context.mock.timers.tick(limit - 1);
+    await flush();
+    assert.equal(renderSignal.aborted, false);
+    clock += 1;
+    context.mock.timers.tick(1);
+    await flush();
+    assert.equal(renderSignal.aborted, true);
+    assert.equal(await run, true);
+    assert.equal(failed?.code, 'generation_interrupted');
+  }
 });

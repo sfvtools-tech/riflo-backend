@@ -28,7 +28,8 @@ test('all trial preparation and generation/transcription admission routes enforc
     for (const [path, body] of [ ['/v1/sources/youtube/validate', { url: 'https://youtu.be/abcdefghijk' }], ['/v1/drive/files/validate', { fileId: 'fixture' }], ['/v1/drive/picker-session', undefined], ['/v1/drive/connection/authorize', {}], ['/v1/projects/project/generate', { outputs: { x_posts: 1 } }], ['/v1/projects/project/retry-transcription', {}] ] as const) {
       const response = await request(path, body);
       assert.equal(response.status, 429, path); assert.equal(response.headers.get('Retry-After'), '37');
-      assert.deepEqual((await response.json()).error, { code: 'trial_rate_limited', message: 'Wait for the trial request window.', retryAfterSeconds: 37 });
+      const idempotent = path.startsWith('/v1/projects/');
+      assert.deepEqual((await response.json()).error, { code: 'trial_rate_limited', message: 'Wait for the trial request window.', retryAfterSeconds: 37, ...(idempotent ? { idempotencyNotCommitted: true } : {}) });
     }
   });
   assert.deepEqual(kinds, [true, true, true, true, false, false]);

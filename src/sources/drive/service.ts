@@ -1,12 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { HttpError } from '../../shared/id.js';
 
 export const driveScope = 'https://www.googleapis.com/auth/drive.file';
 
-export class DriveError extends Error {
-  constructor(public status: number, public code: string, message: string) {
-    super(message);
-  }
-}
+export class DriveError extends HttpError {}
 
 export type DriveSession = { uid: string; bindingHash: string; verifier: string; expiresAt: number; version: number };
 export type DriveConnection = { version: number; token?: string };
@@ -41,12 +38,16 @@ export function createDriveService({ store, oauth, codec, now = Date.now }: { st
 
       const tokens = await oauth.exchange(result.code, codec.open(session.verifier, session.uid));
       if (!tokens.refreshToken || !tokens.scope.split(/\s+/).includes(driveScope)) {
+        if (tokens.refreshToken) await oauth.revoke(tokens.refreshToken).catch(() => undefined);
         throw new DriveError(400, 'drive_permission_required', 'Offline Drive permission is required. Please connect again.');
       }
 
       const encryptedToken = codec.seal(tokens.refreshToken, session.uid);
       const saved = await store.save(session.uid, session.version, encryptedToken);
-      if (!saved) throw new DriveError(409, 'stale_connection', 'This connection request has been replaced.');
+      if (!saved) {
+        await oauth.revoke(tokens.refreshToken).catch(() => undefined);
+        throw new DriveError(409, 'stale_connection', 'This connection request has been replaced.');
+      }
     },
     async status(uid: string) {
       return { configured: true as const, connected: Boolean((await store.read(uid))?.token) };

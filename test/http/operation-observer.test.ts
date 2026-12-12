@@ -58,3 +58,14 @@ test('superseded restoration observation requires an owned matching restoration 
   records.set('accounts/alice/projects/project',{status:'deleted'});
   await assert.rejects(observer.check('alice',operation),{code:'project_not_found'});
 });
+
+test('expired import status reports a failed terminal outcome instead of succeeded', () => {
+  let callback: ((snapshot: any) => void) | undefined;
+  const doc = (): any => ({ onSnapshot: (changed: any) => { callback = changed; return () => {}; } });
+  const collection = (): any => ({ doc: () => ({ collection: () => ({ doc }) }) });
+  const observer = firestoreOperations({ collection } as unknown as Firestore);
+  const states: Notice[] = [];
+  observer.subscribe('alice', { projectId: 'project', kind: 'import', id: 'op-1' }, state => states.push(state), () => assert.fail('Unexpected failure'));
+  callback!({ data: () => ({ id: 'project', status: 'source_expired', importOperationId: 'op-1', attempts: 1, updatedAt: 100 }) });
+  assert.deepEqual(states[0], { status: 'source_expired', terminal: true, outcome: 'failed', importAttempt: 1, importUpdatedAt: 100 });
+});
