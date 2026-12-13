@@ -20,8 +20,8 @@ export const captionLayout = {
   width: 864,
   height: 176,
   maxLineWidth: 780,
-  maxLineHeight: 78,
-  maxTwoLineHeight: 156,
+  maxLineHeight: 80,
+  maxTwoLineHeight: 160,
   maxWordsPerPhrase: 4,
   maxPhraseDurationSeconds: 1.6,
   pauseBreakSeconds: 0.3,
@@ -59,13 +59,13 @@ async function lineImage(text: string, style: { font: string; fontfile?: string;
     limitInputPixels: 4_000_000,
     text: {
       text: `<span foreground="${style.colour}">${escapePangoText(text)}</span>`,
-      font: `${style.font} Bold 54`,
+      font: `${style.font} Bold 48`,
       ...(style.fontfile ? { fontfile: style.fontfile } : {}),
       dpi: 72,
       rgba: true,
       wrap: 'none',
       align: 'centre',
-      spacing: 6,
+      spacing: 4,
     },
   }).timeout({ seconds: 2 });
   return (encodePng ? image.png() : image.raw()).toBuffer({ resolveWithObject: true });
@@ -77,7 +77,7 @@ async function renderCaptionOverlay(rendered: { data: Buffer; info: { width: num
   const { width, height } = rendered.info;
   const left = Math.floor((captionLayout.width - width) / 2);
   const top = Math.floor((captionLayout.height - height) / 2);
-  const shadowMargin = 10;
+  const shadowMargin = 8;
   const shadowSource = await sharp(rendered.data)
     .ensureAlpha()
     .extend({ top: shadowMargin, bottom: shadowMargin, left: shadowMargin, right: shadowMargin, background: transparent })

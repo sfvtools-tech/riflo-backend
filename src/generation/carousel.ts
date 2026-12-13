@@ -83,8 +83,8 @@ export function createCarouselRenderer({ storage }: { storage: CarouselStorage }
         signal.throwIfAborted();
         const slide = plan.slides[index]!;
         // Model text is escaped before the local text renderer sees it.
-        const title = await fitText(slide.title, theme.title, 56, 44, 250, boldFont, true);
-        const body = await fitText(slide.body, theme.body, 42, 38, 500, regularFont);
+        const title = await fitText(slide.title, theme.title, 56, 32, 260, boldFont, true);
+        const body = await fitText(slide.body, theme.body, 42, 26, 510, regularFont);
         const counter = await fitFooter(brand?.name, `${index + 1}/${plan.slides.length}`, theme.accent, regularFont);
         const image = await sharp({
           limitInputPixels: 4_000_000,
