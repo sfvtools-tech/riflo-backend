@@ -8,7 +8,6 @@ import { resolveGenerationControls } from '../../src/generation/controls.js';
 import { generationFeatures, unknownUsage, type GenerationClaim, type GenerationStore, type Transcript } from '../../src/generation/service.js';
 import { buildShortPostPrompt } from '../../src/generation/prompts/short-posts.js';
 import { buildLongFormPrompt } from '../../src/generation/prompts/long-form.js';
-import { sourceControlInstructions } from '../../src/generation/prompts/controls.js';
 import { tagData, textParts, readsSkill } from './tagged.js';
 
 const config = readGenerationConfig({ ANTHROPIC_API_KEY: 'fixture', DEEPGRAM_API_KEY: 'fixture', FFMPEG_PATH: '/unused' })!;
@@ -66,6 +65,8 @@ test('every provider format keeps focus and correction context untrusted and val
         assert.match(JSON.stringify(body.system), /sentences field contains the full source/);
         assert.doesNotMatch(JSON.stringify(body.system), /The transcript contains only whole words inside it/);
       } else assert.match(JSON.stringify(body.system), /The transcript contains only whole words inside it/);
+      assert.match(JSON.stringify(body.system), /return status \\"unsupported_focus\\"/);
+      assert.match(JSON.stringify(body.system), /return status \\"source_window_conflict\\" with empty content/);
       const data = { ...tagData(body, 'transcript'), ...tagData(body, 'request_context') };
       assert.deepEqual(body.messages[0].content[0].cache_control, { type: 'ephemeral', ttl: '5m' });
       assert.equal(body.messages[0].content[1].cache_control, undefined);
@@ -142,23 +143,3 @@ test('worker passes the accepted controls snapshot to providers without reading 
   assert.equal(await worker.runOnce(), true);
 });
 
-
-test('source controls describe video sentence context separately from filtered text evidence', () => {
-  const video = sourceControlInstructions(controls, true);
-  assert.match(video, /sentences field contains the full source as \[start, end, text\] rows/);
-  assert.match(video, /Non-null endpoints are permitted cuts; null endpoints cannot be selected/);
-  assert.match(video, /sentence table retains outside-window speech for context/);
-  assert.match(video, /Read every sentence row and correction_context/);
-  assert.match(video, /outside-window speech is context only and it is not additional evidence/);
-  assert.match(video, /Do not treat outside rows as eligible content or support for an otherwise unsupported focus/);
-  assert.doesNotMatch(video, /The transcript field is the only eligible evidence|The transcript contains only whole words inside it/);
-  const text = sourceControlInstructions(controls);
-  assert.match(text, /The transcript field is the only eligible evidence/);
-  assert.match(text, /The transcript contains only whole words inside it/);
-  assert.match(text, /Read correction_context only to detect corrections/);
-  assert.doesNotMatch(text, /sentence table|sentences field/);
-  for (const prompt of [video, text]) {
-    assert.match(prompt, /return status "unsupported_focus"/);
-    assert.match(prompt, /return status "source_window_conflict" with empty content/);
-  }
-});

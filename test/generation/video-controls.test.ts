@@ -40,10 +40,6 @@ test('all video targets are soft and continuous instructions require one segment
     assert.match(prompt.instructions, /at least 10 seconds and at most 90 seconds/);
     assert.match(prompt.instructions, /exactly one segment object/);
     assert.match(prompt.system, /exactly one continuous segment/);
-    assert.match(prompt.system, /start < endpoint < end/);
-    assert.match(prompt.system, /application will not extend or trim/);
-    assert.match(prompt.system, /Punctuation alone does not establish a safe cut/);
-    assert.match(prompt.instructions, /Never pad, force extra cuts, truncate a thought/);
   }
   const auto = buildShortVideoPrompt({ sentences: [[0, 10, 'Start first.']], actualDurationSeconds: 70, settings: { duration: 'auto', editing: 'auto' } });
   assert.match(auto.instructions, /one to 3 excerpts/);

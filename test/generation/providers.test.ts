@@ -9,6 +9,10 @@ import type { Project } from '../../src/projects/service.js';
 import type { GeneratedOutput } from '../../src/generation/service.js';
 import { firstRequestPrefix, tagData, readsSkill } from './tagged.js';
 import { uploadedSkills } from '../../src/generation/skills/ids.js';
+import { shortPostPromptVersion } from '../../src/generation/prompts/short-posts.js';
+import { longFormPromptVersion } from '../../src/generation/prompts/long-form.js';
+import { carouselPromptVersion } from '../../src/generation/prompts/carousel.js';
+import { shortVideoPromptVersion } from '../../src/generation/prompts/short-video.js';
 
 const config = readGenerationConfig({ ANTHROPIC_API_KEY: 'private-anthropic-key', DEEPGRAM_API_KEY: 'private-deepgram-key', FFMPEG_PATH: '/test/ffmpeg' })!;
 const project = { source: { durationSeconds: 60 } } as Project;
@@ -309,12 +313,12 @@ test('both short-post formats use explicit source status and retain usage for in
 
 test('prompt identity is reported before each format request and response model survives validation failure', async () => {
   const formats = [
-    { feature: 'x_posts', promptVersion: 'short-posts-v8', answer: { status: 'insufficient_source', text: '' } },
-    { feature: 'linkedin_posts', promptVersion: 'short-posts-v8', answer: { status: 'insufficient_source', text: '' } },
-    { feature: 'blogs', promptVersion: 'long-form-v11', answer: { status: 'insufficient_source', title: '', bodyMarkdown: '' } },
-    { feature: 'newsletters', promptVersion: 'long-form-v11', answer: { status: 'insufficient_source', subject: '', previewText: '', bodyMarkdown: '' } },
-    { feature: 'carousels', promptVersion: 'carousel-v8', answer: { status: 'insufficient_source', slides: [] } },
-    { feature: 'short_videos', promptVersion: 'short-video-v12', answer: { status: 'insufficient_source', segments: [] } },
+    { feature: 'x_posts', promptVersion: shortPostPromptVersion, answer: { status: 'insufficient_source', text: '' } },
+    { feature: 'linkedin_posts', promptVersion: shortPostPromptVersion, answer: { status: 'insufficient_source', text: '' } },
+    { feature: 'blogs', promptVersion: longFormPromptVersion, answer: { status: 'insufficient_source', title: '', bodyMarkdown: '' } },
+    { feature: 'newsletters', promptVersion: longFormPromptVersion, answer: { status: 'insufficient_source', subject: '', previewText: '', bodyMarkdown: '' } },
+    { feature: 'carousels', promptVersion: carouselPromptVersion, answer: { status: 'insufficient_source', slides: [] } },
+    { feature: 'short_videos', promptVersion: shortVideoPromptVersion, answer: { status: 'insufficient_source', segments: [] } },
   ] as const;
   for (const format of formats) {
     let marked = false;
@@ -479,7 +483,7 @@ test('every call names its skill; a result written without it gets one retry, th
   assert.equal(read.bodies.length, 1);
   assert.match(JSON.stringify(read.bodies[0].messages), /Read the x-post skill and follow it/);
   assert.deepEqual(read.bodies[0].container.skills, [{ type: 'custom', skill_id: uploadedSkills['x-post']!.id, version: uploadedSkills['x-post']!.version }]);
-  assert.equal(read.result.promptVersion, 'short-posts-v8+skill-x-post@' + uploadedSkills['x-post']!.version);
+  assert.equal(read.result.promptVersion, shortPostPromptVersion + '+skill-x-post@' + uploadedSkills['x-post']!.version);
 
   const retried = await run([false, true]);
   assert.equal(retried.bodies.length, 2);
@@ -487,17 +491,17 @@ test('every call names its skill; a result written without it gets one retry, th
   // Both calls ran in one container, so the output counts one.
   assert.equal(retried.result.usage.containers, 1);
   assert.match(JSON.stringify(retried.bodies[1].messages), /written without reading the skill/);
-  assert.equal(retried.result.promptVersion, 'short-posts-v8+skill-retry-v1+skill-x-post@' + uploadedSkills['x-post']!.version);
+  assert.equal(retried.result.promptVersion, shortPostPromptVersion + '+skill-retry-v1+skill-x-post@' + uploadedSkills['x-post']!.version);
 
   const flagged = await run([false, false]);
   assert.equal(flagged.bodies.length, 2);
-  assert.equal(flagged.result.promptVersion, 'short-posts-v8+skill-retry-v1+skill-x-post@unread');
+  assert.equal(flagged.result.promptVersion, shortPostPromptVersion + '+skill-retry-v1+skill-x-post@unread');
   assert.equal(flagged.result.value, 'A supported lesson about testing assumptions.');
 
   // A failed retry still delivers the valid first draft, flagged, instead of failing the slot.
   const failedRetry = await run([false, 'fail']);
   assert.equal(failedRetry.bodies.length, 2);
-  assert.equal(failedRetry.result.promptVersion, 'short-posts-v8+skill-retry-v1+skill-x-post@unread');
+  assert.equal(failedRetry.result.promptVersion, shortPostPromptVersion + '+skill-retry-v1+skill-x-post@unread');
   assert.equal(failedRetry.result.value, 'A supported lesson about testing assumptions.');
 });
 
@@ -521,6 +525,6 @@ test('text before the JSON, pause_turn and folder-style skill reads are handled,
   assert.equal(bodies[1].messages.at(-1).role, 'assistant');
   assert.match(JSON.stringify(bodies[1].messages.at(-1)), /cd \/skills\/x-post/);
   assert.equal(result.value, 'A supported lesson about testing assumptions.');
-  assert.equal(result.promptVersion, 'short-posts-v8+skill-x-post@' + uploadedSkills['x-post']!.version);
+  assert.equal(result.promptVersion, shortPostPromptVersion + '+skill-x-post@' + uploadedSkills['x-post']!.version);
   assert.equal(result.usage.inputTokens, 200);
 });

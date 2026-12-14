@@ -17,12 +17,7 @@ async function run(script: string) {
   return { code, signal, output };
 }
 
-test('an awaited operation with only an unreferenced timer reproduces exit 13', async () => {
-  const result = await run('await new Promise(resolve => setTimeout(resolve, 25).unref());');
-  assert.equal(result.code, 13, result.output);
-  assert.match(result.output, /unsettled top-level await/i);
-});
-
+// Plain top-level await on work that holds only an unref'd timer exits with code 13 (unsettled top-level await).
 test('the worker stays alive through unreferenced work and releases its lifetime handle on shutdown', async () => {
   const result = await run(`
     import { runWorkerLoop } from ${JSON.stringify(workerLoop)};

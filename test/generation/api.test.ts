@@ -189,6 +189,7 @@ test('output list and single JSON preserve content and public metadata while kee
       const download = await request('/v1/projects/project-id/outputs/output-id/download', { token: 'alice' });
       assert.equal(download.status, 200);
       assert.equal(download.text, stored.text);
+      assert.match(download.headers.get('content-type')!, /^text\/plain/);
     }, true, null, stored);
     assert.deepEqual(stored, before);
   }
@@ -297,60 +298,32 @@ test('unpaid accounts cannot start generation but can still read their existing 
   }, true, null);
 });
 
-test('long-form reads keep structured fields while private downloads remain plain text', async () => {
-  const formats: Array<Partial<GeneratedOutput>> = [
-    { feature: 'blogs', text: 'A title\n\nA grounded article.', data: { status: 'ok', title: 'A title', bodyMarkdown: 'A grounded article.' } },
-    { feature: 'newsletters', text: 'Subject: A subject\nPreview: A preview\n\nA grounded email.', data: { status: 'ok', subject: 'A subject', previewText: 'A preview', bodyMarkdown: 'A grounded email.' } },
+test('carousel images and MP4 clips download only through their owner endpoint without exposing storage paths', async () => {
+  const png = await sharp({ create: { width: 1080, height: 1080, channels: 4, background: '#111827' } }).png().toBuffer();
+  const mp4 = Buffer.from([0, 0, 0, 20, 102, 116, 121, 112, 105, 115, 111, 109]);
+  const cases: Array<[typeof mp4, string, Partial<GeneratedOutput>]> = [
+    [png, 'slide-1.png', { feature: 'carousels', assets: [{ id: 'slide-1', storagePath: 'accounts/alice/private-carousel.png', contentType: 'image/png', bytes: png.length, width: 1080, height: 1080 }] }],
+    [mp4, 'clip.mp4', { feature: 'short_videos', assets: [{ id: 'clip', storagePath: 'accounts/alice/private-clip.mp4', contentType: 'video/mp4', bytes: mp4.length, width: 1080, height: 1920, durationSeconds: 10 }] }],
   ];
-  for (const output of formats) {
+  for (const [bytes, filename, output] of cases) {
+    const { id, contentType } = output.assets![0]!;
     await withApi(async (request) => {
       const read = await request('/v1/projects/project-id/outputs/output-id', { token: 'alice' });
-      assert.deepEqual(JSON.parse(read.text).data.data, output.data);
-      const download = await request('/v1/projects/project-id/outputs/output-id/download', { token: 'alice' });
-      assert.equal(download.text, output.text);
-      assert.match(download.headers.get('content-type')!, /^text\/plain/);
+      const asset = JSON.parse(read.text).data.assets[0];
+      assert.equal(asset.storagePath, undefined);
+      assert.ok(!read.text.includes('accounts/alice'));
+      assert.equal(asset.downloadPath, `/v1/projects/project-id/outputs/output-id/assets/${id}/download`);
+      const download = await request(asset.downloadPath, { token: 'alice' });
+      assert.equal(download.status, 200);
+      assert.deepEqual(download.bytes, bytes);
+      assert.equal(download.headers.get('content-type'), contentType);
       assert.equal(download.headers.get('cache-control'), 'no-store');
-      assert.equal((await request('/v1/projects/project-id/outputs/output-id', { token: 'bob' })).status, 404);
-    }, true, grant, output);
+      assert.equal(download.headers.get('content-disposition'), `attachment; filename="${filename}"`);
+      assert.equal((await request(asset.downloadPath, { token: 'bob' })).status, 404);
+      assert.equal((await request(asset.downloadPath)).status, 401);
+      assert.equal((await request('/v1/projects/project-id/outputs/output-id/assets/slide-99/download', { token: 'alice' })).status, 404);
+    }, true, grant, output, bytes);
   }
-});
-
-test('carousel images download only through their owner endpoint without exposing storage paths', async () => {
-  const bytes = await sharp({ create: { width: 1080, height: 1080, channels: 4, background: '#111827' } }).png().toBuffer();
-  const output: Partial<GeneratedOutput> = { feature: 'carousels', assets: [{ id: 'slide-1', storagePath: 'accounts/alice/private-carousel.png', contentType: 'image/png', bytes: bytes.length, width: 1080, height: 1080 }] };
-  await withApi(async (request) => {
-    const read = await request('/v1/projects/project-id/outputs/output-id', { token: 'alice' });
-    const asset = JSON.parse(read.text).data.assets[0];
-    assert.equal(asset.storagePath, undefined);
-    assert.ok(!read.text.includes('accounts/alice'));
-    assert.equal(asset.downloadPath, '/v1/projects/project-id/outputs/output-id/assets/slide-1/download');
-    const download = await request(asset.downloadPath, { token: 'alice' });
-    assert.equal(download.status, 200);
-    assert.deepEqual(download.bytes, bytes);
-    assert.equal(download.headers.get('content-type'), 'image/png');
-    assert.equal(download.headers.get('cache-control'), 'no-store');
-    assert.match(download.headers.get('content-disposition')!, /^attachment;/);
-    assert.equal((await request(asset.downloadPath, { token: 'bob' })).status, 404);
-    assert.equal((await request(asset.downloadPath)).status, 401);
-    assert.equal((await request('/v1/projects/project-id/outputs/output-id/assets/slide-99/download', { token: 'alice' })).status, 404);
-  }, true, grant, output, bytes);
-});
-
-test('MP4 downloads preserve private asset bytes and the correct filename and media type', async () => {
-  const bytes = Buffer.from([0, 0, 0, 20, 102, 116, 121, 112, 105, 115, 111, 109]);
-  const output: Partial<GeneratedOutput> = { feature: 'short_videos', assets: [{ id: 'clip', storagePath: 'accounts/alice/private-clip.mp4', contentType: 'video/mp4', bytes: bytes.length, width: 1080, height: 1920, durationSeconds: 10 }] };
-  await withApi(async (request) => {
-    const metadata = await request('/v1/projects/project-id/outputs/output-id', { token: 'alice' });
-    assert.ok(!metadata.text.includes('accounts/alice'));
-    const asset = JSON.parse(metadata.text).data.assets[0];
-    const download = await request(asset.downloadPath, { token: 'alice' });
-    assert.deepEqual(download.bytes, bytes);
-    assert.equal(download.headers.get('content-type'), 'video/mp4');
-    assert.match(download.headers.get('content-disposition')!, /clip\.mp4/);
-    assert.equal(download.headers.get('cache-control'), 'no-store');
-    assert.equal((await request(asset.downloadPath, { token: 'bob' })).status, 404);
-    assert.equal((await request(asset.downloadPath)).status, 401);
-  }, true, grant, output, bytes);
 });
 
  test('generation availability is private and returns resource-specific decisions before any paid request', async () => {

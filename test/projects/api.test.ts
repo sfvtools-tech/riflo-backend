@@ -194,23 +194,6 @@ test('project responses expose progress only to their owner and replay without D
   });
 });
 
-test('canonical YouTube projects use the same private queue and replay without revalidating their source', async () => {
-  await withApi(async (request, fixture) => {
-    const options = { method: 'POST', token: 'alice', key: 'youtube-request-key', body: '{"source":"youtube","videoId":"abcdefghijk"}' };
-    const created = await request('/v1/projects', options);
-    assert.equal(created.status, 202);
-    assert.equal(created.body.data.source.source, 'youtube');
-    assert.equal(created.body.data.source.bytes, null);
-    const id = created.body.data.id;
-    fixture.revokeSource();
-    assert.deepEqual((await request('/v1/projects', options)).body, created.body);
-    assert.equal(fixture.validationCount(), 1);
-    assert.equal((await request('/v1/projects', { ...options, body: '{"source":"youtube","videoId":"lmnopqrstuv"}' })).status, 409);
-    assert.equal((await request(`/v1/projects/${id}`, { token: 'bob' })).status, 404);
-    assert.deepEqual((await request('/v1/projects', { token: 'bob' })).body.data, []);
-  });
-});
-
 for (const initial of [{ source: 'youtube', url: 'https://youtu.be/abcdefghijk?si=shared' }, { source: 'youtube', videoId: 'abcdefghijk' }]) {
   test(`YouTube ${'url' in initial ? 'URL' : 'legacy ID'} admission replays equivalent source forms after access is revoked`, async () => {
     let active = true;

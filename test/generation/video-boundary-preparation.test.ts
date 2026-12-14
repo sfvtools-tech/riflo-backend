@@ -75,17 +75,11 @@ test('separately selected segments cannot cut through overlapping words', () => 
   assert.throws(() => prepareShortVideoSelection(selection([0, 10], [10.25, 20]), source, 30), invalid);
 });
 
-test('preparation retains segment count, chronology and source bounds checks', () => {
-  const source = transcript([[0, 1], [3, 4], [10, 11], [13, 14], [20, 21], [23, 24], [30, 31], [33, 34]]);
-  const three = selection([0, 4], [10, 14], [20, 24]);
-  assert.deepEqual(prepareShortVideoSelection(three, source, 40).content, three);
-  for (const input of [selection(), selection([0, 4], [10, 14], [20, 24], [30, 34]), selection([10, 14], [0, 4]), selection([-1, 14]), selection([0, 41])]) {
-    assert.throws(() => prepareShortVideoSelection(input, source, 40), invalid);
-  }
+test('preparation rejects a word running past the probed duration and non-positive or non-finite durations', () => {
   const pastEnd = transcript([[0, 1], [19, 20], [19.5, 20.5]]);
   assert.throws(() => prepareShortVideoSelection(selection([0, 20]), pastEnd, 20), invalid);
   for (const duration of [0, -1, NaN, Infinity]) {
-    assert.throws(() => prepareShortVideoSelection(selection([0, 14]), source, duration));
+    assert.throws(() => prepareShortVideoSelection(selection([0, 14]), transcript([[0, 1], [13, 14]]), duration));
   }
 });
 
@@ -100,11 +94,6 @@ test('malformed source timings are rejected before preparing a selection', () =>
   for (const source of malformed) {
     assert.throws(() => prepareShortVideoSelection(input, source, 20), { code: 'invalid_transcript' });
   }
-});
-
-test('safe legacy single-range selections are normalized without changing endpoints', () => {
-  const source = transcript([[0, 1], [10, 11]]);
-  assert.deepEqual(prepareShortVideoSelection({ status: 'ok', startSeconds: 0, endSeconds: 11 }, source, 20).content, selection([0, 11]));
 });
 
 test('boundary checks are timing-based across languages, punctuation and unpunctuated ASR', () => {

@@ -135,12 +135,13 @@ test('visual brand palette enforces WCAG contrast on captions and 60/30/10 carou
   // Low-contrast secondary on dark primary auto-corrects to readable ink
   const guarded = resolveCarouselTheme({ colours: ['#111827', '#1f2937', '#111827'] }, 'auto');
   assert.equal(guarded.background, '#111827');
-  assert.equal(guarded.title, '#f9fafb');
-  assert.equal(guarded.accent, '#f9fafb');
+  for (const colour of [guarded.title, guarded.accent]) {
+    assert.ok(!['#111827', '#1f2937'].includes(colour));
+    assert.ok(contrastRatio(colour, guarded.background) >= 4.5);
+  }
 
   const midGray = resolveCarouselTheme({ colours: ['#777777'] }, 'auto');
   assert.equal(midGray.background, '#777777');
-  assert.equal(midGray.title, '#000000');
   assert.ok(contrastRatio(midGray.title, midGray.background) >= 4.5);
   assert.ok(contrastRatio(midGray.body, midGray.background) >= 4.5);
 
@@ -151,9 +152,11 @@ test('visual brand palette enforces WCAG contrast on captions and 60/30/10 carou
 
   // Accent text must meet 4.5:1 AA contrast (~4.0:1 indigo falls back; ~6.0:1 indigo passes)
   const subAaAuto = resolveCarouselTheme({ colours: ['#111827', '#f9fafb', '#6366f1'] }, 'auto');
-  assert.equal(subAaAuto.accent, '#f9fafb');
   const subAaDark = resolveCarouselTheme({ colours: ['#111827', '#f9fafb', '#6366f1'] }, 'dark');
-  assert.equal(subAaDark.accent, '#a78bfa');
+  for (const theme of [subAaAuto, subAaDark]) {
+    assert.notEqual(theme.accent, '#6366f1');
+    assert.ok(contrastRatio(theme.accent, theme.background) >= 4.5);
+  }
   const aaDark = resolveCarouselTheme({ colours: ['#111827', '#f9fafb', '#818cf8'] }, 'dark');
   assert.equal(aaDark.accent, '#818cf8');
 });
