@@ -16,6 +16,9 @@ import { featureIds } from '../../src/access/policy.js';
 import { createFirebaseDependencies, createFirebaseIntakeWorker } from '../../src/firebase.js';
 import { createHandler } from '../../src/http/app.js';
 import { readGenerationConfig } from '../../src/generation/config.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const execute = promisify(execFile);
 
@@ -28,7 +31,7 @@ test('YouTube-only HTTP validation and project creation share the real private i
   const sourcePath = join(directory, 'fixture.ts');
   const executable = join(directory, 'fake-downloader');
   const callsPath = join(directory, 'calls');
-  const bucketName = 'demo-riflo.appspot.com';
+  const bucketName = firebaseProject.bucket;
   let server: ReturnType<typeof createServer> | undefined;
   let storagePath: string | undefined;
   const pendingTransactions = new Set<Promise<unknown>>();
@@ -40,8 +43,8 @@ test('YouTube-only HTTP validation and project creation share the real private i
     await chmod(executable, 0o700);
     const youtube = { executable, nodePath: process.execPath, ffmpegPath: process.env.FFMPEG_PATH! };
     const generation = readGenerationConfig({ ANTHROPIC_API_KEY: 'fake-anthropic-key', DEEPGRAM_API_KEY: 'fake-deepgram-key', FFMPEG_PATH: process.env.FFMPEG_PATH });
-    const dependencies = createFirebaseDependencies('demo-riflo', undefined, bucketName, generation, youtube);
-    const worker = createFirebaseIntakeWorker('demo-riflo', undefined, bucketName, process.env.FFPROBE_PATH!, youtube);
+    const dependencies = createFirebaseDependencies(firebaseProject.id, undefined, bucketName, generation, youtube);
+    const worker = createFirebaseIntakeWorker(firebaseProject.id, undefined, bucketName, process.env.FFPROBE_PATH!, youtube);
     const now = Date.now();
     const db = getFirestore(getApp('riflo-worker'));
     const runTransaction = db.runTransaction.bind(db);

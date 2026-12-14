@@ -12,6 +12,9 @@ import { getStorage } from 'firebase-admin/storage';
 import { createSourceStorage } from '../../src/projects/adapters.js';
 import { createOutputStorage } from '../../src/generation/assets.js';
 import { disposeStorageDeletions, StorageIOWorker, boundedStorageBucket, uploadStorageObject, deleteStorageObject } from '../../src/storage/delete.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 for (const mode of ['oauth', 'metadata']) for (const kind of ['source', 'output-bytes', 'output-file'] as const) test(`${mode} ${kind} upload abort fences upload after held native OAuth refresh`, { timeout: 5000 }, async context => {
   let tokenResponse: ServerResponse | undefined;
@@ -36,11 +39,11 @@ for (const mode of ['oauth', 'metadata']) for (const kind of ['source', 'output-
   const priorStorageHost = process.env.STORAGE_EMULATOR_HOST;
   delete process.env.FIREBASE_STORAGE_EMULATOR_HOST;
   delete process.env.STORAGE_EMULATOR_HOST;
-  const app = initializeApp({ projectId: 'demo-riflo', credential: applicationDefault() }, `upload-cancel-${kind}`);
+  const app = initializeApp({ projectId: firebaseProject.id, credential: applicationDefault() }, `upload-cancel-${kind}`);
   const directory = await mkdtemp(join(tmpdir(), 'riflo-upload-cancel-'));
   try {
     const localPath = join(directory, 'video.mp4'); await writeFile(localPath, 'fabricated-local-content');
-    const bucket = getStorage(app).bucket('demo-riflo.appspot.com');
+    const bucket = getStorage(app).bucket(firebaseProject.bucket);
     bucket.storage.apiEndpoint = origin;
     const entry = new URL('./upload-fixture.ts', import.meta.url).href;
     context.mock.method(StorageIOWorker.prototype as unknown as { createWorker(): Worker }, 'createWorker', () => new Worker(
@@ -95,14 +98,14 @@ test('source stream stays bounded during held auth and cleanup runs in a separat
     `import('tsx/esm/api').then(({tsImport}) => tsImport(${JSON.stringify(entry)}, ${JSON.stringify(import.meta.url)}))`,
     { eval: true, execArgv: [], workerData: { mode: workers++ === 0 ? 'oauth' : 'valid', origin } },
   ));
-  const app = initializeApp({ projectId: 'demo-riflo', credential: applicationDefault() }, 'stream-backpressure');
+  const app = initializeApp({ projectId: firebaseProject.id, credential: applicationDefault() }, 'stream-backpressure');
   let emitted = 0;
   const source = new Readable({ highWaterMark: 65_536, read() {
     if (emitted >= 16 * 1024 * 1024) this.push(null);
     else { emitted += 65_536; this.push(Buffer.alloc(65_536)); }
   } });
   const abort = new AbortController();
-  const bucket = boundedStorageBucket(app, 'demo-riflo.appspot.com');
+  const bucket = boundedStorageBucket(app, firebaseProject.bucket);
   const upload = uploadStorageObject(bucket, 'accounts/alice/projects/project/source/attempt-1.mp4', source, { contentType: 'video/mp4' }, abort.signal);
   try {
     await started;
@@ -143,11 +146,11 @@ test('real SDK upload byte messages do not complete an operation before its serv
     `import('tsx/esm/api').then(({tsImport}) => tsImport(${JSON.stringify(entry)}, ${JSON.stringify(import.meta.url)}))`,
     { eval: true, execArgv: [], workerData: { mode: 'valid', origin } },
   ));
-  const app = initializeApp({ projectId: 'demo-riflo', credential: applicationDefault() }, 'progress-tests');
+  const app = initializeApp({ projectId: firebaseProject.id, credential: applicationDefault() }, 'progress-tests');
   const bytes: number[] = [];
   const abort = new AbortController();
   let completed = false;
-  const pending = uploadStorageObject(boundedStorageBucket(app, 'demo-riflo.appspot.com'), 'progress', payload, {}, abort.signal, count => bytes.push(count)).then(() => { completed = true; });
+  const pending = uploadStorageObject(boundedStorageBucket(app, firebaseProject.bucket), 'progress', payload, {}, abort.signal, count => bytes.push(count)).then(() => { completed = true; });
   try {
     await arrived;
     assert.equal(bytes.at(-1), payload.length);

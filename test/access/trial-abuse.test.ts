@@ -11,6 +11,9 @@ import { createProjectService } from '../../src/projects/service.js';
 import { createProjectStore } from '../../src/projects/firestore.js';
 import { emptyCounters } from '../../src/access/accounting.js';
 import { operationalLimits } from '../../src/access/policy.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const key = Buffer.alloc(32, 0x35);
 const now = Date.parse('2026-10-30T10:00:00Z');
@@ -20,7 +23,7 @@ const code = (expected: string) => (error: unknown) => !!error && typeof error =
 const source = { source: 'youtube' as const, videoId: 'abcdefghijk', name: 'Fixture', mimeType: 'video/mp4', bytes: null, durationSeconds: 30, requiresProbe: true };
 
 async function fixture(run: (value: { db: ReturnType<typeof getFirestore>; abuse: ReturnType<typeof createTrialAbuseStore>; lifecycle: ReturnType<typeof createLifecycleStore>; identities: RequestIdentity[]; add: (value?: RequestIdentity) => RequestIdentity }) => Promise<void>) {
-  const app = initializeApp({ projectId: 'demo-riflo' }, `trial-abuse-${randomUUID()}`);
+  const app = initializeApp({ projectId: firebaseProject.id }, `trial-abuse-${randomUUID()}`);
   const db = getFirestore(app);
   const identities: RequestIdentity[] = [];
   const add = (value = identity()) => { identities.push(value); return value; };

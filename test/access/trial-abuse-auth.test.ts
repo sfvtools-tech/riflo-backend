@@ -14,6 +14,9 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { createFirebaseDependencies } from '../../src/firebase.js';
 import { createHandler } from '../../src/http/app.js';
 import { trialOwnerKey, trialSubjectKey, type RequestIdentity } from '../../src/access/trial-abuse.js';
+// The Auth emulator signs ID tokens for the project it was started with (demo-riflo in CI), so this file keeps that project.
+// No other test file uses demo-riflo, so it still runs in parallel safely.
+const firebaseProject = { id: 'demo-riflo', bucket: 'demo-riflo.appspot.com' };
 
 test('actual Firebase Google claims bind trial across auth deletion/recreation and HTTP provider budgets', {
   skip: !process.env.FIREBASE_AUTH_EMULATOR_HOST || !process.env.FIRESTORE_EMULATOR_HOST,
@@ -26,7 +29,7 @@ test('actual Firebase Google claims bind trial across auth deletion/recreation a
   const tokenPayload = { sub: subject, email: `${randomUUID()}@example.test`, email_verified: true, name: 'Emulated Google identity' };
   // Emulator-only fake Google credentials; never sent to a real Google endpoint.
   const credential = GoogleAuthProvider.credential(JSON.stringify(tokenPayload));
-  const client = initializeApp({ apiKey: 'emulator-only', projectId: 'demo-riflo' }, `trial-client-${randomUUID()}`);
+  const client = initializeApp({ apiKey: 'emulator-only', projectId: firebaseProject.id }, `trial-client-${randomUUID()}`);
   const auth = getAuth(client);
   connectAuthEmulator(auth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}`, { disableWarnings: true });
   let server: ReturnType<typeof createServer> | undefined;
@@ -36,7 +39,7 @@ test('actual Firebase Google claims bind trial across auth deletion/recreation a
   try {
     await writeFile(executable, `#!${process.execPath}\nconst fs=require('node:fs');fs.appendFileSync(${JSON.stringify(calls)},'call\\n');process.stdout.write(${JSON.stringify(JSON.stringify({ id: 'abcdefghijk', extractor_key: 'Youtube', title: 'Fixture', availability: 'public', live_status: 'not_live', age_limit: 0, duration: 30 }))});\n`);
     await chmod(executable, 0o700);
-    const dependencies = createFirebaseDependencies('demo-riflo', undefined, 'demo-riflo.appspot.com', undefined, { executable, nodePath: process.execPath, ffmpegPath: process.env.FFMPEG_PATH ?? '/opt/homebrew/bin/ffmpeg' }, true, key);
+    const dependencies = createFirebaseDependencies(firebaseProject.id, undefined, firebaseProject.bucket, undefined, { executable, nodePath: process.execPath, ffmpegPath: process.env.FFMPEG_PATH ?? '/opt/homebrew/bin/ffmpeg' }, true, key);
     let user = (await signInWithCredential(auth, credential)).user;
     uids.push(user.uid);
     let token = await user.getIdToken();
@@ -101,7 +104,7 @@ test('actual Firebase Google claims bind trial across auth deletion/recreation a
 
 test('production Firebase wiring with missing dedicated key fails new trial readiness before clock or providers', { skip: !process.env.FIRESTORE_EMULATOR_HOST }, async () => {
   const uid = `missing-trial-key-${randomUUID()}`;
-  const dependencies = createFirebaseDependencies('demo-riflo', undefined, 'demo-riflo.appspot.com', undefined, { executable: '/does-not-exist-controlled-provider', nodePath: process.execPath, ffmpegPath: '/does-not-exist-controlled-ffmpeg' }, true);
+  const dependencies = createFirebaseDependencies(firebaseProject.id, undefined, firebaseProject.bucket, undefined, { executable: '/does-not-exist-controlled-provider', nodePath: process.execPath, ffmpegPath: '/does-not-exist-controlled-ffmpeg' }, true);
   const identity: RequestIdentity = { uid, email_verified: true, firebase: { sign_in_provider: 'google.com', identities: { 'google.com': [randomUUID()] } } };
   const server = createServer(createHandler({ ...dependencies, verifyToken: async () => identity }));
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));

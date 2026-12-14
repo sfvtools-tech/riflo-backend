@@ -12,6 +12,9 @@ import { createSourceStorage } from '../../src/projects/adapters.js';
 import { createDriveSourceAccess } from '../../src/sources/drive/adapter.js';
 import { createDriveCodec } from '../../src/sources/drive/tokens.js';
 import { driveScope } from '../../src/sources/drive/service.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 function createDownloadFixture(request: typeof fetch) {
   const codec = createDriveCodec(Buffer.alloc(32, 8).toString('base64'));
@@ -100,8 +103,8 @@ test('source download cancels oversized responses and identifies temporary failu
 test('stored sources keep private cache settings and no public download token', {
   skip: !process.env.FIREBASE_STORAGE_EMULATOR_HOST,
 }, async () => {
-  const app = initializeApp({ projectId: 'demo-riflo' }, `source-test-${randomUUID()}`);
-  const bucketName = 'demo-riflo.appspot.com';
+  const app = initializeApp({ projectId: firebaseProject.id }, `source-test-${randomUUID()}`);
+  const bucketName = firebaseProject.bucket;
   const storage = createSourceStorage(app, bucketName);
   const directory = await mkdtemp(join(tmpdir(), 'riflo-storage-test-'));
   const localPath = join(directory, 'video');
@@ -137,12 +140,12 @@ test('source uploads require an unused object path and preserve storage precondi
   const previousStorageHost = process.env.STORAGE_EMULATOR_HOST;
   process.env.FIREBASE_STORAGE_EMULATOR_HOST = `127.0.0.1:${(server.address() as AddressInfo).port}`;
   process.env.STORAGE_EMULATOR_HOST = `http://${process.env.FIREBASE_STORAGE_EMULATOR_HOST}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, `precondition-test-${randomUUID()}`);
+  const app = initializeApp({ projectId: firebaseProject.id }, `precondition-test-${randomUUID()}`);
   const directory = await mkdtemp(join(tmpdir(), 'riflo-storage-precondition-'));
   try {
     const path = join(directory, 'video');
     await writeFile(path, 'video');
-    const storage = createSourceStorage(app, 'demo-riflo.appspot.com');
+    const storage = createSourceStorage(app, firebaseProject.bucket);
     await assert.rejects(storage.upload(path, 'accounts/alice/projects/project/source/attempt-1.mp4', new AbortController().signal, 'video/mp4'), { code: 412 });
     assert.equal(requests.length, 1);
     assert.equal(requests[0]!.searchParams.get('ifGenerationMatch'), '0');

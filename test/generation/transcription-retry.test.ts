@@ -1,3 +1,4 @@
+// ci: serial. Deliberately races Firestore transactions; under parallel load the emulator closes a waiting transaction (INVALID_ARGUMENT, not retried) where real Firestore returns a retryable ABORTED.
 import { sourceDeadline } from '../helpers/retention.js';
 import { seedManualGrant } from '../helpers/access.js';
 import assert from 'node:assert/strict';
@@ -22,6 +23,9 @@ import { createHandler } from '../../src/http/app.js';
 import { firestoreOperations } from '../../src/http/operations.js';
 import { rejectsTranscriptionSource, transcriptionAvailability, transcriptionSourceRulesVersion } from '../../src/generation/transcription.js';
 import type { Project } from '../../src/projects/service.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const now = Date.parse('2026-10-29T12:00:00Z');
 const emulatorOnly = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
@@ -64,7 +68,7 @@ async function withStore(run: (context: Awaited<ReturnType<typeof setup>>) => Pr
 
 async function setup() {
   const uid = `retry-transcript-${randomUUID()}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+  const app = initializeApp({ projectId: firebaseProject.id }, uid);
   const db = getFirestore(app);
   const account = db.collection('accounts').doc(uid);
   const grantRef = db.collection('subscriptionGrants').doc(uid);

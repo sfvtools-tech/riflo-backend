@@ -7,6 +7,9 @@ import { AuthenticationError, createHandler } from '../../src/http/app.js';
 import { createProjectService, ProjectError, type ProjectStore } from '../../src/projects/service.js';
 import { createGenerationService, GenerationError, type GenerationStore } from '../../src/generation/service.js';
 import { featureIds, quotaKeys, generationBatchLimits } from '../../src/access/policy.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const now = new Date('2026-10-18T12:00:00Z');
 const grant = () => ({
@@ -146,7 +149,7 @@ test('subscription features and account isolation come only from the verified id
 
 test('production startup rejects emulator configuration before connecting', () => {
   const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/server.ts'], {
-    env: { ...process.env, NODE_ENV: 'production', FIREBASE_PROJECT_ID: 'demo-riflo', FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9099' },
+    env: { ...process.env, NODE_ENV: 'production', FIREBASE_PROJECT_ID: firebaseProject.id, FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9099' },
     encoding: 'utf8', timeout: 10_000,
   });
   assert.equal(result.status, 1);

@@ -15,6 +15,9 @@ import type { GenerationStore, GenerationProviders, GenerationClaim } from '../.
 import { createAudioExtractor } from '../../src/generation/audio.js';
 import type { Project } from '../../src/projects/service.js';
 import { createOutputStorage } from '../../src/generation/assets.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const delay = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
 async function fixture(context: TestContext, mode: string, handle: (request: IncomingMessage, response: ServerResponse) => void) {
@@ -29,8 +32,8 @@ async function fixture(context: TestContext, mode: string, handle: (request: Inc
     worker.once('exit', () => { active--; });
     return worker;
   });
-  const app = initializeApp({ projectId: 'demo-riflo', credential: applicationDefault() }, `storage-read-${crypto.randomUUID()}`);
-  const bucket = boundedStorageBucket(app, 'demo-riflo.appspot.com');
+  const app = initializeApp({ projectId: firebaseProject.id, credential: applicationDefault() }, `storage-read-${crypto.randomUUID()}`);
+  const bucket = boundedStorageBucket(app, firebaseProject.bucket);
   return { app, bucket, active: () => active, total: () => total, async close() { await disposeStorageDeletions(); await deleteApp(app); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); } };
 }
 
@@ -155,16 +158,16 @@ test('cancelled output delivery leaves a live concurrent sibling read intact', {
 });
 
 test('reads from unregistered SDK buckets fail closed', async () => {
-  const unregistered = initializeApp({ projectId: 'demo-riflo', credential: applicationDefault() }, `unregistered-read-${crypto.randomUUID()}`);
+  const unregistered = initializeApp({ projectId: firebaseProject.id, credential: applicationDefault() }, `unregistered-read-${crypto.randomUUID()}`);
   try {
     const { getStorage } = await import('firebase-admin/storage');
-    assert.throws(() => readStorageFile(getStorage(unregistered).bucket('demo-riflo.appspot.com'), 'private'), { code: 'unsupported_cleanup_credentials' });
+    assert.throws(() => readStorageFile(getStorage(unregistered).bucket(firebaseProject.bucket), 'private'), { code: 'unsupported_cleanup_credentials' });
   } finally { await deleteApp(unregistered); }
 });
 
 test('default read-worker bootstrap reads real SDK source and output objects from the owned emulator', { skip: !process.env.FIREBASE_STORAGE_EMULATOR_HOST, timeout: 6000 }, async () => {
-  const app = initializeApp({ projectId: 'demo-riflo', credential: applicationDefault() }, `default-read-${crypto.randomUUID()}`);
-  const bucket = boundedStorageBucket(app, 'demo-riflo.appspot.com');
+  const app = initializeApp({ projectId: firebaseProject.id, credential: applicationDefault() }, `default-read-${crypto.randomUUID()}`);
+  const bucket = boundedStorageBucket(app, firebaseProject.bucket);
   const path = `accounts/read-${crypto.randomUUID()}/projects/project/source/attempt-1.mp4`;
   try {
     await bucket.file(path).save('emulated-private-source', { resumable: false });

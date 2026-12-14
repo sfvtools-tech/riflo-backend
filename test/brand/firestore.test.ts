@@ -5,11 +5,14 @@ import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { createBrandStore } from '../../src/brand/firestore.js';
 import { createBrandService } from '../../src/brand/service.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 test('brand persistence replaces only its account settings without changing grants or usage', {
   skip: !process.env.FIRESTORE_EMULATOR_HOST,
 }, async () => {
-  const app = initializeApp({ projectId: 'demo-riflo' }, `brand-${randomUUID()}`);
+  const app = initializeApp({ projectId: firebaseProject.id }, `brand-${randomUUID()}`);
   const db = getFirestore(app);
   const accounts = [`brand-${randomUUID()}`, `brand-${randomUUID()}`];
   const alice = db.collection('accounts').doc(accounts[0]!);

@@ -9,6 +9,9 @@ import { createProjectService } from '../../src/projects/service.js';
 import { planGrant } from '../../src/access/plans.js';
 import { emptyCounters } from '../../src/access/accounting.js';
 import { isLifecycle, transitionLifecycle } from '../../src/access/lifecycle.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const local = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const now = Date.parse('2026-10-29T12:00:00Z');
@@ -32,7 +35,7 @@ async function withAccount(run: (value: Awaited<ReturnType<typeof setup>>) => Pr
 
 async function setup() {
   const uid = `lifecycle-${randomUUID()}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+  const app = initializeApp({ projectId: firebaseProject.id }, uid);
   const db = getFirestore(app);
   const ref = db.collection('subscriptionGrants').doc(uid);
   let clock = now;

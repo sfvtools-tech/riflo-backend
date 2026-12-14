@@ -20,6 +20,9 @@ import { runWorkerStep } from '../../src/worker-step.js';
 import { validateShortPost } from '../../src/generation/validation.js';
 import { createGenerationService } from '../../src/generation/service.js';
 import { createGenerationDefaultsService, createGenerationDefaultsStore, parseGenerationControls, readGenerationDefaults, resolveGenerationControls } from '../../src/generation/controls.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const emulatorOnly = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const now = Date.parse('2026-10-18T12:00:00Z');
@@ -393,7 +396,7 @@ test('failed generation stores safe validation details beside measured provider 
 
 async function setup() {
   const uid = `generation-test-${randomUUID()}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+  const app = initializeApp({ projectId: firebaseProject.id }, uid);
   const db = getFirestore(app);
   const intake = createProjectStore(db);
   const store = createGenerationStore(db);

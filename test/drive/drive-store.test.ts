@@ -5,6 +5,9 @@ import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { createFirebaseDriveStore } from '../../src/sources/drive/firestore.js';
 import { DriveError } from '../../src/sources/drive/service.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 test('drive store fails closed when an existing connection document is corrupt', async () => {
   let wrote = false;
@@ -29,7 +32,7 @@ test('drive store fails closed when an existing connection document is corrupt',
 test('a Drive connection request finishes once and cannot reconnect after disconnect', {
   skip: !process.env.FIRESTORE_EMULATOR_HOST,
 }, async () => {
-  const app = initializeApp({ projectId: 'demo-riflo' }, `drive-test-${randomUUID()}`);
+  const app = initializeApp({ projectId: firebaseProject.id }, `drive-test-${randomUUID()}`);
   const db = getFirestore(app);
   const store = createFirebaseDriveStore(db);
   const uid = `drive-test-${randomUUID()}`;

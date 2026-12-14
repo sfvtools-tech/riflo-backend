@@ -1,3 +1,4 @@
+// ci: serial. Deliberately races Firestore transactions; under parallel load the emulator closes a waiting transaction (INVALID_ARGUMENT, not retried) where real Firestore returns a retryable ABORTED.
 import { outputFingerprint } from '../../src/generation/history.js';
 import { activatePaidPlan } from '../helpers/access.js';
 import assert from 'node:assert/strict';
@@ -13,6 +14,9 @@ import { assetPath } from '../../src/generation/asset-paths.js';
 import { carouselLimits } from '../../src/generation/config.js';
 import { createGenerationWorker } from '../../src/generation/worker.js';
 import { unknownUsage, type AttemptResult, type GeneratedOutput, type GenerationValue, type Selection, type Transcript } from '../../src/generation/service.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const emulatorOnly = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const now = Date.parse('2026-10-29T12:00:00Z');
@@ -21,7 +25,7 @@ const result = <T>(value: T): AttemptResult<T> => ({ value, provider: 'anthropic
 
 async function fixture() {
   const uid = `distinctness-${randomUUID()}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+  const app = initializeApp({ projectId: firebaseProject.id }, uid);
   const db = getFirestore(app);
   const account = db.collection('accounts').doc(uid);
   const grant = db.collection('subscriptionGrants').doc(uid);

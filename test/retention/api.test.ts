@@ -12,13 +12,16 @@ import { createGenerationStore } from '../../src/generation/firestore.js';
 import { assetPath } from '../../src/generation/asset-paths.js';
 import { createGenerationService, unknownUsage, type AttemptResult } from '../../src/generation/service.js';
 import { createHandler } from '../../src/http/app.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const day = 86_400_000;
 const result = <T>(value: T): AttemptResult<T> => ({ value, provider: 'fixture', model: 'private-model', promptVersion: 'private-prompt', usage: unknownUsage(), rates: null });
 
 test('actual paid output producers expose finite private HTTP contracts through inactive retention and exact expiry', { skip: !process.env.FIRESTORE_EMULATOR_HOST }, async () => {
   const uid = `retention-api-${randomUUID()}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+  const app = initializeApp({ projectId: firebaseProject.id }, uid);
   const db = getFirestore(app);
   const account = db.collection('accounts').doc(uid);
   let clock = Date.parse('2026-10-01T00:00:00Z');

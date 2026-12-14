@@ -9,12 +9,15 @@ import test from 'node:test';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const exec = promisify(execFile);
 const local = { skip: !process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AUTH_EMULATOR_HOST };
 
 test('real admin CLI replans convenience commands and preserves explicit immutable retries', local, async () => {
-  const project = 'demo-riflo';
+  const project = firebaseProject.id;
   const uid = `admin-${randomUUID()}`;
   const app = initializeApp({ projectId: project }, uid);
   const db = getFirestore(app);
@@ -104,7 +107,7 @@ test('real admin CLI replans convenience commands and preserves explicit immutab
 
 test('cancelled active plans reject fresh convenience changes without changing access', local, async () => {
   const { createLifecycleStore } = await import('../../src/access/lifecycle-firestore.js');
-  const app = initializeApp({ projectId: 'demo-riflo' }, `cancelled-admin-${randomUUID()}`);
+  const app = initializeApp({ projectId: firebaseProject.id }, `cancelled-admin-${randomUUID()}`);
   const db = getFirestore(app);
   const auth = getAuth(app);
   const store = createLifecycleStore(db);
@@ -121,7 +124,7 @@ test('cancelled active plans reject fresh convenience changes without changing a
         const activated = await store.transition(uid, randomUUID(), { type: 'activate_paid', expectedRevision: 0, plan, periodId: randomUUID(), startsAt: new Date(now).toISOString(), expiresAt: until });
         await store.transition(uid, randomUUID(), { type: 'cancel', expectedRevision: activated.revision });
         const before = (await ref.get()).data();
-        await assert.rejects(exec(process.execPath, ['--import', 'tsx', resolve('src/admin/access.ts'), '--project', 'demo-riflo', '--uid', uid, '--plan', plan === 'lower' ? 'higher' : 'lower', '--until', until], { env: { ...process.env, HOME: directory }, timeout: 30_000 }), (error: unknown) => {
+        await assert.rejects(exec(process.execPath, ['--import', 'tsx', resolve('src/admin/access.ts'), '--project', firebaseProject.id, '--uid', uid, '--plan', plan === 'lower' ? 'higher' : 'lower', '--until', until], { env: { ...process.env, HOME: directory }, timeout: 30_000 }), (error: unknown) => {
           const failure = error as { code: number; stderr: string };
           assert.equal(failure.code, 1);
           assert.match(failure.stderr, /lifecycle_conflict.*active paid period is cancelled.*--request/);

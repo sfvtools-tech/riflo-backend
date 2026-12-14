@@ -6,6 +6,9 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { createLifecycleStore } from '../../src/access/lifecycle-firestore.js';
 import { readRetentionContext, retentionPolicy } from '../../src/access/retention-firestore.js';
 import { resolveRetention } from '../../src/access/retention.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const local = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const day = 86_400_000;
@@ -23,7 +26,7 @@ async function withAccount(run: (fixture: Awaited<ReturnType<typeof setup>>) => 
 }
 function setup() {
   const uid = `retention-${randomUUID()}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+  const app = initializeApp({ projectId: firebaseProject.id }, uid);
   const db = getFirestore(app);
   const ref = db.collection('subscriptionGrants').doc(uid);
   let clock = start;

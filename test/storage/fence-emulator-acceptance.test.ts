@@ -11,13 +11,16 @@ import { getStorage } from 'firebase-admin/storage';
 import { createOutputStorage } from '../../src/generation/assets.js';
 import { createSourceStorage } from '../../src/projects/adapters.js';
 import { boundedStorageBucket, deleteStorageObject, disposeStorageDeletions } from '../../src/storage/delete.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 test('emulated live fences strip private metadata from all three upload adapters without touching siblings', {
   skip: !process.env.FIREBASE_STORAGE_EMULATOR_HOST,
   timeout: 15_000,
 }, async () => {
-  const app = initializeApp({ projectId: 'demo-riflo' }, `fence-acceptance-${randomUUID()}`);
-  const bucketName = 'demo-riflo.appspot.com';
+  const app = initializeApp({ projectId: firebaseProject.id }, `fence-acceptance-${randomUUID()}`);
+  const bucketName = firebaseProject.bucket;
   const bucket = getStorage(app).bucket(bucketName);
   const source = createSourceStorage(app, `gs://${bucketName}/`);
   const output = createOutputStorage(app, bucketName);
@@ -69,9 +72,9 @@ test('real SDK propagates a missing-bucket fence-write 404 instead of acknowledg
   const previousStorage = process.env.STORAGE_EMULATOR_HOST;
   process.env.FIREBASE_STORAGE_EMULATOR_HOST = `127.0.0.1:${(server.address() as AddressInfo).port}`;
   process.env.STORAGE_EMULATOR_HOST = `http://${process.env.FIREBASE_STORAGE_EMULATOR_HOST}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, `fence-missing-bucket-${randomUUID()}`);
+  const app = initializeApp({ projectId: firebaseProject.id }, `fence-missing-bucket-${randomUUID()}`);
   try {
-    await assert.rejects(deleteStorageObject(boundedStorageBucket(app, 'demo-riflo.appspot.com'), 'accounts/fixture/projects/project/source/attempt-1.mp4', 3_000), { code: 404 });
+    await assert.rejects(deleteStorageObject(boundedStorageBucket(app, firebaseProject.bucket), 'accounts/fixture/projects/project/source/attempt-1.mp4', 3_000), { code: 404 });
     assert.deepEqual(requests, ['POST'], 'a single nonresumable object-write request, with no hidden retries or physical DELETE');
   } finally {
     await disposeStorageDeletions();

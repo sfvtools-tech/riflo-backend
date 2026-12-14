@@ -7,6 +7,9 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { createLifecycleStore } from '../../src/access/lifecycle-firestore.js';
 import { createGenerationStore } from '../../src/generation/firestore.js';
 import { priorOutputContext } from '../../src/generation/history.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const local = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const day = 86_400_000;
@@ -15,7 +18,7 @@ const iso = (time: number) => new Date(time).toISOString();
 
 test('feature-filtered output reads preserve complete mixed history and effective retention before history bounds', local, async () => {
   const uid = `filtered-history-${randomUUID()}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+  const app = initializeApp({ projectId: firebaseProject.id }, uid);
   const db = getFirestore(app);
   const account = db.collection('accounts').doc(uid);
   const grant = db.collection('subscriptionGrants').doc(uid);
