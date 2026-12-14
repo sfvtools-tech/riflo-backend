@@ -6,6 +6,7 @@ import { GenerationError } from '../../src/generation/service.js';
 import { createGenerationProviders } from '../../src/generation/providers.js';
 import { readGenerationConfig } from '../../src/generation/config.js';
 import { resolveGenerationControls } from '../../src/generation/controls.js';
+import { tagData, readsSkill } from './tagged.js';
 
 function violations(run: () => unknown) {
   try { run(); assert.fail('Expected a length failure'); }
@@ -65,7 +66,7 @@ test('long-form diagnostics include body character and word violations plus ever
   assert.deepEqual(blog.map(v => v.path), ['bodyMarkdown', 'bodyMarkdown', 'title']);
 });
 
-test('the one correction request receives the complete indexed list as untrusted tool data', async () => {
+test('the one correction request receives the complete indexed list as untrusted tagged data', async () => {
   const config = readGenerationConfig({ ANTHROPIC_API_KEY: 'fixture', DEEPGRAM_API_KEY: 'fixture', FFMPEG_PATH: '/unused' })!;
   const selection = { x_posts: 1, linkedin_posts: 0 };
   const controls = resolveGenerationControls({ formats: { x_posts: settings } }, selection, { status: 'resolved', defaults: {} });
@@ -73,13 +74,12 @@ test('the one correction request receives the complete indexed list as untrusted
   const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async (_url, options) => {
     requests.push(JSON.parse(String(options!.body)));
     const candidate = requests.length === 1 ? counterexample : { status: 'ok', posts: ['A supported shorter point.'] };
-    return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: config.textModel, content: [{ type: 'text', text: JSON.stringify(candidate) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } });
+    return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: config.textModel, content: [readsSkill, { type: 'text', text: JSON.stringify(candidate) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } });
   } });
   await providers.generate({ text: 'A supported point.', words: [] }, { id: 'thread', feature: 'x_posts', ordinal: 1, attempts: 1, status: 'pending', errorCode: null }, selection, new AbortController().signal, async () => {}, { controls });
   assert.equal(requests.length, 2);
-  const parts = requests[1].messages.flatMap((message: any) => message.content);
-  const candidate = parts.find((part: any) => part.type === 'tool_result' && part.tool_use_id === 'length-candidate');
-  const payload = JSON.parse(candidate.content);
+  const payload = tagData(requests[1], 'candidate');
   assert.deepEqual(payload.lengthViolations, violations(() => validateXThread(counterexample, settings)));
-  assert.match(JSON.stringify(requests[1].system), /zero-based/);
+  assert.deepEqual(requests[1].system, requests[0].system);
+  assert.match(JSON.stringify(requests[1].messages.at(-1)), /zero-based/);
 });

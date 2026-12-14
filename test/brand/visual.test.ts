@@ -8,6 +8,7 @@ import { brandFonts, readBrandFontBytes, resolveBrandFont } from '../../src/bran
 import { createHandler } from '../../src/http/app.js';
 import { contrastRatio, resolveCaptionColour, resolveCarouselTheme } from '../../src/brand/visual.js';
 import { createGenerationProviders } from '../../src/generation/providers.js';
+import { readsSkill } from '../generation/tagged.js';
 
 const fakeTtf = Buffer.concat([Buffer.from([0x00, 0x01, 0x00, 0x00]), Buffer.alloc(64, 0x20)]);
 
@@ -134,12 +135,13 @@ test('visual brand palette enforces WCAG contrast on captions and 60/30/10 carou
   // Low-contrast secondary on dark primary auto-corrects to readable ink
   const guarded = resolveCarouselTheme({ colours: ['#111827', '#1f2937', '#111827'] }, 'auto');
   assert.equal(guarded.background, '#111827');
-  assert.equal(guarded.title, '#f9fafb');
-  assert.equal(guarded.accent, '#f9fafb');
+  for (const colour of [guarded.title, guarded.accent]) {
+    assert.ok(!['#111827', '#1f2937'].includes(colour));
+    assert.ok(contrastRatio(colour, guarded.background) >= 4.5);
+  }
 
   const midGray = resolveCarouselTheme({ colours: ['#777777'] }, 'auto');
   assert.equal(midGray.background, '#777777');
-  assert.equal(midGray.title, '#000000');
   assert.ok(contrastRatio(midGray.title, midGray.background) >= 4.5);
   assert.ok(contrastRatio(midGray.body, midGray.background) >= 4.5);
 
@@ -150,9 +152,11 @@ test('visual brand palette enforces WCAG contrast on captions and 60/30/10 carou
 
   // Accent text must meet 4.5:1 AA contrast (~4.0:1 indigo falls back; ~6.0:1 indigo passes)
   const subAaAuto = resolveCarouselTheme({ colours: ['#111827', '#f9fafb', '#6366f1'] }, 'auto');
-  assert.equal(subAaAuto.accent, '#f9fafb');
   const subAaDark = resolveCarouselTheme({ colours: ['#111827', '#f9fafb', '#6366f1'] }, 'dark');
-  assert.equal(subAaDark.accent, '#a78bfa');
+  for (const theme of [subAaAuto, subAaDark]) {
+    assert.notEqual(theme.accent, '#6366f1');
+    assert.ok(contrastRatio(theme.accent, theme.background) >= 4.5);
+  }
   const aaDark = resolveCarouselTheme({ colours: ['#111827', '#f9fafb', '#818cf8'] }, 'dark');
   assert.equal(aaDark.accent, '#818cf8');
 });
@@ -177,7 +181,7 @@ test('short video selection receives only audience/description niche context and
       seenSystem = JSON.stringify(body.system);
       return Response.json({
         id: 'msg-1', type: 'message', role: 'assistant', model: 'claude-opus-5-5',
-        content: [{ type: 'text', text: JSON.stringify({ status: 'ok', segments: [{ startSeconds: 1, endSeconds: 11 }] }) }],
+        content: [readsSkill, { type: 'text', text: JSON.stringify({ status: 'ok', segments: [{ startSeconds: 1, endSeconds: 11 }] }) }],
         stop_reason: 'end_turn', stop_sequence: null,
         usage: { input_tokens: 100, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
       });
@@ -201,7 +205,7 @@ test('short video selection receives only audience/description niche context and
       },
     },
   );
-  assert.match(clip.promptVersion!, /\+niche-v1$/);
+  assert.match(clip.promptVersion!, /\+niche-v1\+skill-short-video@\d+$/);
   assert.match(seenSystem, /audience_context/);
   assert.match(seenMessages, /Indie SaaS founders/);
   assert.match(seenMessages, /Weekly growth breakdowns/);

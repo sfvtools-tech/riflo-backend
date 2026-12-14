@@ -38,6 +38,8 @@ export type Transcript = { text: string; words: Array<{ text: string; start: num
 export type GenerationUsage = {
   inputTokens: number | null; outputTokens: number | null; nonCachedInputTokens: number | null;
   cacheReadTokens: number | null; cacheWriteTokens: number | null; seconds: number | null;
+  // Code-execution containers started (skills run in one; retries reuse it). Billed at a 5-minute minimum after Anthropic's free monthly hours, so not priced yet.
+  containers?: number;
   textCalls?: Array<{
     purpose: 'create' | 'length_repair'; model: string; promptVersion: string;
     elapsedMilliseconds: number; usage: GenerationUsage;

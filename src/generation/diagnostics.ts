@@ -1,4 +1,4 @@
-const reasons = ['invalid_shape', 'invalid_status', 'insufficient_source_has_content', 'empty_text', 'invalid_characters', 'unsupported_markup', 'character_limit', 'word_limit', 'item_count', 'invalid_timestamps', 'out_of_order', 'word_boundary', 'word_crosses_boundary', 'duration_limit', 'invalid_source_duration', 'byte_limit'] as const;
+const reasons = ['invalid_shape', 'invalid_status', 'insufficient_source_has_content', 'empty_text', 'invalid_characters', 'unsupported_markup', 'thread_numbering', 'style_formatting', 'avoid_phrase', 'character_limit', 'word_limit', 'item_count', 'invalid_timestamps', 'out_of_order', 'word_boundary', 'word_crosses_boundary', 'duration_limit', 'invalid_source_duration', 'byte_limit'] as const;
 const fields = ['post', 'status', 'text', 'title', 'subject', 'previewText', 'bodyMarkdown', 'slides', 'slideTitle', 'slideBody', 'segments', 'sourceDuration', 'segment', 'transcript', 'words', 'wordText', 'wordTiming', 'startSeconds', 'endSeconds'] as const;
 
 export type ValidationIssue = {

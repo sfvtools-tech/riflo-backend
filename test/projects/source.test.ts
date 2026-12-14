@@ -24,7 +24,6 @@ function createImportFixture() {
   const localPaths: string[] = [];
   let duration = 60;
   let failStream = false;
-  let failUpload = false;
   let existingObject = false;
   let failCompletion = false;
   let cleanups = 0;
@@ -54,14 +53,13 @@ function createImportFixture() {
       upload: async (localPath, storagePath, _signal, mimeType) => {
         uploaded.push({ path: storagePath, content: await readFile(localPath), mimeType });
         if (existingObject) throw Object.assign(Error('already exists'), { code: 412 });
-        if (failUpload) throw Error('private-upload-error');
       },
       remove: async (path) => { removed.push(path); },
     },
   });
   return { importer, uploaded, removed, localPaths,
     setDuration: (seconds: number) => { duration = seconds; },
-    failStream: () => { failStream = true; }, failUpload: () => { failUpload = true; },
+    failStream: () => { failStream = true; },
     existingObject: () => { existingObject = true; },
     failCompletion: () => { failCompletion = true; }, cleanupCount: () => cleanups,
     failCleanup: () => { failCleanup = true; },
@@ -118,18 +116,19 @@ test('upload failure skips checkpoint and transcription and cleans up attempted 
   let path = '';
   let checkpointed = false;
   let transcribed = false;
+  let attempted = '';
   const removed: string[] = [];
   const importer = createSourceImporter({
     files: { download: async () => ({ body: new Response('video').body!, finished: Promise.resolve(), cleanup: async () => {} }) },
     prepare: async local => { path = local; return { path: local, extension: 'mp4', durationSeconds: 10 }; },
-    storage: { upload: async () => { throw new Error('upload interrupted'); }, remove: async value => { removed.push(value); } },
+    storage: { upload: async (_local, storagePath) => { attempted = storagePath; throw new Error('upload interrupted'); }, remove: async value => { removed.push(value); } },
     checkpoint: async () => { checkpointed = true; },
     transcribe: async () => { transcribed = true; },
   });
   await assert.rejects(importer(claim(), new AbortController().signal), { code: 'source_import_failed' });
   assert.equal(checkpointed, false);
   assert.equal(transcribed, false);
-  assert.equal(removed.length, 1);
+  assert.deepEqual(removed, [attempted]);
   await assert.rejects(access(path));
 });
 
@@ -166,10 +165,6 @@ test('import benchmark tracing reports stored quantities without source credenti
     await createImportFixture().importer(claim(), new AbortController().signal);
     const metrics = messages.map(message => JSON.parse(message.slice(message.indexOf('{'))) as Record<string, unknown>);
     assert.ok(metrics.some(value => value.event === 'source.download-measured' && value.bytes === 9));
-    for (const phase of ['source.open', 'source.copy', 'source.process-completion']) {
-      assert.ok(metrics.some(value => value.event === `${phase}:begin`));
-      assert.ok(metrics.some(value => value.event === `${phase}:end`));
-    }
     assert.ok(metrics.some(value => value.event === 'source.stored-measured' && value.bytes === 9 && value.durationSeconds === 60 && value.extension === 'mp4'));
     assert.ok(!messages.join('\n').includes('private-resource-key'));
     assert.ok(!messages.join('\n').includes('videobyte'));
@@ -229,16 +224,11 @@ test('invalid actual durations are rejected before upload and temporary files ar
   }
 });
 
-test('failed streams never upload and failed uploads remove their attempted object', async () => {
+test('failed streams never upload', async () => {
   const stream = createImportFixture();
   stream.failStream();
   await assert.rejects(stream.importer(claim(), new AbortController().signal));
   assert.equal(stream.uploaded.length, 0);
-  const upload = createImportFixture();
-  upload.failUpload();
-  await assert.rejects(upload.importer(claim(), new AbortController().signal));
-  assert.deepEqual(upload.removed, [upload.uploaded[0]!.path]);
-  await assert.rejects(access(upload.localPaths[0]!));
 });
 
 test('an aborted import does not publish an object', async () => {

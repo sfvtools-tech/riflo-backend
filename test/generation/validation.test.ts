@@ -54,7 +54,7 @@ test('generation stays unconfigured without keys and never assumes missing rates
   const env = { ANTHROPIC_API_KEY: 'test-key', DEEPGRAM_API_KEY: 'test-key', FFMPEG_PATH: '/test/ffmpeg' };
   const config = readGenerationConfig(env)!;
   assert.equal(config.rates.inputMicrosPerMillion, 2_000_000);
-  assert.equal(config.rates.cacheWriteMicrosPerMillion, null);
+  assert.equal(config.rates.cacheWriteMicrosPerMillion, 2_500_000);
   assert.ok(Object.values(readGenerationConfig({ ...env, ANTHROPIC_TEXT_MODEL: 'custom-model' })!.rates).every((rate) => rate === null));
   for (const additions of [
     { ANTHROPIC_TEXT_MODEL: '../../model' },
@@ -62,7 +62,7 @@ test('generation stays unconfigured without keys and never assumes missing rates
     { FFMPEG_PATH: 'ffmpeg' },
     { GENERATION_STAGE_TIMEOUT_MS: '0' },
     { GENERATION_STAGE_TIMEOUT_MS: '   ' },
-    { GENERATION_MAX_OUTPUT_TOKENS: '9000' },
+    { GENERATION_MAX_OUTPUT_TOKENS: '17000' },
     { ANTHROPIC_INPUT_MICROS_PER_MILLION: '-1' },
     { ANTHROPIC_INPUT_MICROS_PER_MILLION: '   ' },
     { DEEPGRAM_MICROS_PER_MINUTE: '   ' },

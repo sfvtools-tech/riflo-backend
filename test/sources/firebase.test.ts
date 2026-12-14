@@ -9,6 +9,7 @@ import { generationFeatures } from '../../src/generation/service.js';
 test('Firebase wiring keeps project services and stored-source generation independent of Drive setup', async () => {
   const config = readGenerationConfig({ ANTHROPIC_API_KEY: 'fake-anthropic-key', DEEPGRAM_API_KEY: 'fake-deepgram-key', FFMPEG_PATH: '/not-invoked' });
   const dependencies = createFirebaseDependencies('demo-riflo', undefined, 'demo-riflo.appspot.com', config);
+  const worker = createFirebaseIntakeWorker('demo-riflo', undefined, 'demo-riflo.appspot.com', '/not-invoked');
   try {
     assert.equal(dependencies.drive, undefined);
     assert.deepEqual(dependencies.sourceAvailability, { drive: { configured: false }, youtube: { configured: false } });
@@ -16,22 +17,13 @@ test('Firebase wiring keeps project services and stored-source generation indepe
     assert.ok(dependencies.projects);
     assert.ok(dependencies.generation);
     assert.deepEqual(dependencies.implementedFeatures, generationFeatures);
-  } finally {
-    const app = getApp('riflo-backend');
-    await getFirestore(app).terminate();
-    await deleteApp(app);
-  }
-});
-
-test('the intake worker exposes source readiness without requiring Drive or executing a job', async () => {
-  const worker = createFirebaseIntakeWorker('demo-riflo', undefined, 'demo-riflo.appspot.com', '/not-invoked');
-  try {
     assert.deepEqual(worker.sources, { drive: { configured: false }, youtube: { configured: false } });
-    assert.equal(typeof worker.cleanup, 'function');
   } finally {
-    const app = getApp('riflo-worker');
-    await getFirestore(app).terminate();
-    await deleteApp(app);
+    for (const name of ['riflo-backend', 'riflo-worker']) {
+      const app = getApp(name);
+      await getFirestore(app).terminate();
+      await deleteApp(app);
+    }
   }
 });
 

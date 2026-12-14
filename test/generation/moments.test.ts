@@ -6,6 +6,8 @@ import { createGenerationProviders } from '../../src/generation/providers.js';
 import { createGenerationWorker } from '../../src/generation/worker.js';
 import { readSavedMoments, shortVideoBoundaries, validateSuggestedMoments } from '../../src/generation/validation.js';
 import { GenerationError, unknownUsage, type GenerationClaim, type GenerationStore, type MomentsEventOutcome, type RateSnapshot, type SuggestedMoment, type Transcript } from '../../src/generation/service.js';
+import { readsSkill } from './tagged.js';
+import { uploadedSkills } from '../../src/generation/skills/ids.js';
 
 function timedTranscript(): Transcript {
   const sentences: Array<[number, number, string[]]> = [
@@ -110,7 +112,7 @@ test('extractMoments returns AttemptResult with usage, rates, and promptVersion 
     audio: async () => { throw new Error('unused'); },
     request: async () => Response.json({
       id: 'msg-moments', type: 'message', role: 'assistant', model: responseModel,
-      content: [{
+      content: [readsSkill, {
         type: 'text',
         text: JSON.stringify({
           moments: [
@@ -126,7 +128,7 @@ test('extractMoments returns AttemptResult with usage, rates, and promptVersion 
   assert.ok(extracted);
   assert.equal(extracted.provider, 'anthropic');
   assert.equal(extracted.model, 'claude-sonnet-5-5');
-  assert.equal(extracted.promptVersion, momentsPromptVersion);
+  assert.equal(extracted.promptVersion, momentsPromptVersion + '+skill-moments@' + uploadedSkills['moments']!.version);
   assert.equal(extracted.usage.inputTokens, 1000);
   assert.equal(extracted.usage.outputTokens, 200);
   assert.equal(extracted.value.length, 1);
@@ -168,7 +170,7 @@ test('extractMoments returns AttemptResult with usage, rates, and promptVersion 
       sentBody = JSON.parse(String(options?.body));
       return Response.json({
         id: 'msg-trunc', type: 'message', role: 'assistant', model: baseConfig.textModel,
-        content: [{ type: 'text', text: JSON.stringify({ moments: [] }) }],
+        content: [readsSkill, { type: 'text', text: JSON.stringify({ moments: [] }) }],
         stop_reason: 'max_tokens', stop_sequence: null,
         usage: { input_tokens: 500, output_tokens: 1200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
       });

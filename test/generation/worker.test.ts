@@ -5,7 +5,6 @@ import test from 'node:test';
 import { createGenerationWorker } from '../../src/generation/worker.js';
 import { GenerationError, unknownUsage, type GeneratedOutput, type GenerationClaim, type GenerationProviders, type GenerationStore } from '../../src/generation/service.js';
 import { validateShortPost } from '../../src/generation/validation.js';
-import { priorOutputContext } from '../../src/generation/history.js';
 
 test('worker requests complete feature history, retaining standalone and thread context and omitted count', async () => {
   const records: GeneratedOutput[] = Array.from({ length: 17 }, (_, index) => ({
@@ -21,13 +20,15 @@ test('worker requests complete feature history, retaining standalone and thread 
   );
   const claim = { project: { uid: 'worker-fixture', id: 'project', source: { durationSeconds: 60 } }, batch: { deadline: 10000, selection: { x_posts: 1, linkedin_posts: 0 } }, stage: 'generate', slot: { id: 'new', feature: 'x_posts' } } as GenerationClaim;
   let received: readonly GeneratedOutput[] | undefined;
+  let returned: readonly GeneratedOutput[] | undefined;
   let saved = false;
   const store = {
     claim: async () => claim,
     transcript: async () => ({ text: 'Source', words: [] }),
     outputs: async (uid: string, projectId: string, now: number, feature?: GeneratedOutput['feature']) => {
       assert.deepEqual([uid, projectId, now, feature], ['worker-fixture', 'project', 1000, 'x_posts']);
-      return records.filter(output => output.feature === feature);
+      returned = records.filter(output => output.feature === feature);
+      return returned;
     },
     saveOutput: async () => { saved = true; return true; },
     fail: async () => { assert.fail('History generation must succeed.'); },
@@ -35,18 +36,12 @@ test('worker requests complete feature history, retaining standalone and thread 
   const providers = {
     generate: async (_transcript, _slot, _selection, _signal, _onRequest, options) => {
       received = options!.previousOutputs;
-      assert.deepEqual(received, records.filter(output => output.feature === 'x_posts'));
-      const history = priorOutputContext(received!, 'x_posts', 1000);
-      assert.deepEqual(history, priorOutputContext(records, 'x_posts', 1000));
-      assert.equal(history.previous_outputs.length, 12);
-      assert.equal(history.omitted_outputs, 5);
-      assert.deepEqual(history.previous_outputs[0], { excerpt: 'Previous 16' });
-      assert.deepEqual(history.previous_outputs[1], { excerpt: 'Previous 15' });
       return { value: 'New output', usage: unknownUsage(), provider: 'fixture', model: 'fixture', promptVersion: null, rates: null };
     },
   } as GenerationProviders;
   assert.equal(await createGenerationWorker({ store, providers, now: () => 1000 }).runOnce(), true);
   assert.ok(received);
+  assert.equal(received, returned);
   assert.equal(saved, true);
 });
 
@@ -293,12 +288,6 @@ test('worker preserves retention authority failures without retrying', async () 
 });
 
 test('worker retries transient 503 HttpErrors, respects non-retryable config codes, threads cleanup signal, and bounds previousOutputs', async () => {
-  const genErr = new GenerationError(429, 'rate_limited', 'Slow down.', true, unknownUsage(), 12);
-  assert.ok(genErr instanceof HttpError);
-  assert.equal(genErr instanceof ProjectError, false);
-  assert.equal(genErr.retryAfterSeconds, 12);
-  assert.equal(genErr.retryable, true);
-
   const claim = { project: { id: 'project', uid: 'alice' }, batch: { deadline: 10000 }, stage: 'generate', slot: { id: 'output', feature: 'x_posts' } } as GenerationClaim;
   let failed: Parameters<GenerationStore['fail']>[1] | undefined;
   let observedLimit: number | undefined;

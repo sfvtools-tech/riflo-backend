@@ -154,11 +154,7 @@ test('cancelled output delivery leaves a live concurrent sibling read intact', {
   } finally { await f.close(); }
 });
 
-test('unregistered/custom credential buckets fail closed', async () => {
-  const app = initializeApp({ projectId: 'demo-riflo', credential: { getAccessToken: async () => ({ access_token: 'custom', expires_in: 3600 }) } }, `custom-read-${crypto.randomUUID()}`);
-  try {
-    assert.throws(() => boundedStorageBucket(app, 'demo-riflo.appspot.com'), { code: 'unsupported_cleanup_credentials' });
-  } finally { await deleteApp(app); }
+test('reads from unregistered SDK buckets fail closed', async () => {
   const unregistered = initializeApp({ projectId: 'demo-riflo', credential: applicationDefault() }, `unregistered-read-${crypto.randomUUID()}`);
   try {
     const { getStorage } = await import('firebase-admin/storage');

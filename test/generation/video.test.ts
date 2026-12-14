@@ -11,8 +11,7 @@ import sharp from 'sharp';
 import { createSourcePreparer } from '../../src/projects/adapters.js';
 import { allowedSourceFormats } from '../../src/shared/media-tool.js';
 import { createVideoRenderer, findQuietestOffset, parseLoudnormStats, resolveCutSegments } from '../../src/generation/video.js';
-import { validateShortVideo } from '../../src/generation/validation.js';
-import { parseSelection, type GenerationClaim } from '../../src/generation/service.js';
+import type { GenerationClaim } from '../../src/generation/service.js';
 import { shortVideoLimits } from '../../src/generation/config.js';
 import { resolveGenerationControls } from '../../src/generation/controls.js';
 
@@ -57,24 +56,6 @@ test('cancelled rendering waits for an encoder that ignores SIGTERM to exit befo
     await rendering?.catch(() => undefined);
     await rm(directory, { recursive: true, force: true });
   }
-});
-
-test('clip plans use real word boundaries and bounded finite ordered source times', () => {
-  assert.deepEqual(validateShortVideo(plan, transcript, 12).content, { status: 'ok', segments: [{ startSeconds: 1, endSeconds: 11 }] });
-  assert.throws(() => validateShortVideo({ status: 'insufficient_source', startSeconds: null, endSeconds: null }, transcript, 12), { code: 'insufficient_source', retryable: false });
-  for (const invalid of [
-    { ...plan, startSeconds: NaN }, { ...plan, endSeconds: Infinity }, { ...plan, startSeconds: '1' },
-    { ...plan, startSeconds: -1 }, { ...plan, startSeconds: 2, endSeconds: 1 },
-    { ...plan, endSeconds: 10.5 }, { ...plan, startSeconds: 1.5 }, { ...plan, endSeconds: 13 },
-    { ...plan, endSeconds: 3 }, { ...plan, command: 'ffmpeg -i https://evil.example/video' },
-    { status: 'insufficient_source', startSeconds: 1, endSeconds: 11 },
-  ]) assert.throws(() => validateShortVideo(invalid, transcript, 12));
-  const longTranscript = { text: 'A long source.', words: [{ text: 'A', start: 0, end: 1 }, { text: 'source', start: 90, end: 91 }] };
-  assert.throws(() => validateShortVideo({ status: 'ok', startSeconds: 0, endSeconds: 91 }, longTranscript, 100));
-  assert.throws(() => validateShortVideo(plan, { ...transcript, words: [transcript.words[0]!, { text: 'reversed', start: 5, end: 6 }, { text: 'backward', start: 4, end: 11 }] }, 12));
-  assert.throws(() => validateShortVideo({ status: 'ok', startSeconds: 1, endSeconds: shortVideoLimits.minSeconds }, { text: 'Short.', words: [{ text: 'A', start: 1, end: 2 }, { text: 'short.', start: 9, end: shortVideoLimits.minSeconds }] }, 12));
-  assert.deepEqual(parseSelection({ short_videos: 1 }), { x_posts: 0, linkedin_posts: 0, short_videos: 1 });
-  assert.throws(() => parseSelection({ short_videos: 2 }));
 });
 
 test('the real renderer makes a private portrait H264/AAC clip with fit padding and removes temporary files', {

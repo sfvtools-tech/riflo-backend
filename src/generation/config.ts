@@ -18,16 +18,17 @@ function integer(value: string | undefined, fallback: number | null, name: strin
   if (!value.trim() || !Number.isSafeInteger(number) || number < 0 || number > maximum) throw new Error(`${name} must be a nonnegative whole number within its supported range.`);
   return number;
 }
-// Standard synchronous API prices verified 2026-10-31 against Anthropic model docs.
-// Cache-write TTL is not retained in our usage shape, so its rate stays unknown.
+// Standard synchronous API prices (including 5m ephemeral cache-write at 1.25x input).
 export const knownAnthropicModels: Readonly<Record<string, {
   input: number;
   output: number;
   cacheRead: number;
-  thinking?: { type: 'between_tools' };
+  cacheWrite: number;
+  thinking: { type: 'adaptive' };
+  effort: 'low' | 'medium' | 'high';
 }>> = {
-  'claude-sonnet-5-5': { input: 2_000_000, output: 10_000_000, cacheRead: 100_000, thinking: { type: 'between_tools' } },
-  'claude-opus-5-5': { input: 4_000_000, output: 20_000_000, cacheRead: 200_000 },
+  'claude-sonnet-5-5': { input: 2_000_000, output: 10_000_000, cacheRead: 100_000, cacheWrite: 2_500_000, thinking: { type: 'adaptive' }, effort: 'medium' },
+  'claude-opus-5-5': { input: 4_000_000, output: 20_000_000, cacheRead: 200_000, cacheWrite: 5_000_000, thinking: { type: 'adaptive' }, effort: 'medium' },
 };
 
 function modelRates(env: NodeJS.ProcessEnv, model: string, prefix: string, fallback?: GenerationConfig['rates']): GenerationConfig['rates'] {
@@ -36,7 +37,7 @@ function modelRates(env: NodeJS.ProcessEnv, model: string, prefix: string, fallb
     inputMicrosPerMillion: integer(env[`${prefix}INPUT_MICROS_PER_MILLION`], fallback?.inputMicrosPerMillion ?? known?.input ?? null, `${prefix}INPUT_MICROS_PER_MILLION`),
     outputMicrosPerMillion: integer(env[`${prefix}OUTPUT_MICROS_PER_MILLION`], fallback?.outputMicrosPerMillion ?? known?.output ?? null, `${prefix}OUTPUT_MICROS_PER_MILLION`),
     cacheReadMicrosPerMillion: integer(env[`${prefix}CACHE_READ_MICROS_PER_MILLION`], fallback?.cacheReadMicrosPerMillion ?? known?.cacheRead ?? null, `${prefix}CACHE_READ_MICROS_PER_MILLION`),
-    cacheWriteMicrosPerMillion: integer(env[`${prefix}CACHE_WRITE_MICROS_PER_MILLION`], fallback?.cacheWriteMicrosPerMillion ?? null, `${prefix}CACHE_WRITE_MICROS_PER_MILLION`),
+    cacheWriteMicrosPerMillion: integer(env[`${prefix}CACHE_WRITE_MICROS_PER_MILLION`], fallback?.cacheWriteMicrosPerMillion ?? known?.cacheWrite ?? null, `${prefix}CACHE_WRITE_MICROS_PER_MILLION`),
     transcriptionMicrosPerMinute: integer(env.DEEPGRAM_MICROS_PER_MINUTE, null, 'DEEPGRAM_MICROS_PER_MINUTE'),
   };
 }
@@ -72,9 +73,10 @@ export function readGenerationConfig(env: NodeJS.ProcessEnv): GenerationConfig |
 export const anthropicDefaults = {
   textModel: 'claude-sonnet-5-5',
   longFormModel: 'claude-opus-5-5',
-  textMaxTokens: 1200,
-  longFormMaxTokens: 4096,
-  maxTokensLimit: 8192,
+  textMaxTokens: 2400,
+  videoMaxTokens: 3200,
+  longFormMaxTokens: 6144,
+  maxTokensLimit: 16_384,
   stageTimeoutMilliseconds: 180_000,
   carouselRenderTimeoutMilliseconds: 180_000,
   videoRenderTimeoutMilliseconds: 600_000,
@@ -130,6 +132,6 @@ export const suggestedMomentLimits = {
   hookCharacters: 140,
   payoffCharacters: 140,
   summaryCharacters: 200,
-  maxOutputTokens: 1200,
+  maxOutputTokens: 2048,
   timeoutMilliseconds: 30_000,
 } as const;

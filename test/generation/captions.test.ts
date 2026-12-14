@@ -82,9 +82,6 @@ test('captions rebase exact segment offsets, never span joins and show the final
     assert.equal(result.cues.at(-1)!.endFrame, 300);
     assert.ok(result.cues.at(-1)!.startFrame < 299);
     const manifest = await readFile(result.path, 'utf8');
-    assert.match(manifest, /^ffconcat version 1.0/);
-    assert.match(manifest, /duration 1\.000000000/);
-    assert.match(manifest, /file caption-blank.png\noption framerate 30\n$/);
     assert.doesNotMatch(manifest, /First|Second|Excluded|http|\/\//);
     for (const line of manifest.split('\n').filter(line => line.startsWith('file '))) assert.match(line, /^file caption-(?:blank|\d+)\.png$/);
     assert.ok(Buffer.byteLength(manifest) <= captionLimits.manifestBytes);

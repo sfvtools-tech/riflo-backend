@@ -1501,59 +1501,42 @@ test('legacy lease crashes without dispatch evidence retain the bounded retry bu
   });
 });
 
-test('settlement reads each original allowance ledger once per transaction', emulatorOnly, async () => {
-  await withStore(async ({ uid, db, store, readySource }) => {
+test('settlement keeps each original allowance ledger consistent at every step', emulatorOnly, async () => {
+  const { grantPeriod } = await import('../../src/access/accepted-work.js');
+  await withStore(async ({ uid, db, store, grant, readySource }) => {
+    const ledgerRef = db.collection('accounts').doc(uid).collection('allowances').doc(grantPeriod(grant as any));
+    const expectLedger = async (reserved: [number, number], consumed: [number, number]) => {
+      const ledger = (await ledgerRef.get()).data()!;
+      assert.deepEqual([ledger.reserved.x_posts, ledger.reserved.sourceSeconds], reserved);
+      assert.deepEqual([ledger.consumed.x_posts, ledger.consumed.sourceSeconds], consumed);
+    };
     const id = await readySource();
     await store.start(uid, id, 'ledger-read-count', { x_posts: 2, linkedin_posts: 0 }, now + 2);
-    const original = db.runTransaction.bind(db);
-    let reads: string[] = [];
-    db.runTransaction = ((callback: any, options: any) => original(async transaction => {
-      const get = transaction.get.bind(transaction);
-      transaction.get = ((ref: any) => {
-        if (ref.path?.includes('/allowances/')) reads.push(ref.path);
-        return get(ref);
-      }) as typeof transaction.get;
-      const getAll = transaction.getAll.bind(transaction);
-      transaction.getAll = ((...refs: any[]) => {
-        for (const ref of refs) {
-          if (ref?.path?.includes('/allowances/')) reads.push(ref.path);
-        }
-        return getAll(...refs);
-      }) as typeof transaction.getAll;
-      return callback(transaction);
-    }, options)) as typeof db.runTransaction;
-    const measured = async (action: () => Promise<unknown>) => {
-      reads = [];
-      const value = await action();
-      assert.equal(reads.length, 1);
-      assert.equal(new Set(reads).size, 1);
-      return value;
-    };
-    try {
-      const transcription = (await store.claim('read-counter', now + 3, 1000))!;
-      assert.equal(await measured(() => store.saveTranscript(transcription, result(transcript), now + 4)), true);
-      const delivered = (await store.claim('read-counter', now + 5, 1000))!;
-      assert.equal(await measured(() => store.saveOutput(delivered, result('A measured valid output.'), now + 6)), true);
-      assert.equal(await measured(() => store.saveOutput(delivered, result('A stale valid output.'), now + 6)), false);
-      const failed = (await store.claim('read-counter', now + 7, 1000))!;
-      assert.equal(await measured(() => store.fail(failed, { code: 'fixture_failure', retryable: false, usage: unknownUsage(), provider: 'fixture', model: 'fixture', rates: null }, now + 8)), true);
-      const ledger = (await db.doc(reads[0]!).get()).data()!;
-      assert.equal(ledger.consumed.x_posts, 1);
-      assert.equal(ledger.reserved.x_posts, 0);
-      assert.equal(ledger.consumed.sourceSeconds, 60);
-      // A fresh transcript-only retry still validates and settles its original ledger once.
-      const retryId = await readySource();
-      await store.start(uid, retryId, 'ledger-transcript-first', { x_posts: 1, linkedin_posts: 0 }, now + 9);
-      const failedTranscript = (await store.claim('read-counter', now + 10, 1000))!;
-      await store.fail(failedTranscript, { code: 'transcription_configuration_failed', retryable: false, usage: unknownUsage(), provider: 'fixture', model: 'fixture', rates: null }, now + 11);
-      await store.start(uid, retryId, 'ledger-transcript-retry', { x_posts: 0, linkedin_posts: 0 }, now + 12, undefined, 'transcription_retry');
-      const retry = (await store.claim('read-counter', now + 13, 1000))!;
-      assert.equal(await measured(() => store.saveTranscript(retry, result(transcript), now + 14)), true);
-    } finally { db.runTransaction = original; }
+    const transcription = (await store.claim('read-counter', now + 3, 1000))!;
+    assert.equal(await store.saveTranscript(transcription, result(transcript), now + 4), true);
+    await expectLedger([2, 0], [0, 60]);
+    const delivered = (await store.claim('read-counter', now + 5, 1000))!;
+    assert.equal(await store.saveOutput(delivered, result('A measured valid output.'), now + 6), true);
+    await expectLedger([1, 0], [1, 60]);
+    assert.equal(await store.saveOutput(delivered, result('A stale valid output.'), now + 6), false);
+    await expectLedger([1, 0], [1, 60]);
+    const failed = (await store.claim('read-counter', now + 7, 1000))!;
+    assert.equal(await store.fail(failed, { code: 'fixture_failure', retryable: false, usage: unknownUsage(), provider: 'fixture', model: 'fixture', rates: null }, now + 8), true);
+    await expectLedger([0, 0], [1, 60]);
+    // A fresh transcript-only retry still validates and settles its original ledger.
+    const retryId = await readySource();
+    await store.start(uid, retryId, 'ledger-transcript-first', { x_posts: 1, linkedin_posts: 0 }, now + 9);
+    const failedTranscript = (await store.claim('read-counter', now + 10, 1000))!;
+    await store.fail(failedTranscript, { code: 'transcription_configuration_failed', retryable: false, usage: unknownUsage(), provider: 'fixture', model: 'fixture', rates: null }, now + 11);
+    await expectLedger([0, 0], [1, 120]);
+    await store.start(uid, retryId, 'ledger-transcript-retry', { x_posts: 0, linkedin_posts: 0 }, now + 12, undefined, 'transcription_retry');
+    const retry = (await store.claim('read-counter', now + 13, 1000))!;
+    assert.equal(await store.saveTranscript(retry, result(transcript), now + 14), true);
+    await expectLedger([0, 0], [1, 120]);
   });
 });
 
-test('availability reads shared funding ledgers once and retains legacy validation', emulatorOnly, async () => {
+test('availability funds shared ledgers per grant shape and retains legacy validation', emulatorOnly, async () => {
   const { planGrant } = await import('../../src/access/plans.js');
   const { emptyCounters } = await import('../../src/access/accounting.js');
   const { grantPeriod } = await import('../../src/access/accepted-work.js');
@@ -1562,28 +1545,21 @@ test('availability reads shared funding ledgers once and retains legacy validati
     const trial = planGrant('lower', 'trial-read-count', grant.startsAt, grant.expiresAt);
     const paid = planGrant('higher', 'paid-read-count', grant.startsAt, grant.expiresAt);
     const lifecycle = { kind: 'lifecycle', version: 1, revision: 2, withdrawnAt: null, trial, paid: { plan: 'higher', grant: paid, cancelAtPeriodEnd: false, nextPlan: null } };
-    const original = db.getAll.bind(db);
-    let reads: string[] = [];
-    db.getAll = ((...refs: any[]) => {
-      for (const ref of refs) if (ref.path?.includes('/allowances/')) reads.push(ref.path);
-      return original(...refs);
-    }) as typeof db.getAll;
-    try {
-      for (const [access, expected] of [[grant, 1], [trial, 1], [paid, 1], [lifecycle, 2], [{ ...paid, expiresAt: new Date(now).toISOString() }, 0]] as const) {
-        await db.collection('subscriptionGrants').doc(uid).set(access);
-        reads = [];
-        const availability = await store.availability!(uid, id, now + 2);
-        assert.equal(reads.length, expected);
-        assert.equal(new Set(reads).size, expected);
-        assert.equal(availability.outputs.x_posts.available, expected > 0);
-      }
-      for (const access of [grant, paid]) {
-        await db.collection('subscriptionGrants').doc(uid).set(access);
-        const counters = emptyCounters();
-        counters.reserved.sourceSeconds = -1;
-        await db.collection('accounts').doc(uid).collection('allowances').doc(grantPeriod(access as any)).set(counters);
-        await assert.rejects(store.availability!(uid, id, now + 2), /Invalid allowance counters/);
-      }
-    } finally { db.getAll = original; }
+    const remaining = new Map<unknown, number | undefined>();
+    for (const [access, available] of [[grant, true], [trial, true], [paid, true], [lifecycle, true], [{ ...paid, expiresAt: new Date(now).toISOString() }, false]] as const) {
+      await db.collection('subscriptionGrants').doc(uid).set(access);
+      const availability = await store.availability!(uid, id, now + 2);
+      assert.equal(availability.outputs.x_posts.available, available);
+      remaining.set(access, availability.credits?.remaining);
+    }
+    // Lifecycle trial plus paid share one balance funded by both ledgers.
+    assert.equal(remaining.get(lifecycle), remaining.get(trial)! + remaining.get(paid)!);
+    for (const access of [grant, paid]) {
+      await db.collection('subscriptionGrants').doc(uid).set(access);
+      const counters = emptyCounters();
+      counters.reserved.sourceSeconds = -1;
+      await db.collection('accounts').doc(uid).collection('allowances').doc(grantPeriod(access as any)).set(counters);
+      await assert.rejects(store.availability!(uid, id, now + 2), /Invalid allowance counters/);
+    }
   });
 });

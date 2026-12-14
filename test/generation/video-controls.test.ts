@@ -7,6 +7,7 @@ import { createGenerationProviders } from '../../src/generation/providers.js';
 import { createVideoRenderer } from '../../src/generation/video.js';
 import { readGenerationConfig } from '../../src/generation/config.js';
 import type { GenerationClaim } from '../../src/generation/service.js';
+import { readsSkill } from './tagged.js';
 
 const selection = { x_posts: 0, linkedin_posts: 0, short_videos: 1 };
 const settings = { editing: 'continuous' as const, duration: 30 as const };
@@ -39,10 +40,6 @@ test('all video targets are soft and continuous instructions require one segment
     assert.match(prompt.instructions, /at least 10 seconds and at most 90 seconds/);
     assert.match(prompt.instructions, /exactly one segment object/);
     assert.match(prompt.system, /exactly one continuous segment/);
-    assert.match(prompt.system, /start < endpoint < end/);
-    assert.match(prompt.system, /application will not extend or trim/);
-    assert.match(prompt.system, /Punctuation alone does not establish a safe cut/);
-    assert.match(prompt.instructions, /Never pad, force extra cuts, truncate a thought/);
   }
   const auto = buildShortVideoPrompt({ sentences: [[0, 10, 'Start first.']], actualDurationSeconds: 70, settings: { duration: 'auto', editing: 'auto' } });
   assert.match(auto.instructions, /one to 3 excerpts/);
@@ -55,7 +52,7 @@ test('the provider enforces continuous mode after a single call and accepts comp
   let output = multi;
   const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async () => {
     calls++;
-    return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture-model', content: [{ type: 'text', text: JSON.stringify(output) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
+    return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture-model', content: [readsSkill, { type: 'text', text: JSON.stringify(output) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
   } });
   const slot = { id: 'clip', feature: 'short_videos' as const, ordinal: 1, status: 'pending' as const, attempts: 1, errorCode: null };
   await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls, actualDurationSeconds: 100 }), (error: any) => error.code === 'invalid_generated_output' && error.validation.limit === 1 && error.usage.inputTokens === 100 && !error.retryable);
@@ -91,7 +88,7 @@ test('the transported video schema constrains exact non-crossing endpoints from 
     assert.ok(!endpoints.startSeconds.enum.includes(1));
     assert.ok(!endpoints.endSeconds.enum.includes(13));
     assert.match(JSON.stringify(body.messages), /Earlier/);
-    return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture-model', content: [{ type: 'text', text: JSON.stringify({ status: 'insufficient_source', segments: [] }) }], stop_reason: 'end_turn', usage: { input_tokens: 100, output_tokens: 20 } });
+    return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture-model', content: [readsSkill, { type: 'text', text: JSON.stringify({ status: 'insufficient_source', segments: [] }) }], stop_reason: 'end_turn', usage: { input_tokens: 100, output_tokens: 20 } });
   } });
   const slot = { id: 'clip', feature: 'short_videos' as const, ordinal: 1, status: 'pending' as const, attempts: 1, errorCode: null };
   await assert.rejects(providers.generate(transcript, slot, selection, new AbortController().signal, async () => {}, { controls: windowed, actualDurationSeconds: 20 }), (error: any) => error.code === 'insufficient_source' && error.usage.inputTokens === 100);

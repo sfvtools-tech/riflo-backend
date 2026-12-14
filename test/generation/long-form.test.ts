@@ -40,10 +40,6 @@ test('insufficient source is a non-success result rather than an empty delivered
   assert.throws(() => validateLongForm({ ...blog(), status: 'insufficient_source' }, 'blogs'), { code: 'invalid_generated_output' });
 });
 
-test('long formats are optional and limited to one of each per request', () => {
+test('blogs and newsletters can be selected together', () => {
   assert.deepEqual(parseSelection({ blogs: 1, newsletters: 1 }), { x_posts: 0, linkedin_posts: 0, blogs: 1, newsletters: 1 });
-  for (const selection of [{ blogs: 2 }, { newsletters: 2 }, { blogs: 0.5 }, { newsletters: '1' }]) {
-    assert.throws(() => parseSelection(selection));
-  }
-  assert.deepEqual(parseSelection(undefined), { x_posts: 2, linkedin_posts: 1 });
 });
