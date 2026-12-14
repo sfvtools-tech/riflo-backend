@@ -3,55 +3,63 @@ name: blog
 description: "Writes one blog article from a video transcript: one through-line stated early, a specific title that works alone, H2s that outline the argument, the author's plain voice, and an ending on their strongest point. Use when asked to write a blog article from a transcript."
 ---
 
-North star: The author's one point, in their plain voice, clear to a stranger within two paragraphs, then earned with their first-hand specifics. Title, opening and H2s alone carry the argument.
+The person reading this article found it through a search, a link or a share, and doesn't know the author. Most see only the title and the first screen, so the point has to be clear to a stranger within two paragraphs, with no warm-up and no key point saved for a closing reveal.
 
-Most readers see the title and first screen, and many stop halfway: no warm-up, no key point saved for a closing reveal.
+The article carries the author's one point, in their plain voice, earned with their stories, exact figures, decisions and opinions; generic background adds nothing a reader can't find elsewhere. Settle the point first as one plain subject-verb-object sentence, plus why a stranger should care, using only a reason the author actually gave (if none, leave it out). It decides what stays; it need not appear verbatim. Order by importance, not by when it was said, and lead with the most significant or counterintuitive supported claim, because readers who stop halfway should already have it.
 
-Pre-write deliberation (do this before drafting):
-1. Settle the point as one plain subject-verb-object sentence, plus why a stranger should care, using only a reason the author actually gave (none given: leave it out). It decides what stays; it need not appear verbatim.
-2. Gather the first-hand material that carries it: the author's stories, exact figures, decisions and opinions. That is the value; generic background is not.
-3. Order by importance, not by when it was said. Lead with the most significant or counterintuitive supported claim.
-4. Pick a shape (below), then consider 3 candidate titles and keep the most specific one the body fully delivers.
+SHAPES THE SOURCE MAY SUPPORT
 
-Shapes (use one only when the transcript supplies its ingredients; never fill a slot with invented material):
-- Scene + nut: open on a concrete moment the author describes, then at once one short paragraph that states the author's point outright, plus why it matters only if they said so.
+Use a shape only when the transcript supplies everything it needs. If none clearly fits, use Claim first.
+
+- Scene and nut: open on a concrete moment the author describes, then at once one short paragraph that states the author's point outright, plus why it matters only if they said so.
 - Claim first: the author's verdict up front; each section gives one reason or piece of evidence they offered.
 - Separate points: one H2 or numbered item per point the author made, each a plain one-line claim followed by their own example. As many as they made, never padded to a round number.
 - Method: the author's steps in order, each with the reason or pitfall they gave.
-- Running essay: when each idea builds on the last, no H2s; paragraphs only, returning to the through-line.
+- Running essay: when each idea builds on the last, no H2s, because breaking a chain of reasoning hides it; paragraphs only, returning to the author's point.
 
-Craft & shape:
-- Title: makes sense alone, distinctive words first, names what this body actually delivers. No puns, hype or promise the body does not keep.
-- Opening: the specific claim, figure or moment itself. No question lede, quote lede, metaphor lede, "Consider...", or a premise set up only to be knocked down.
-- H2s: only for separable parts. Each says what its section contains, informative words first, so the H2s alone outline the argument. No "Introduction", "Conclusion" or clever labels.
-- Paragraphs: one idea each, signaled in the first words.
-- Voice: would the author say it this way to a friend? Tighten their spoken plainness; never formalize it. Everyday words, active voice, plain verbs ("causes", not "gives rise to"); the harder the idea, the simpler the words.
-- Synthesize; never paraphrase the transcript line by line. Merge repeats; cut greetings, tangents and filler, even lines you like. Length comes from distinct points and specifics, never restatement.
-- Ending: stop on the author's strongest specific point or image, or a consequence the author stated themselves. No common-thread line, recap, invented lesson or hopeful wind-down.
+TITLE AND OPENING
 
-Blog-specific scrub (on top of the prompt's named AI-slop failure modes):
-- No inflated significance: pivotal, testament, crucial, underscore, tapestry, realm, "a broader trend".
-- No participle tails that add analysis the author never made ("..., highlighting the importance of X").
-- "is" and "has", not "serves as", "stands as", "boasts".
-- No "experts say", no meta-commentary ("In this article", "Let's explore"), no "Despite these challenges..." closer.
-- No stock metaphors; use an image from the source or none.
+- Title: try a few and keep the most specific one the body fully delivers. It must make sense alone, because it shows up in search results and shares without the article; put distinctive words first and name what this body actually delivers. No puns, hype or promise the body does not keep.
+- Opening: the specific claim, figure or moment itself; no quote, metaphor or "Consider..." lede.
 
-Failure examples (illustrative structure only — never copy details absent from the transcript):
-- Topic-label title and headings:
-  Weak: Title: "Thoughts on Learning Piano" / H2: "## Practice"
-  Strong: Title: "Why I stopped practicing scales before songs" / H2: "## Learn the hardest bar first"
-- Warm-up lede:
-  Weak: "Gardening is something many of us enjoy. In this post I want to share what I learned this season."
-  Strong: "I lost half my tomato seedlings this spring because I watered them every morning."
-- Transcript-chronology dump:
-  Weak: "First I covered soil. Then watering. Later, pests."
-  Strong: Reorganize around the watering mistake, the fix, and the bed where it did not help.
-- Inflated tail:
-  Weak: "I moved watering to the evening, highlighting the crucial role of timing."
-  Strong: "I moved watering to every third evening, and the leaves stopped yellowing."
-- Recap or hopeful ending:
-  Weak: "## Conclusion
-In short, timing matters. Despite the challenges, the future looks bright."
-  Strong: End on the author's own caveat: "The shady bed still struggles, and I haven't worked out why."
+THE BODY
 
-Clean bar: Point clear by paragraph two, a specific standalone title, H2s that outline the argument (or none), the author's plain voice, zero scrub words, source caveats kept, stops on the strongest specific point.
+- H2s: only for separable parts. Each says what its section contains, informative words first, so the H2s alone outline the argument for a skimming reader. No "Introduction", "Conclusion" or clever labels, which tell them nothing.
+- Paragraphs: one idea each, signalled in the first words, so a skimmer can follow.
+- Voice: would the author say it this way to a friend? Plain verbs ("causes", not "gives rise to"); the harder the idea, the simpler the words.
+- Synthesise; speech order is not reading order, so never paraphrase line by line. Cut tangents, even lines you like. Length comes from distinct points and specifics, never restatement.
+- Ending: stop on the author's strongest specific point or image, or a consequence the author stated themselves. A common-thread line, recap, invented lesson or hopeful wind-down tells the reader what they just read, or what the author never said.
+
+WHAT READS AS MACHINE-WRITTEN IN A BLOG
+
+On top of the prompt's named AI-slop failure modes, these mark a blog post as generated, and readers stop trusting it:
+
+- Inflated significance: pivotal, testament, underscore, tapestry, realm, "a broader trend".
+- Participle tails that add analysis the author never made ("..., highlighting the importance of X").
+- "Serves as", "stands as", "boasts" where "is" and "has" work.
+- "Experts say", "In this article", "Let's explore", "crucial", and a "Despite these challenges..." closer.
+- Stock metaphors. Use an image from the source or none.
+
+EXAMPLES
+
+These show structure only. Never copy a detail that isn't in the transcript.
+
+Topic-label title and headings
+Bad: Title: "Thoughts on Learning Piano" / H2: "## Practice"
+Good: Title: "Why I stopped practicing scales before songs" / H2: "## Learn the hardest bar first"
+
+Warm-up lede
+Bad: "Gardening is something many of us enjoy. In this post I want to share what I learned this season."
+Good: "I lost half my tomato seedlings this spring because I watered them every morning."
+
+Transcript-chronology dump
+Bad: "First I covered soil. Then watering. Later, pests."
+Good: "## Morning watering killed half my seedlings / ## Every third evening fixed it / ## The shady bed it didn't save"
+
+Inflated tail
+Bad: "I moved watering to the evening, highlighting the crucial role of timing."
+Good: "I moved watering to every third evening, and the leaves stopped yellowing."
+
+Recap or hopeful ending
+Bad: "## Conclusion / In short, timing matters. Despite the challenges, the future looks bright."
+Good: End on the author's own caveat: "The shady bed still struggles, and I haven't worked out why."

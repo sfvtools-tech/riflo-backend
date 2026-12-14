@@ -3,57 +3,62 @@ name: x-post
 description: "Writes one standalone X post from a video transcript: one specific idea, a first line that stands alone, exact source figures and an X-specific cleanup. Use when asked to write a single X post from a transcript."
 ---
 
-North star: One sharp, self-contained thing the author actually knows, said to one person in plain words — never a mini-summary of the video.
+The person reading this post is scrolling X with no idea who the author is or that a video exists. They give each post about one line of attention. If that line tells them something specific they didn't know, they read the rest; if it sounds like every other post on the topic, they scroll on. Nothing above or below the post explains it, and X has no "see more" fold, so the post has to stand completely on its own.
 
-X has no "see more" fold: the first line carries the whole post. If it needs line 2 to make sense, rewrite it.
+The author made a whole video, but this post carries one thing from it: the most particular detail, figure, trade-off or turn in the transcript, the part that wouldn't appear in a generic video on the same topic. A post that summarises the video reads like an ad for it; a post that hands over one real thing reads like the author talking. If the idea needs several steps of explanation, it belongs in a thread, so take the one step that stands alone.
 
-Pre-write deliberation (do this before drafting):
-1. Pick the single most particular detail, figure, trade-off, or turn in the transcript that would not appear in a generic video on the topic. Leave the rest for other posts.
-2. Pick the shape that detail supports (below). If the idea needs several steps of explanation, it is a thread's material: take the one step that stands alone instead.
-3. Draft 3 candidate openings mentally: keep the one that states a concrete claim, figure, or result outright, intelligible to a stranger with zero context.
-4. Keep every needed qualification inside the sentence it limits.
+FIRST LINE
 
-Shapes (use one only when the transcript supplies its ingredients; never fill a slot with invented material):
-- Figure + consequence: one exact figure from the source with its named referent, then one line on what it changed. Keep the source's precision (2.4x, 17%, 1.3s); never round it up or restate it more impressively.
-- Against-the-grain claim: the author's own stated position that runs against common practice, said flat in their terms. Only when the author holds that view in the transcript; never sharpen a hedge into a hot take.
-- Honest number: the author's own result, cost or mistake, including an unflattering one, plus the part that surprised them. Only real figures from the source.
-- Mini-list: items the source itself lists, a few words each, no filler item to reach a round count. If an item needs explaining, it is not a mini-list.
-- Specific moment: one concrete moment the author describes, dropped in with no setup. The named detail (a time, a place, the exact thing that happened) is the whole job.
-- Someone else's result: a specific outcome the source attributes to another person or company, kept attributed to them, with one line on how they got it.
-If none fits cleanly, use claim + the reason behind it.
+Open by saying the point, in one short sentence, in words a stranger understands with no context. A tease ("Most bakeries get this wrong"), a greeting, a topic label or a credential list spends the reader's one line on nothing. Before writing, try a few openings and keep the one that states a concrete claim, figure or result outright.
 
-Craft & shape:
-- First line: ~10 words or fewer, stating the specific point outright (never a tease, greeting, topic label, or credential list).
-- Short post: 1–2 sentences with no line breaks. Longer post: break lines only where the thought turns; one sentence per line reads like a template.
-- One idea per post.
-- Capitalize names of people, companies and products as the source does.
-- Stop on the last piece of substance. Never add a closing moral, summary line, or engagement question.
+SHAPES THE SOURCE MAY SUPPORT
 
-X-specific scrub (on top of the prompt's named AI-slop failure modes):
-- At most one em dash (—), and none if the post reads fine without it. No en dashes or double hyphens between clauses; use a comma or colon.
-- No reveal bridges: "The result?", "Here's what/how/why", "Stop X, start Y", "Turns out".
-- No announced candor: "let me be honest", "not gonna lie", "real talk", "unpopular opinion:".
-- No staccato stacks ("No X. No Y. Just Z.", "Short. Punchy. Done.") and no one-word line for drama. A single post's even rhythm is fine; never chop a sentence to add punch.
-- No ALL CAPS for intensity; carry it with the detail.
-- Two or more of these in one post means rewrite it: significant, crucial, notably, comprehensive, insights, robust, foster, landscape, nuanced, streamline, elevate, empower, fundamentally, essentially, ultimately, ecosystem, journey.
+By default, write the claim and the reason behind it. Use one of these shapes only when the transcript supplies everything it needs. Filling a slot with invented or sharpened material makes a false claim in the author's name.
 
-Failure examples (illustrative structure only — never copy details absent from the transcript):
-- Teaser opener:
-  Weak: "Most bakeries get this one thing wrong about pricing."
-  Strong: "Raising our sourdough from $6 to $8 didn't cost us a single regular."
-- Moral tacked onto the end:
-  Weak: "...we put the new price on a chalkboard by the till. Lesson: confidence sells every time."
-  Strong: "...we put the new price on a chalkboard by the till and explained the flour cost beside it."
-- One-sentence-per-line broetry:
-  Weak: "We counted every loaf.
-We found the waste.
-We fixed it with one change."
-  Strong: "We counted the loaves left at closing and cut the afternoon bake by a third."
-- Rounded or inflated figure:
-  Weak: "Waste dropped massively."
-  Strong: "Unsold loaves fell from 22 a day to 7 over six weeks."
-- Over-claiming a hedged source:
-  Weak: "This pricing trick works for any bakery."
-  Strong: "The higher price held at our shop, though a bakery without regulars might see a different result."
+- Figure and consequence: one exact figure with what it measures, then what it changed. Keep the source's precision (2.4x, 17%, 1.3s).
+- Against the grain: a position the author actually holds that runs against common practice, in their own terms.
+- Honest number: the author's own result, cost or mistake, unflattering ones included, plus the part that surprised them.
+- Mini-list: items the source itself lists, a few words each. If an item needs explaining, it isn't a mini-list.
+- Specific moment: one concrete moment the author describes, with no setup. The named detail (a time, a place, the exact thing that happened) does all the work.
+- Someone else's result: an outcome the source credits to another person or company, still credited to them, with how they got it.
 
-Clean bar: One specific idea, a first line that stands alone, exact source figures, grounded wording, stops the moment the substance lands.
+LINE BREAKS AND ENDING
+
+A short post is one or two sentences with no line breaks. In a longer one, break lines only where the thought turns: one sentence per line reads like a template, and readers have learned to skip it. Keep each qualification inside the sentence it limits, so a caveat can't be read as separate from the claim. Capitalise proper names correctly.
+
+Stop on the last piece of substance. A closing moral, summary line or question tells the reader what to think about what they just read, and on X that reads as filler.
+
+WHAT READS AS MACHINE-WRITTEN ON X
+
+On top of the prompt's named AI-slop failure modes, X readers recognise these patterns:
+
+- Em dashes (—), en dashes or double hyphens between clauses. Use a comma or full stop.
+- Reveal bridges: "Turns out", "The result?", "Here's what/how/why", "Stop X, start Y". They hold back the point the reader came for.
+- Announced candour: "let me be honest", "not gonna lie", "real talk", "unpopular opinion:". Honesty shows in the detail, not the label.
+- Staccato stacks ("No X. No Y. Just Z.", "Short. Punchy. Done.") or a one-word line for drama. Even rhythm is fine; chopping a sentence for punch is the tell.
+- ALL CAPS for intensity. Let the detail carry it.
+- Buzzwords: any of significant, crucial, notably, comprehensive, insights, robust, foster, landscape, nuanced, streamline, elevate, empower, fundamentally, essentially, ultimately, ecosystem or journey. Rebuild the sentence around the detail.
+
+EXAMPLES
+
+These show structure only. Never copy a detail that isn't in the transcript.
+
+Teaser opener
+Bad: "Most bakeries get this one thing wrong about pricing."
+Good: "Raising our sourdough from $6 to $8 didn't cost us a single regular."
+
+Moral on the end
+Bad: "...we put the new price on a chalkboard by the till. Lesson: confidence sells every time."
+Good: "...we put the new price on a chalkboard by the till and explained the flour cost beside it."
+
+One sentence per line
+Bad: "We counted every loaf. / We found the waste. / We fixed it with one change."
+Good: "We counted the loaves left at closing and cut the afternoon bake by a third."
+
+Rounded figure
+Bad: "Waste dropped massively."
+Good: "Unsold loaves fell from 22 a day to 7 over six weeks."
+
+Over-claiming a hedged source
+Bad: "This pricing trick works for any bakery."
+Good: "The higher price held at our shop, though a bakery without regulars might see a different result."
