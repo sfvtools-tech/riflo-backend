@@ -7,6 +7,7 @@ import { resolveGenerationControls } from '../../src/generation/controls.js';
 import { createGenerationProviders } from '../../src/generation/providers.js';
 import { readGenerationConfig } from '../../src/generation/config.js';
 import { createGenerationService, type GeneratedOutput, type GenerationBatch, type GenerationStore } from '../../src/generation/service.js';
+import { firstRequestPrefix, readsSkill } from './tagged.js';
 
 const settings = { mode: 'thread' as const, maxPosts: 10, numbering: 'include' as const };
 const selection = { x_posts: 1, linkedin_posts: 0 };
@@ -14,7 +15,7 @@ const controls = resolveGenerationControls({ formats: { x_posts: settings } }, s
 const config = readGenerationConfig({ ANTHROPIC_API_KEY: 'fixture', DEEPGRAM_API_KEY: 'fixture', FFMPEG_PATH: '/unused' })!;
 const slot = { id: 'thread', feature: 'x_posts' as const, ordinal: 1, status: 'pending' as const, attempts: 1, errorCode: null };
 const source = { text: 'A useful source lesson.', words: [{ text: 'Lesson.', start: 0, end: 10 }] };
-const response = (value: unknown, stop = 'end_turn') => Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture-model', content: [{ type: 'text', text: JSON.stringify(value) }], stop_reason: stop, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
+const response = (value: unknown, stop = 'end_turn') => Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture-model', content: [readsSkill, { type: 'text', text: JSON.stringify(value) }], stop_reason: stop, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
 
 test('thread validation uses actual M, allows a coherent one-post result and enforces weighted final limits', () => {
   const one = validateXThread({ status: 'ok', posts: [' A supported point. '] }, settings);
@@ -71,7 +72,7 @@ test('provider generates one coherent thread with member reuse, separate history
   assert.match(JSON.stringify(sent.system), /Individual historical posts and material may be reused/);
   assert.doesNotMatch(JSON.stringify(sent.system), /Use them only to avoid repeating their main lesson|text set to an empty string/);
   assert.match(JSON.stringify(sent.messages), /never an exact count|maximum, never an exact count/);
-  assert.match(result.promptVersion!, /^x-thread-v5\+controls-v1\+history-v1$/);
+  assert.match(result.promptVersion!, /^x-thread-v6\+controls-v1\+history-v1\+skill-[a-z-]+@\d+$/);
 });
 
 test('thread source failures and truncated responses retain costs without exposing a surviving remainder', async () => {
@@ -126,8 +127,8 @@ test('public thread metadata distinguishes maximum reservation, delivered credit
   assert.equal((await service.get('uid', 'project')).slots[0]!.credits, 0);
 });
 
-test('thread length failure cannot conceal a malformed or pre-numbered later member', async () => {
-  for (const bad of ['', '1/2 Pre-numbered.', '```bad', '\ufffe']) {
+test('thread length failure cannot conceal a malformed later member while pre-numbered threads get one bounded repair', async () => {
+  for (const bad of ['', '```bad', '\ufffe']) {
     let calls = 0;
     const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async () => {
       calls++;
@@ -136,6 +137,15 @@ test('thread length failure cannot conceal a malformed or pre-numbered later mem
     await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls }), (error: any) => error.code === 'invalid_generated_output' && error.validation.reason !== 'character_limit');
     assert.equal(calls, 1);
   }
+  let repairCalls = 0;
+  const repairing = createGenerationProviders({ config, audio: async () => assert.fail(), request: async () => {
+    repairCalls++;
+    return response({ status: 'ok', posts: repairCalls === 1 ? ['1/2 Pre-numbered opener.', '2/2 Second point.'] : ['Clean unnumbered opener.', 'Second point.'] });
+  } });
+  const repaired = await repairing.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls });
+  assert.equal(repairCalls, 2);
+  assert.deepEqual((repaired.value as { posts: string[] }).posts, ['Clean unnumbered opener.', 'Second point.']);
+  assert.match(repaired.promptVersion!, /\+repair-v1\+skill-[a-z-]+@\d+$/);
 });
 
 test('thread correction preserves immutable source, window, focus, brand and history data', async () => {
@@ -148,10 +158,11 @@ test('thread correction preserves immutable source, window, focus, brand and his
   const previous: GeneratedOutput = { id: 'old', feature: 'x_posts', text: 'Previous source lesson.', createdAt: 1, expiresAt: Date.now() + 100_000, model: 'fixture', promptVersion: 'fixture' };
   const result = await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls: accepted, actualDurationSeconds: 10, brand: { voice: 'Calm' }, previousOutputs: [previous] });
   assert.equal(requests.length, 2);
-  assert.deepEqual(requests[1].messages.slice(0, 2), requests[0].messages.slice(0, 2));
-  const context = JSON.stringify(requests[1].messages.slice(0, 2));
+  assert.deepEqual(requests[1].system, requests[0].system);
+  assert.deepEqual(firstRequestPrefix(requests[0], requests[1]), requests[0].messages[0].content);
+  const context = JSON.stringify(firstRequestPrefix(requests[0], requests[1]));
   for (const field of ['request_focus', 'source_window', 'correction_context', 'writing_preferences', 'previous_outputs']) assert.ok(context.includes(field));
   assert.deepEqual(requests[1].output_config, requests[0].output_config);
-  assert.match(result.promptVersion!, /\+length-correction-v2$/);
+  assert.match(result.promptVersion!, /\+length-correction-v2\+skill-[a-z-]+@\d+$/);
   assert.equal(result.usage.textCalls?.length, 2);
 });

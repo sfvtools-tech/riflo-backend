@@ -9,6 +9,8 @@ import { evaluationCases } from '../../evals/generation/cases.js';
 import { parseEvaluationArgs, runEvaluation, selectEvaluationJobs } from '../../evals/generation/run.js';
 import { generationFeatures } from '../../src/generation/service.js';
 import { shortVideoBoundaries, validateTranscript } from '../../src/generation/validation.js';
+import { readsSkill } from './tagged.js';
+import { uploadedSkills } from '../../src/generation/skills/ids.js';
 
 const env = { ANTHROPIC_API_KEY: 'private-evaluation-test-key', ANTHROPIC_TEXT_MODEL: 'test-model' };
 
@@ -19,7 +21,7 @@ async function withReport(run: (path: string) => Promise<void>) {
 }
 
 function response(output: unknown, raw = false) {
-  return Response.json({ id: 'eval-response', type: 'message', role: 'assistant', model: 'resolved-evaluation-model', content: [{ type: 'text', text: raw ? output : JSON.stringify(output) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } });
+  return Response.json({ id: 'eval-response', type: 'message', role: 'assistant', model: 'resolved-evaluation-model', content: [readsSkill, { type: 'text', text: raw ? output : JSON.stringify(output) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } });
 }
 
 test('evaluation fixtures cover six formats and retain valid timestamps including exact duration edges', () => {
@@ -92,7 +94,7 @@ test('evaluation retains safe validation measurements beside failed model usage'
     assert.deepEqual(result.validation, { reason: 'character_limit', field: 'text', actual: 282, limit: 280 });
     assert.equal(result.usage.outputTokens, 40);
     assert.equal(result.model, 'resolved-evaluation-model');
-    assert.equal(result.promptVersion, 'short-posts-v7+length-correction-v2');
+    assert.equal(result.promptVersion, 'short-posts-v8+length-correction-v2+skill-x-post@' + uploadedSkills['x-post']!.version);
     assert.equal(result.output, null);
     assert.equal(result.humanReview.status, 'pending');
   });
@@ -128,7 +130,8 @@ test('evaluation separates abstention, malformed provider output and visible for
       const raw = await readFile(path, 'utf8');
       const result = JSON.parse(raw).results[0];
       assert.equal(result.model, 'resolved-evaluation-model');
-      assert.equal(result.promptVersion, 'short-posts-v7');
+      // Failed and abstaining results carry the skill label too.
+      assert.equal(result.promptVersion, 'short-posts-v8+skill-x-post@' + uploadedSkills['x-post']!.version);
       assert.equal(result.humanReview.status, 'pending');
       if (scenario === 'insufficient') {
         assert.equal(result.outcome, 'insufficient_source');

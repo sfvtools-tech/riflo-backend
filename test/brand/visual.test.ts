@@ -8,6 +8,7 @@ import { brandFonts, readBrandFontBytes, resolveBrandFont } from '../../src/bran
 import { createHandler } from '../../src/http/app.js';
 import { contrastRatio, resolveCaptionColour, resolveCarouselTheme } from '../../src/brand/visual.js';
 import { createGenerationProviders } from '../../src/generation/providers.js';
+import { readsSkill } from '../generation/tagged.js';
 
 const fakeTtf = Buffer.concat([Buffer.from([0x00, 0x01, 0x00, 0x00]), Buffer.alloc(64, 0x20)]);
 
@@ -177,7 +178,7 @@ test('short video selection receives only audience/description niche context and
       seenSystem = JSON.stringify(body.system);
       return Response.json({
         id: 'msg-1', type: 'message', role: 'assistant', model: 'claude-opus-5-5',
-        content: [{ type: 'text', text: JSON.stringify({ status: 'ok', segments: [{ startSeconds: 1, endSeconds: 11 }] }) }],
+        content: [readsSkill, { type: 'text', text: JSON.stringify({ status: 'ok', segments: [{ startSeconds: 1, endSeconds: 11 }] }) }],
         stop_reason: 'end_turn', stop_sequence: null,
         usage: { input_tokens: 100, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
       });
@@ -201,7 +202,7 @@ test('short video selection receives only audience/description niche context and
       },
     },
   );
-  assert.match(clip.promptVersion!, /\+niche-v1$/);
+  assert.match(clip.promptVersion!, /\+niche-v1\+skill-short-video@\d+$/);
   assert.match(seenSystem, /audience_context/);
   assert.match(seenMessages, /Indie SaaS founders/);
   assert.match(seenMessages, /Weekly growth breakdowns/);

@@ -8,10 +8,11 @@
     "start": "node dist/server.js",
     "typecheck": "tsc",
     "access:admin": "tsx src/admin/access.ts",
-    "test": "node --import tsx --test --test-concurrency=1 test/**/*.test.ts",
+    "test": "node --import tsx --test --test-timeout=60000 'test/**/*.test.ts'",
     "build": "tsc --project tsconfig.build.json",
     "worker": "node dist/worker.js",
-    "dev:worker": "tsx watch --clear-screen=false --env-file=.env src/worker.ts"
+    "dev:worker": "tsx watch --clear-screen=false --env-file=.env src/worker.ts",
+    "skills:upload": "node --env-file=.env --import tsx src/admin/skills.ts"
   },
   "type": "module",
   "dependencies": {

@@ -3,7 +3,7 @@ import { cutListInstructions } from './craft.js';
 import type { Length } from '../controls.js';
 import { longFormLimits } from '../config.js';
 
-export const longFormPromptVersion = 'long-form-v10';
+export const longFormPromptVersion = 'long-form-v11';
 
 const system = `You turn a supplied video transcript into a draft grounded in that transcript.
 
@@ -14,13 +14,9 @@ If the source has no usable material, return status "insufficient_source" and em
 
 <writing>
 Use the transcript's main language. Write for a stranger who has never heard of the author.
-Choose before writing: (1) the one through-line of this piece, whether an argument, a method or a story, in a sentence a stranger would care about; (2) the source material that carries it. Leave the rest of the transcript out, however interesting. This is a written piece, not a recap; do not follow the transcript's order unless the through-line needs it.
-Open on the most interesting supported thing in the source, in plain words. No greeting, scene-setting or "in this episode". The first paragraph must deliver what the title or subject promised.
-Vary sentence and paragraph length. Each paragraph adds something supported by the source; combine repeated ideas.
 ${cutListInstructions}
-End on the last concrete point or its consequence for the reader, not a summary.
 Use less space when the source is brief. Never pad a draft to reach a word target. No invented examples, promises or calls to action.
-Content fields may use Markdown paragraphs, H2 headings, and lists for real steps or parallel items; no bold inside paragraphs. Do not include HTML, images, links, code fences, or tracking content. Titles, subjects, and preview text must be plain text.
+Content fields may use Markdown paragraphs, H2 headings, and lists for real steps or parallel items; no bold inside paragraphs and no H1 headings. Do not include HTML, images, links, code fences, or tracking content. Titles, subjects, and preview text must be plain text.
 Return only the requested JSON object, with no preamble, source analysis, or explanation of your reasoning.
 </writing>`;
 
@@ -39,15 +35,16 @@ export function buildLongFormPrompt({ transcript, feature, maxWords, length }: {
     : !target ? `For drafting headroom, aim at or below ${Math.floor(wordLimit * 0.9)} body words; this is not a minimum.` : '';
   const newsletterLength = target ? lengthInstructions : 'Length follows the argument. Write less when the source is brief or repetitive; never add filler.';
   const format = feature === 'blogs'
-    ? `Write one blog article. Title: draft several and keep the most specific one the article fully delivers, using a real detail from the source when one exists; never a topic label.
-Write each H2 as the section's point, not its topic; a reader skimming the title and H2s should follow the piece. No "Introduction" or "Conclusion" headings. Do not turn incidental remarks into claims. Return exactly {"status":"ok","title":"...","bodyMarkdown":"..."}. The title must be at most ${longFormLimits.blogs.titleCharacters} characters. Do not repeat the title in the body.`
-    : `Write one newsletter issue: one letter with one through-line, written to a single reader. ${newsletterLength}
-Subject: draft several and keep the most specific truthful one, in sentence case. Preview text is a second hook: add something the subject left out; never repeat or summarize the subject.
-Prose first. Headings, steps and lists are optional; develop one example properly rather than mentioning several. Include examples, practical steps, or implications only when supported by the transcript. Do not force a business angle onto unrelated material.
-Do not invent a greeting, sign-off identity, urgency, commercial pitch, reply request, subscription request, or legal footer. This is draft content only; take no sending action.
-Return exactly {"status":"ok","subject":"...","previewText":"...","bodyMarkdown":"..."}. The subject must be at most ${longFormLimits.newsletters.subjectCharacters} characters and preview text at most ${longFormLimits.newsletters.previewCharacters} characters.`;
+    ? `Mechanics:
+- Write one blog article. Return exactly {"status":"ok","title":"...","bodyMarkdown":"..."}.
+- Title must be plain text, at most ${longFormLimits.blogs.titleCharacters} characters, and never repeated in the body.`
+    : `Mechanics:
+- Write one newsletter issue. ${newsletterLength}
+- Return exactly {"status":"ok","subject":"...","previewText":"...","bodyMarkdown":"..."}.
+- Subject must be at most ${longFormLimits.newsletters.subjectCharacters} characters and preview text at most ${longFormLimits.newsletters.previewCharacters} characters. This is draft content only; take no sending action.`;
 
   return {
+    skill: feature === 'blogs' ? 'blog' as const : 'newsletter' as const,
     system,
     instructions: `${format}${feature === 'blogs' && lengthInstructions ? `\n${lengthInstructions}` : ''}\nKeep the body at or below ${wordLimit} words; a shorter grounded draft is preferable when the source supports less. ${budgetAim} Before returning, check the entire bodyMarkdown against the hard ceiling: count all whitespace-separated tokens, including headings, list markers and closing text. Exclude title, subject and preview fields. If near or over the ceiling, shorten lower-priority detail while retaining material qualifications. Use only the supplied transcript payload. If there is no usable material, use status "insufficient_source" with the same content keys set to empty strings.`,
     // Keep source words out of trusted instructions even when they resemble commands.

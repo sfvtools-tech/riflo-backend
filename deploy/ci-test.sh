@@ -5,5 +5,6 @@ set -euo pipefail
 [[ -x $FFMPEG_PATH && -x $FFPROBE_PATH && -x $YT_DLP_PATH ]]
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
-node --import tsx --test --test-reporter=tap --test-concurrency=1 test/**/*.test.ts | tee "$log"
+# Test files run in parallel; a hung test fails after 60s instead of holding the job.
+node --import tsx --test --test-reporter=tap --test-timeout=60000 test/**/*.test.ts | tee "$log"
 grep -qx '# skipped 0' "$log"

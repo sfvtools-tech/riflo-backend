@@ -12,6 +12,7 @@ import { disposeStorageDeletions } from './storage/delete.js';
 import { verifyYouTubeTools } from './sources/youtube.js';
 import { assertEmulatorEnvironment } from './config.js';
 import { workerEvent } from './worker-health.js';
+import { verifyPinnedSkills } from './admin/skills.js';
 
 assertEmulatorEnvironment(process.env);
 const projectId = process.env.FIREBASE_PROJECT_ID?.trim();
@@ -24,6 +25,7 @@ const youtubeConfig = readYouTubeConfig(process.env);
 if (youtubeConfig) await verifyYouTubeTools(youtubeConfig);
 const generationConfig = readGenerationConfig(process.env);
 if (generationConfig) await verifyAudioExtractor(generationConfig.ffmpegPath);
+if (generationConfig) await verifyPinnedSkills(generationConfig.anthropicKey);
 const worker = createFirebaseIntakeWorker(projectId, driveConfig, bucket, probePath, youtubeConfig, process.env.FFMPEG_PATH?.trim(), generationConfig);
 const generation = generationConfig ? createFirebaseGenerationWorker(projectId, generationConfig, bucket, probePath) : undefined;
 const outputCleanup = createFirebaseGenerationCleanup(projectId, bucket);

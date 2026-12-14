@@ -8,7 +8,27 @@ import type { ValidationIssue, LengthViolation } from './diagnostics.js';
 import { isValidRange, validateControlsWindow, type ControlsSnapshot, type ThreadControls } from './controls.js';
 
 const forbiddenMarkup = /<[^>]+>|!\[|\]\(|https?:\/\/|www\.|```|\u0000/i;
+const forbiddenPostMarkup = /<[^>]+>|```/i;
+const forbiddenPostStyle = /\*\*[^*\n]+\*\*|__[^_\n]+__|^#{1,6}\s|(?:^|\s)#[A-Za-z][A-Za-z0-9_]{1,}/m;
+const forbiddenLongFormStyle = /\*\*[^*\n]+\*\*|__[^_\n]+__|^#\s/m;
+const forbiddenSlideControl = /[\x00-\x09\x0b-\x1f\x7f-\u009f]/;
+const forbiddenSlideStyle = /\*\*|__|^#{1,6}\s/m;
 const forbiddenSlideMarkup = /[\x00-\x09\x0b-\x1f\x7f-\u009f]|\*\*|__|^#{1,6}\s/m;
+
+function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function findAvoidedPhrase(text: string, phrases?: readonly string[]): string | null {
+  if (!phrases?.length || !text) return null;
+  for (const raw of phrases) {
+    const phrase = raw.trim();
+    if (!phrase) continue;
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegex(phrase)}(?![\\p{L}\\p{N}_])`, 'iu');
+    if (pattern.test(text)) return phrase;
+  }
+  return null;
+}
 
 function invalid(message: string, validation: ValidationIssue, code = 'invalid_generated_output') {
   const error = new GenerationError(502, code, message);
@@ -156,7 +176,7 @@ export function validateShortPost(value: unknown, feature: 'x_posts' | 'linkedin
     if (value.text !== '') throw invalid('An insufficient source response must not invent content.', { reason: 'insufficient_source_has_content', field: 'text' });
     throw new GenerationError(422, 'insufficient_source', 'The source does not contain enough material for this post.');
   }
-  return checkPost(value.text, feature);
+  return checkPost(value.text, feature, undefined, true);
 }
 
 export function validatePost(value: unknown, feature: 'x_posts' | 'linkedin_posts') {
@@ -164,12 +184,13 @@ export function validatePost(value: unknown, feature: 'x_posts' | 'linkedin_post
   return checkPost(value.text, feature);
 }
 
-function checkPost(raw: unknown, feature: 'x_posts' | 'linkedin_posts', lengths?: GenerationError[]) {
+function checkPost(raw: unknown, feature: 'x_posts' | 'linkedin_posts', lengths?: GenerationError[], checkStyle = false) {
   if (typeof raw !== 'string') throw invalid('The generated post did not match the required format.', { reason: 'invalid_shape', field: 'post' });
   const text = raw.trim().normalize('NFC');
   if (!text) throw invalid('The generated post does not meet the platform limits.', { reason: 'empty_text', field: 'text' });
   if (text.includes('\u0000') || !text.isWellFormed() || (feature === 'x_posts' && twitterText.hasInvalidCharacters(text))) throw invalid('The generated post does not meet the platform limits.', { reason: 'invalid_characters', field: 'text' });
-  if (text.startsWith('```')) throw invalid('The generated post does not meet the platform limits.', { reason: 'unsupported_markup', field: 'text' });
+  if (forbiddenPostMarkup.test(text)) throw invalid('The generated post does not meet the platform limits.', { reason: 'unsupported_markup', field: 'text' });
+  if (checkStyle && forbiddenPostStyle.test(text)) throw invalid('The generated post contains disallowed markdown or hashtag formatting.', { reason: 'style_formatting', field: 'text' });
   const limit = shortPostLimits[feature];
   const measured = feature === 'x_posts' ? twitterText.parseTweet(text) : { weightedLength: text.length, valid: text.length <= limit };
   if (measured.weightedLength > limit) {
@@ -195,9 +216,9 @@ export function validateXThread(value: unknown, settings: Pick<ThreadControls, '
   if (input.posts.length < 1 || input.posts.length > settings.maxPosts) throw invalid('The thread exceeds its requested maximum.', { reason: 'item_count', field: 'post', actual: input.posts.length, limit: settings.maxPosts });
   // A length failure must not hide another field that makes correction ineligible.
   const lengths: GenerationError[] = [];
-  const posts = input.posts.map(post => {
-    const text = checkPost(post, 'x_posts', []);
-    if (/^\d+\/\d+\s/u.test(text)) throw invalid('Thread numbering is added automatically; return unnumbered posts.', { reason: 'unsupported_markup', field: 'text' });
+  const posts = input.posts.map((post, index) => {
+    const text = checkPost(post, 'x_posts', [], true);
+    if (/^\d+\/\d+\s/u.test(text)) throw invalid('Thread numbering is added automatically; return unnumbered posts.', { reason: 'thread_numbering', field: 'text', index });
     return text;
   });
   const rendered = posts.map((post, index) => {
@@ -250,6 +271,7 @@ export function validateLongForm(value: unknown, feature: 'blogs' | 'newsletters
     if (!text) throw invalid('The generated content exceeds the format limits or contains unsupported markup.', { reason: 'empty_text', field });
     if (forbiddenMarkup.test(text)) throw invalid('The generated content exceeds the format limits or contains unsupported markup.', { reason: 'unsupported_markup', field });
   }
+  if (forbiddenLongFormStyle.test(body)) throw invalid('The generated body contains disallowed bold or H1 formatting.', { reason: 'style_formatting', field: 'bodyMarkdown' });
   const lengths: GenerationError[] = [];
   if (body.length > limits.maxCharacters) lengths.push(invalid('The generated content exceeds the format limits or contains unsupported markup.', { reason: 'character_limit', field: 'bodyMarkdown', actual: body.length, limit: limits.maxCharacters }));
   if (wordCount > limits.maxWords) lengths.push(invalid('The generated content exceeds the format limits or contains unsupported markup.', { reason: 'word_limit', field: 'bodyMarkdown', actual: wordCount, limit: limits.maxWords }));
@@ -275,6 +297,7 @@ export function validateCarousel(value: unknown, controls?: ControlsSnapshot) {
   if (value.slides.length < carouselLimits.minSlides || value.slides.length > carouselLimits.maxSlides) throw invalid('The carousel must contain five to ten slides.', { reason: 'item_count', field: 'slides', actual: value.slides.length, limit: value.slides.length < carouselLimits.minSlides ? carouselLimits.minSlides : carouselLimits.maxSlides });
   // A length failure must not hide another field that makes correction ineligible.
   const lengths: GenerationError[] = [];
+  let styleError: GenerationError | null = null;
   const slides = value.slides.map((slide, index) => {
     if (!isRecord(slide) || Object.keys(slide).length !== 2 || typeof slide.title !== 'string' || typeof slide.body !== 'string') throw invalid('The slide content is invalid.', { reason: 'invalid_shape', field: 'slides', index });
     const title = slide.title.trim().normalize('NFC');
@@ -282,13 +305,15 @@ export function validateCarousel(value: unknown, controls?: ControlsSnapshot) {
     for (const [field, text, characters, words] of [['slideTitle', title, limits.titleCharacters, limits.titleWords], ['slideBody', body, limits.bodyCharacters, limits.bodyWords]] as const) {
       if (!text.isWellFormed()) throw invalid('The slide text contains invalid characters.', { reason: 'invalid_characters', field, index });
       if (!text) throw invalid('The slide text exceeds the supported limits.', { reason: 'empty_text', field, index });
+      if (forbiddenMarkup.test(text) || forbiddenSlideControl.test(text)) throw invalid('The slide text exceeds the supported limits.', { reason: 'unsupported_markup', field, index });
+      if (!styleError && (forbiddenSlideStyle.test(text) || (field === 'slideTitle' && text.includes('\n')))) styleError = invalid('The slide text contains disallowed markdown or line-break formatting.', { reason: 'style_formatting', field, index });
       if (text.length > characters) lengths.push(invalid('The slide text exceeds the supported limits.', { reason: 'character_limit', field, index, actual: text.length, limit: characters }));
       const count = text.split(/\s+/u).length;
       if (count > words) lengths.push(invalid('The slide text exceeds the supported limits.', { reason: 'word_limit', field, index, actual: count, limit: words }));
-      if (forbiddenMarkup.test(text) || forbiddenSlideMarkup.test(text) || (field === 'slideTitle' && text.includes('\n'))) throw invalid('The slide text exceeds the supported limits.', { reason: 'unsupported_markup', field, index });
     }
     return { title, body };
   });
+  if (styleError) throw styleError;
   throwLengthErrors(lengths);
   return { content: { status: 'ok' as const, slides }, text: slides.map((slide, index) => `${index + 1}. ${slide.title}\n${slide.body}`).join('\n\n') };
 }

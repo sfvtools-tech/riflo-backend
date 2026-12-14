@@ -1,8 +1,10 @@
 name: Backend CI and deploy
 on:
   pull_request:
+    paths-ignore: ['**.md', 'docs/**']
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
     inputs:
       action:
@@ -12,6 +14,10 @@ on:
         default: Apply configuration
 permissions:
   contents: read
+# A new push to a PR cancels its older run; main runs are keyed by commit and never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   check:
     name: Backend checks
@@ -46,6 +52,11 @@ jobs:
           npm install --global firebase-tools@15.34.2
       - run: npm ci
       - run: npm run typecheck
+      # The emulator JARs are downloaded on first start; keep them between runs.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-15.34.2
       - name: Full emulator and native tests (zero skips)
         run: |
           firebase emulators:exec --project demo-riflo --only auth,firestore,storage 'bash deploy/ci-test.sh'

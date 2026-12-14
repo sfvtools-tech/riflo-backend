@@ -10,6 +10,7 @@ import { outputFingerprint } from '../../src/generation/history.js';
 import { createGenerationProviders } from '../../src/generation/providers.js';
 import { readGenerationConfig } from '../../src/generation/config.js';
 import type { CarouselContent, GenerationClaim } from '../../src/generation/service.js';
+import { readsSkill } from './tagged.js';
 
 const selection = { x_posts: 0, linkedin_posts: 0, carousels: 1 };
 const controls = (density: 'standard' | 'light' | 'auto', theme: 'dark' | 'light' | 'auto' = 'dark') => resolveGenerationControls({ formats: { carousels: { density, theme } } }, selection, { status: 'resolved', defaults: {} });
@@ -36,7 +37,7 @@ test('Light provider bounds reject oversized model copy after one correction whi
   let sent: any;
   const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async (_url, options) => {
     calls++; sent = JSON.parse(String(options!.body));
-    return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture', content: [{ type: 'text', text: JSON.stringify(value) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
+    return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture', content: [readsSkill, { type: 'text', text: JSON.stringify(value) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
   } });
   await assert.rejects(providers.generate({ text: 'Source explanation.', words: [] }, { id: 'slides', feature: 'carousels', ordinal: 1, status: 'pending', attempts: 1, errorCode: null }, selection, new AbortController().signal, async () => {}, { controls: controls('light') }), (error: any) => error.code === 'invalid_generated_output' && error.validation.limit === 160 && error.usage.inputTokens === 200);
   assert.equal(calls, 2);
@@ -65,7 +66,7 @@ test('malformed UTF-16 is rejected through validation and the SDK escaped-JSON p
     calls++;
     const encoded = JSON.stringify(malformed);
     assert.ok(encoded.includes('\\ud800'));
-    return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture', content: [{ type: 'text', text: encoded }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
+    return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture', content: [readsSkill, { type: 'text', text: encoded }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
   } });
   await assert.rejects(providers.generate({ text: 'Source explanation.', words: [] }, { id: 'slides', feature: 'carousels', ordinal: 1, status: 'pending', attempts: 1, errorCode: null }, selection, new AbortController().signal, async () => {}, { controls: controls('light') }), (error: any) => error.code === 'invalid_generated_output' && error.validation.reason === 'invalid_characters' && error.usage.inputTokens === 100);
   assert.equal(calls, 1);

@@ -4,16 +4,17 @@ import { readGenerationConfig } from '../../src/generation/config.js';
 import { createGenerationProviders } from '../../src/generation/providers.js';
 import { estimateCost } from '../../src/generation/firestore.js';
 import type { ProviderRequest } from '../../src/generation/service.js';
+import { readsSkill } from './tagged.js';
 
 const env = { ANTHROPIC_API_KEY: 'fixture', DEEPGRAM_API_KEY: 'fixture', FFMPEG_PATH: '/unused' };
 const source = { text: 'A source lesson.', words: [{ text: 'A', start: 0, end: 1 }, { text: 'lesson.', start: 9, end: 10 }] };
-const response = (model: string, output: unknown) => Response.json({ id: 'fixture', type: 'message', role: 'assistant', model, content: [{ type: 'text', text: JSON.stringify(output) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } });
+const response = (model: string, output: unknown) => Response.json({ id: 'fixture', type: 'message', role: 'assistant', model, content: [readsSkill, { type: 'text', text: JSON.stringify(output) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } });
 
 test('video model and prices are independent, with explicit overrides scoped to matching models', () => {
   const config = readGenerationConfig(env)!;
   assert.equal(config.textModel, 'claude-sonnet-5-5');
   assert.equal(config.videoModel, 'claude-opus-5-5');
-  assert.deepEqual([config.videoRates.inputMicrosPerMillion, config.videoRates.outputMicrosPerMillion, config.videoRates.cacheReadMicrosPerMillion, config.videoRates.cacheWriteMicrosPerMillion], [4_000_000, 20_000_000, 200_000, null]);
+  assert.deepEqual([config.videoRates.inputMicrosPerMillion, config.videoRates.outputMicrosPerMillion, config.videoRates.cacheReadMicrosPerMillion, config.videoRates.cacheWriteMicrosPerMillion], [4_000_000, 20_000_000, 200_000, 5_000_000]);
   const custom = readGenerationConfig({ ...env, ANTHROPIC_TEXT_MODEL: 'custom-writing', ANTHROPIC_INPUT_MICROS_PER_MILLION: '123', ANTHROPIC_VIDEO_MODEL: 'custom-video' })!;
   assert.equal(custom.rates.inputMicrosPerMillion, 123);
   assert.equal(custom.videoRates.inputMicrosPerMillion, null);
@@ -32,11 +33,13 @@ test('production SDK routes video to adaptive Opus and writing corrections to So
   const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async (_url, options) => {
     const body = JSON.parse(String(options!.body)); sent.push(body);
     if (body.model === config.videoModel) {
-      assert.equal(body.thinking, undefined);
+      assert.deepEqual(body.thinking, { type: 'adaptive' });
+      assert.equal(body.output_config.effort, 'medium');
       return response(body.model, { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 10 }] });
     }
     assert.equal(body.model, config.textModel);
-    assert.deepEqual(body.thinking, { type: 'between_tools' });
+    assert.deepEqual(body.thinking, { type: 'adaptive' });
+    assert.equal(body.output_config.effort, 'medium');
     return response(body.model, { status: 'ok', text: ++writingCalls === 1 ? 'a'.repeat(281) : 'A supported source lesson.' });
   } });
   const slot = { id: 'fixture', ordinal: 1, status: 'pending' as const, attempts: 1, errorCode: null };
@@ -53,7 +56,8 @@ test('production SDK routes video to adaptive Opus and writing corrections to So
   assert.equal(estimateCost(writing.usage, writing.rates, 'generate').amountMicros, 800);
   assert.deepEqual(marks.map(value => [value.model, value.rates!.inputMicrosPerMillion]), [[config.videoModel, 4_000_000], [config.textModel, 2_000_000], [config.textModel, 2_000_000]]);
   assert.ok(marks[2]!.lengthCorrection);
-  assert.equal(estimateCost({ ...video.usage, cacheWriteTokens: 1 }, video.rates, 'generate').status, 'unknown');
+  assert.equal(estimateCost({ ...video.usage, cacheWriteTokens: 1 }, video.rates, 'generate').amountMicros, 805);
+  assert.equal(estimateCost({ ...video.usage, cacheWriteTokens: 1 }, { ...video.rates!, cacheWriteMicrosPerMillion: null }, 'generate').status, 'unknown');
   assert.equal(estimateCost(video.usage, writing.rates, 'generate').status, 'unknown');
 });
 
@@ -95,8 +99,14 @@ test('newsletter creation and correction use their selected model while blogs re
       const body = JSON.parse(String(options!.body));
       const isNewsletter = body.output_config.format.schema.required.includes('subject');
       assert.equal(body.model, isNewsletter ? config.newsletterModel : config.textModel);
-      if (!override && isNewsletter) assert.equal(body.thinking, undefined);
-      if (!isNewsletter) assert.deepEqual(body.thinking, { type: 'between_tools' });
+      if (!override && isNewsletter) {
+        assert.deepEqual(body.thinking, { type: 'adaptive' });
+        assert.equal(body.output_config.effort, 'medium');
+      }
+      if (!isNewsletter) {
+        assert.deepEqual(body.thinking, { type: 'adaptive' });
+        assert.equal(body.output_config.effort, 'medium');
+      }
       return response(body.model, isNewsletter ? { status: 'ok', subject: 'A source lesson', previewText: 'A useful perspective.', bodyMarkdown: ++newsletterCalls === 1 ? 'word '.repeat(1501).trim() : 'A short supported lesson.' } : { status: 'ok', title: 'A source lesson', bodyMarkdown: 'A short supported lesson.' });
     } });
     const slot = { id: 'fixture', ordinal: 1, status: 'pending' as const, attempts: 1, errorCode: null };

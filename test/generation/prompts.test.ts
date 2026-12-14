@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { buildShortPostPrompt, buildXThreadPrompt, shortPostPromptVersion } from '../../src/generation/prompts/short-posts.js';
 import { buildLongFormPrompt, longFormPromptVersion } from '../../src/generation/prompts/long-form.js';
 import { buildCarouselPrompt, carouselPromptVersion } from '../../src/generation/prompts/carousel.js';
@@ -74,7 +75,7 @@ test('carousel source stays separate from trusted slide and text bounds', () => 
   assert.ok(prompt.instructions.includes('5'));
   assert.ok(prompt.instructions.includes('insufficient_source'));
   assert.match(prompt.system, /Do not include emojis/);
-  assert.equal(carouselPromptVersion, 'carousel-v7');
+  assert.equal(carouselPromptVersion, 'carousel-v8');
 });
 
 test('clip selection keeps source commands in transcript data and product timing bounds in trusted instructions', () => {
@@ -89,8 +90,9 @@ test('clip selection keeps source commands in transcript data and product timing
   assert.ok(prompt.instructions.includes('at least 11 seconds and at most 59 seconds'));
   assert.ok(prompt.instructions.includes('{"status":"ok","segments":[{"startSeconds":number,"endSeconds":number}]}'));
   assert.ok(prompt.instructions.includes('{"status":"insufficient_source","segments":[]}'));
-  assert.match(prompt.system, /identify the video's subject and likely viewer when no audience context is supplied/);
-  assert.equal(shortVideoPromptVersion, 'short-video-v11');
+  assert.equal(prompt.skill, 'short-video');
+  assert.match(readFileSync('src/generation/skills/short-video/SKILL.md', 'utf8'), /identify the video's subject and likely viewer when no audience context is supplied/);
+  assert.equal(shortVideoPromptVersion, 'short-video-v12');
 });
 
 test('clip selection retains the default duration bounds', () => {
