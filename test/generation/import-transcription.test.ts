@@ -13,6 +13,9 @@ import { createGenerationWorker } from '../../src/generation/worker.js';
 import { GenerationError, generationEventId, unknownUsage, type GenerationClaim, type GenerationProviders, type GenerationStore, type Transcript } from '../../src/generation/service.js';
 import { liveTranscript } from '../../src/generation/retention.js';
 import { queueStorageCleanup } from '../../src/storage/cleanup.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const now = Date.parse('2026-11-01T12:00:00Z');
 const emulatorOnly = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
@@ -23,7 +26,7 @@ const failure = { ...metadata, code: 'transcription_unavailable', retryable: tru
 
 async function fixture() {
   const uid = `import-transcript-${randomUUID()}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+  const app = initializeApp({ projectId: firebaseProject.id }, uid);
   const db = getFirestore(app);
   const account = db.collection('accounts').doc(uid);
   const grantRef = db.collection('subscriptionGrants').doc(uid);

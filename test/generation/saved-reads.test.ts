@@ -10,15 +10,18 @@ import { getStorage } from 'firebase-admin/storage';
 import { createFirebaseDependencies } from '../../src/firebase.js';
 import { startTrial } from '../../src/access/lifecycle.js';
 import { createHandler } from '../../src/http/app.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 test('saved generation reads and private downloads survive absent AI configuration', {
   skip: !process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_STORAGE_EMULATOR_HOST,
 }, async () => {
-  const dependencies = createFirebaseDependencies('demo-riflo', undefined, 'demo-riflo.appspot.com');
+  const dependencies = createFirebaseDependencies(firebaseProject.id, undefined, firebaseProject.bucket);
   assert.ok(dependencies.generation, 'saved readers must not depend on provider keys');
   const app = getApp('riflo-backend');
   const db = getFirestore(app);
-  const bucket = getStorage(app).bucket('demo-riflo.appspot.com');
+  const bucket = getStorage(app).bucket(firebaseProject.bucket);
   const uid = `saved-reader-${randomUUID()}`;
   const projectId = randomUUID();
   const project = db.collection('accounts').doc(uid).collection('projects').doc(projectId);

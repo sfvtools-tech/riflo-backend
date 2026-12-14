@@ -12,6 +12,9 @@ import { createGenerationWorker } from '../../src/generation/worker.js';
 import { createIntakeWorker } from '../../src/projects/worker.js';
 import { sourcePath } from '../../src/projects/source.js';
 import { unknownUsage, type AttemptResult, type Transcript } from '../../src/generation/service.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const emulatorOnly = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const now = Date.parse('2026-10-18T12:00:00Z');
@@ -35,7 +38,7 @@ async function withAccount(run: (context: Awaited<ReturnType<typeof setup>>) => 
 
 async function setup() {
   const uid = `accepted-work-${randomUUID()}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+  const app = initializeApp({ projectId: firebaseProject.id }, uid);
   const db = getFirestore(app);
   const account = db.collection('accounts').doc(uid);
   const grantRef = db.collection('subscriptionGrants').doc(uid);

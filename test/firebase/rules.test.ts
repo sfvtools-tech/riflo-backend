@@ -3,12 +3,15 @@ import test from 'node:test';
 import { assertFails, initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import { deleteDoc, doc, getDoc, setDoc } from 'firebase/firestore';
 import { getBytes, ref, uploadBytes } from 'firebase/storage';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 test('Firebase clients cannot read or write private data, including their own account', {
   skip: !process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_STORAGE_EMULATOR_HOST,
 }, async () => {
   const environment = await initializeTestEnvironment({
-    projectId: 'demo-riflo',
+    projectId: firebaseProject.id,
     firestore: { rules: await readFile('firestore.rules', 'utf8') },
     storage: { rules: await readFile('storage.rules', 'utf8') },
   });

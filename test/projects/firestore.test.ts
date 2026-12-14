@@ -12,6 +12,9 @@ import { createIntakeWorker } from '../../src/projects/worker.js';
 import { SourceImportError, sourcePath } from '../../src/projects/source.js';
 import { createProjectService } from '../../src/projects/service.js';
 import { parseSourceInput } from '../../src/sources/source.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const emulatorOnly = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const now = Date.parse('2026-10-18T12:00:00Z');
@@ -33,7 +36,7 @@ async function withStore(run: (context: Awaited<ReturnType<typeof setup>>) => Pr
 
 async function setup(allowance: number, expiresAt: string) {
   const uid = `project-test-${randomUUID()}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+  const app = initializeApp({ projectId: firebaseProject.id }, uid);
   const db = getFirestore(app);
   const store = createProjectStore(db);
   const grant = { status: 'active', startsAt: '2026-10-01T00:00:00Z', expiresAt, features: [...featureIds], limits: Object.fromEntries(quotaKeys.map((key) => [key, key === 'sourceSeconds' ? allowance : 1])) };

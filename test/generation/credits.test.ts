@@ -13,6 +13,9 @@ import { createProjectStore } from '../../src/projects/firestore.js';
 import { createGenerationStore } from '../../src/generation/firestore.js';
 import { assetPath, videoPath } from '../../src/generation/asset-paths.js';
 import { unknownUsage, type AttemptResult, type Selection, type Transcript } from '../../src/generation/service.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const local = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const now = Date.parse('2026-10-18T12:00:00Z');
@@ -39,7 +42,7 @@ async function withAccount(run: (context: Awaited<ReturnType<typeof setup>>) => 
 
 async function setup(credits: number) {
   const uid = `credits-${randomUUID()}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+  const app = initializeApp({ projectId: firebaseProject.id }, uid);
   const db = getFirestore(app);
   const account = db.collection('accounts').doc(uid);
   const grantRef = db.collection('subscriptionGrants').doc(uid);

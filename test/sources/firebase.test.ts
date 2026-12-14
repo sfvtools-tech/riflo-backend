@@ -5,11 +5,14 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { createFirebaseDependencies, createFirebaseIntakeWorker } from '../../src/firebase.js';
 import { readGenerationConfig } from '../../src/generation/config.js';
 import { generationFeatures } from '../../src/generation/service.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 test('Firebase wiring keeps project services and stored-source generation independent of Drive setup', async () => {
   const config = readGenerationConfig({ ANTHROPIC_API_KEY: 'fake-anthropic-key', DEEPGRAM_API_KEY: 'fake-deepgram-key', FFMPEG_PATH: '/not-invoked' });
-  const dependencies = createFirebaseDependencies('demo-riflo', undefined, 'demo-riflo.appspot.com', config);
-  const worker = createFirebaseIntakeWorker('demo-riflo', undefined, 'demo-riflo.appspot.com', '/not-invoked');
+  const dependencies = createFirebaseDependencies(firebaseProject.id, undefined, firebaseProject.bucket, config);
+  const worker = createFirebaseIntakeWorker(firebaseProject.id, undefined, firebaseProject.bucket, '/not-invoked');
   try {
     assert.equal(dependencies.drive, undefined);
     assert.deepEqual(dependencies.sourceAvailability, { drive: { configured: false }, youtube: { configured: false } });
@@ -31,8 +34,8 @@ test('YouTube-only and Drive-only configurations expose independent source avail
   for (const youtubeOnly of [true, false]) {
     const drive = youtubeOnly ? undefined : { clientId: 'fake-client', clientSecret: 'fake-secret', redirectUri: 'https://example.com/v1/drive/connection/callback', encryptionKey: Buffer.alloc(32, 1).toString('base64'), secureCookie: true };
     const youtube = youtubeOnly ? { executable: '/not-invoked/yt-dlp', nodePath: process.execPath, ffmpegPath: '/not-invoked/ffmpeg' } : undefined;
-    const dependencies = createFirebaseDependencies('demo-riflo', drive, 'demo-riflo.appspot.com', undefined, youtube);
-    const worker = createFirebaseIntakeWorker('demo-riflo', drive, 'demo-riflo.appspot.com', '/not-invoked/ffprobe', youtube);
+    const dependencies = createFirebaseDependencies(firebaseProject.id, drive, firebaseProject.bucket, undefined, youtube);
+    const worker = createFirebaseIntakeWorker(firebaseProject.id, drive, firebaseProject.bucket, '/not-invoked/ffprobe', youtube);
     try {
       const availability = { drive: { configured: !youtubeOnly }, youtube: { configured: youtubeOnly } };
       assert.deepEqual(dependencies.sourceAvailability, availability);

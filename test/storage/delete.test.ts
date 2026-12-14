@@ -8,6 +8,9 @@ import { randomUUID } from 'node:crypto';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getStorage } from 'firebase-admin/storage';
 import { boundedStorageBucket, deleteStorageObject, disposeStorageDeletions, StorageIOWorker } from '../../src/storage/delete.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 async function localServer(run: (origin: string, nextClose: () => Promise<void>, requests: string[], setHeld: (headers?: boolean) => void) => Promise<void>) {
   let closed: (() => void) | undefined;
@@ -33,9 +36,9 @@ test('isolated SDK payload fencing cancels held object requests before and after
     const previousStorage = process.env.STORAGE_EMULATOR_HOST;
     process.env.FIREBASE_STORAGE_EMULATOR_HOST = new URL(origin).host;
     process.env.STORAGE_EMULATOR_HOST = origin;
-    const app = initializeApp({ projectId: 'demo-riflo' }, `delete-test-${randomUUID()}`);
+    const app = initializeApp({ projectId: firebaseProject.id }, `delete-test-${randomUUID()}`);
     try {
-      const bucket = boundedStorageBucket(app, 'demo-riflo.appspot.com');
+      const bucket = boundedStorageBucket(app, firebaseProject.bucket);
       await deleteStorageObject(bucket, 'warmup', 3000);
       await deleteStorageObject(bucket, 'absent-object', 100);
       await assert.rejects(deleteStorageObject(bucket, 'conflict', 100), { code: 412 });
@@ -84,8 +87,8 @@ test('back-to-back sequential uploads do not reject with storage_cleanup_busy', 
 });
 
 test('custom app credentials fail closed and workers bound pending requests and dispose them', { timeout: 5000 }, async () => {
-  const app = initializeApp({ projectId: 'demo-riflo', credential: { getAccessToken: async () => ({ access_token: 'custom', expires_in: 3600 }) } }, `custom-${randomUUID()}`);
-  try { assert.throws(() => boundedStorageBucket(app, 'demo-riflo.appspot.com'), { code: 'unsupported_cleanup_credentials' }); }
+  const app = initializeApp({ projectId: firebaseProject.id, credential: { getAccessToken: async () => ({ access_token: 'custom', expires_in: 3600 }) } }, `custom-${randomUUID()}`);
+  try { assert.throws(() => boundedStorageBucket(app, firebaseProject.bucket), { code: 'unsupported_cleanup_credentials' }); }
   finally { await deleteApp(app); }
   const lane = new StorageIOWorker({ mode: 'oauth' }, new URL('./delete-fixture.ts', import.meta.url));
   const pending = Array.from({ length: 50 }, () => lane.remove('warmup', 3000).catch(error => error.code));
@@ -112,12 +115,12 @@ test('disposeStorageDeletions clears cached workers so boundedStorageBucket can 
     const previousStorage = process.env.STORAGE_EMULATOR_HOST;
     process.env.FIREBASE_STORAGE_EMULATOR_HOST = new URL(origin).host;
     process.env.STORAGE_EMULATOR_HOST = origin;
-    const app = initializeApp({ projectId: 'demo-riflo' }, `reinit-test-${randomUUID()}`);
+    const app = initializeApp({ projectId: firebaseProject.id }, `reinit-test-${randomUUID()}`);
     try {
-      const firstBucket = boundedStorageBucket(app, 'demo-riflo.appspot.com');
+      const firstBucket = boundedStorageBucket(app, firebaseProject.bucket);
       await deleteStorageObject(firstBucket, 'before-dispose', 3000);
       await disposeStorageDeletions();
-      const secondBucket = boundedStorageBucket(app, 'demo-riflo.appspot.com');
+      const secondBucket = boundedStorageBucket(app, firebaseProject.bucket);
       await deleteStorageObject(secondBucket, 'after-dispose', 3000);
       assert.equal(requests.length, 2);
     } finally {

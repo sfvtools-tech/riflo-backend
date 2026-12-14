@@ -8,6 +8,9 @@ import { createLifecycleStore } from '../../src/access/lifecycle-firestore.js';
 import { createGenerationStore } from '../../src/generation/firestore.js';
 import { unknownUsage } from '../../src/generation/service.js';
 import { createProjectStore } from '../../src/projects/firestore.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const local = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const start = Date.parse('2026-10-01T00:00:00Z');
@@ -30,7 +33,7 @@ async function fixture(run: (f: Awaited<ReturnType<typeof setup>>) => Promise<vo
 }
 async function setup() {
   const uid = `lifecycle-expiry-${randomUUID()}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+  const app = initializeApp({ projectId: firebaseProject.id }, uid);
   const db = getFirestore(app);
   const account = db.collection('accounts').doc(uid);
   let clock = start;

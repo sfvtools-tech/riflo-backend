@@ -14,13 +14,16 @@ import { createProjectStore } from '../../src/projects/firestore.js';
 import { createIntakeWorker } from '../../src/projects/worker.js';
 import { sourcePath } from '../../src/projects/source.js';
 import type { Project } from '../../src/projects/service.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const now = Date.parse('2026-10-18T12:00:00Z');
 const emulator = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 
 async function withDatabase(run: (context: { db: ReturnType<typeof getFirestore>; uid: string }) => Promise<void>) {
   const uid = `retention-${randomUUID()}`;
-  const app = initializeApp({ projectId: 'demo-riflo-retention' }, uid);
+  const app = initializeApp({ projectId: firebaseProject.id }, uid);
   const db = getFirestore(app);
   try { await run({ db, uid }); }
   finally {
@@ -43,7 +46,7 @@ test('the worker runs output retention even when generation credentials are abse
   const events = join(directory, 'events.json');
   const firebase = `import{writeFileSync}from'node:fs';const events=[];process.on('exit',()=>writeFileSync(${JSON.stringify(events)},JSON.stringify(events)));export function createFirebaseIntakeWorker(){return{sources:{drive:{configured:true}},cleanup:async()=>events.push('source-cleanup'),runOnce:async()=>{process.kill(process.pid,'SIGTERM');await new Promise(resolve=>setImmediate(resolve));return true}}}export function createFirebaseGenerationWorker(){return{cleanup:async()=>events.push('output-cleanup'),runOnce:async()=>false}}export function createFirebaseGenerationCleanup(){return{cleanup:async()=>events.push('output-cleanup')}}`;
   await writeFile(loader, `import{registerHooks}from'node:module';const modules=${JSON.stringify({ './firebase.js': firebase, './projects/adapters.js': 'export async function verifyVideoProbe(){}', './projects/source.js': 'export async function cleanupAbandonedSources(){}' })};registerHooks({resolve(specifier,context,next){if(context.parentURL?.endsWith('/src/worker.ts')&&modules[specifier])return{url:'data:text/javascript,'+encodeURIComponent(modules[specifier]),shortCircuit:true};return next(specifier,context)}});`);
-  const env = { ...process.env, NODE_ENV: 'test', FIREBASE_PROJECT_ID: 'demo-riflo-retention', FIREBASE_STORAGE_BUCKET: 'demo-riflo-retention.appspot.com', FFPROBE_PATH: '/not-invoked' };
+  const env = { ...process.env, NODE_ENV: 'test', FIREBASE_PROJECT_ID: firebaseProject.id, FIREBASE_STORAGE_BUCKET: firebaseProject.bucket, FFPROBE_PATH: '/not-invoked' };
   for (const name of ['ANTHROPIC_API_KEY', 'DEEPGRAM_API_KEY', 'YT_DLP_PATH', 'GOOGLE_DRIVE_CLIENT_ID', 'GOOGLE_DRIVE_CLIENT_SECRET', 'GOOGLE_DRIVE_REDIRECT_URI', 'DRIVE_TOKEN_ENCRYPTION_KEY']) delete env[name as keyof typeof env];
   try {
     const result = spawnSync(process.execPath, ['--import', 'tsx', '--import', loader, 'src/worker.ts'], { env, encoding: 'utf8', timeout: 5000 });

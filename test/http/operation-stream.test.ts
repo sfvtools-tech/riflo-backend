@@ -12,6 +12,9 @@ import { featureIds, quotaKeys } from '../../src/access/policy.js';
 import { createProjectService, OperationSupersededError, ProjectError, type Project, type ProjectStore } from '../../src/projects/service.js';
 import { createGenerationService, type GenerationBatch, type GenerationStore } from '../../src/generation/service.js';
 import { createProjectStore } from '../../src/projects/firestore.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const now = Date.parse('2026-10-18T12:00:00Z');
 const grant = { status: 'active', startsAt: '2026-10-01T00:00:00Z', expiresAt: '2026-11-01T00:00:00Z', features: [...featureIds], limits: Object.fromEntries(quotaKeys.map(key => [key, 1800])) };
@@ -480,7 +483,7 @@ test('accepted commands degrade to acknowledgeOperation when token expires or se
 
 test('real Firestore snapshots drive HTTP notifications after commit and recover already completed imports', { skip: !process.env.FIRESTORE_EMULATOR_HOST }, async () => {
   const uid = `stream-${randomUUID()}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+  const app = initializeApp({ projectId: firebaseProject.id }, uid);
   const db = getFirestore(app);
   const operation: Operation = { projectId: randomUUID(), kind: 'import', id: randomUUID() };
   const ref = db.collection('accounts').doc(uid).collection('projects').doc(operation.projectId);

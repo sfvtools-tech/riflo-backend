@@ -10,6 +10,9 @@ import { admittedRetention, readRetentionContext } from '../../src/access/retent
 import { createGenerationStore, generationRequestFingerprint } from '../../src/generation/firestore.js';
 import { createGenerationService } from '../../src/generation/service.js';
 import { resolveGenerationControls } from '../../src/generation/controls.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const local = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const day = 86_400_000;
@@ -17,7 +20,7 @@ const start = Date.parse('2026-10-01T00:00:00Z');
 const iso = (at: number) => new Date(at).toISOString();
 async function fixture(run: (db: ReturnType<typeof getFirestore>, uid: string) => Promise<void>) {
   const uid = `retention-authority-${randomUUID()}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+  const app = initializeApp({ projectId: firebaseProject.id }, uid);
   const db = getFirestore(app);
   try { await run(db, uid); }
   finally { await db.recursiveDelete(db.collection('accounts').doc(uid)); await db.collection('subscriptionGrants').doc(uid).delete(); await db.terminate(); await deleteApp(app); }

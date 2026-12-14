@@ -11,6 +11,9 @@ import { unknownUsage, type AttemptResult, type GenerationClaim } from '../../sr
 import { assetPath } from '../../src/generation/asset-paths.js';
 import { resolveGenerationControls } from '../../src/generation/controls.js';
 import { validateXThread } from '../../src/generation/validation.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const local = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const now = Date.parse('2026-10-29T12:00:00Z');
@@ -157,7 +160,7 @@ async function withAccount(run: (context: Awaited<ReturnType<typeof setup>>) => 
 
 async function setup() {
   const uid = `dual-funding-${randomUUID()}`;
-  const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+  const app = initializeApp({ projectId: firebaseProject.id }, uid);
   const db = getFirestore(app);
   const account = db.collection('accounts').doc(uid);
   const ref = db.collection('subscriptionGrants').doc(uid);
@@ -442,7 +445,7 @@ test('racing generation admissions cannot spend the same combined trial and paid
 for (const succeeds of [true, false]) {
   test(`claim releases expired paid video funding before surviving text ${succeeds ? 'delivery' : 'failure'}`, local, async () => {
     const uid = `paid-source-expiry-${randomUUID()}`;
-    const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+    const app = initializeApp({ projectId: firebaseProject.id }, uid);
     const db = getFirestore(app);
     const account = db.collection('accounts').doc(uid);
     const day = 86_400_000;

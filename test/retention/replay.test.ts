@@ -7,6 +7,9 @@ import { createLifecycleStore } from '../../src/access/lifecycle-firestore.js';
 import { createProjectStore } from '../../src/projects/firestore.js';
 import { createProjectService, publicProject } from '../../src/projects/service.js';
 import { sourcePath } from '../../src/projects/source.js';
+import { emulatorProject } from '../helpers/emulator.js';
+
+const firebaseProject = emulatorProject(import.meta.url);
 
 const local = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const day = 86_400_000;
@@ -14,7 +17,7 @@ const start = Date.parse('2026-10-01T00:00:00Z');
 for (const mode of ['original', 'retry'] as const) {
   test(`${mode} import replay projects promoted source expiry consistently before cleanup, including transactional replay`, local, async () => {
     const uid = `retention-replay-${randomUUID()}`;
-    const app = initializeApp({ projectId: 'demo-riflo' }, uid);
+    const app = initializeApp({ projectId: firebaseProject.id }, uid);
     const db = getFirestore(app);
     const account = db.collection('accounts').doc(uid);
     const store = createProjectStore(db);
