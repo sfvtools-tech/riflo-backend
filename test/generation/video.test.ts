@@ -378,6 +378,8 @@ process.stdout.write(JSON.stringify({
     assert.equal(invocations.filter(args => args.at(-1)!.endsWith('.mp4')).length, 1, 'One video encode');
     assert.equal(encodeArgs[encodeArgs.indexOf('-max_pixels') + 1], '123456');
     const graph = encodeArgs[encodeArgs.indexOf('-filter_complex') + 1]!;
+    const finishedPicture = '[video]scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,eq=contrast=1.05:saturation=1.08,vignette=angle=PI/10:dither=0,noise=alls=2:allf=t+u,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30';
+    assert.ok(graph.includes(`${finishedPicture}[out]`), 'Finish follows concat/scale and precedes padding without captions');
     assert.ok(!graph.includes('[zoom0]crop'));
     assert.ok(graph.includes('[zoom1]crop=iw/1.12:ih/1.12:keep_aspect=1[crop1]'));
     assert.ok(graph.includes('[crop1][size1]scale2ref=w=iw:h=ih[v1][ref1]'));
@@ -390,10 +392,14 @@ process.stdout.write(JSON.stringify({
     assert.ok(graph.includes('atrim=start=0.000000:duration='), 'Audio still begins at its original input offset');
 
     const words = [{ text: 'One', start: 0, end: 3 }, { text: 'two', start: 4, end: 7 }, { text: 'three', start: 8, end: 12 }];
-    await render({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }] }, claim,
+    const controls = resolveGenerationControls({ formats: { short_videos: { captions: true } } }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, { status: 'resolved', defaults: {} });
+    await render({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }] }, { ...claim, batch: { controls } } as GenerationClaim,
       { text: 'Three words.', words }, new AbortController().signal);
     const threeArgs = JSON.parse((await readFile(callsFile, 'utf8')).trim().split('\n').at(-1)!) as string[];
     const threeGraph = threeArgs[threeArgs.indexOf('-filter_complex') + 1]!;
+    assert.ok(threeGraph.includes(`${finishedPicture}[scaled]`));
+    assert.ok(threeGraph.indexOf('[scaled][cap]overlay=') > threeGraph.indexOf(`${finishedPicture}[scaled]`), 'Captions overlay the finished, padded picture');
+    for (const filter of ['eq=', 'vignette=', 'noise=']) assert.equal(threeGraph.split(filter).length - 1, 1, 'Finish runs once after concatenation');
     const resolved = await resolveCutSegments({ status: 'ok', segments: words.map(word => ({ startSeconds: word.start, endSeconds: word.end })) },
       { text: 'Three words.', words }, 12, async () => new Int16Array(800));
     const counts = resolved.map(segmentFrameCount);

@@ -16,6 +16,8 @@ import { traceWorkerAwait, workerTrace } from '../worker-trace.js';
 const waveformSampleRate = 8000;
 const edgeFadeSeconds = 1 / shortVideoLimits.framesPerSecond;
 const loudnormTarget = 'loudnorm=I=-14:TP=-1.0:LRA=11';
+// The grain after the vignette dithers its gradient, so the vignette's own (costly) dither is off.
+const finishFilters = 'eq=contrast=1.05:saturation=1.08,vignette=angle=PI/10:dither=0,noise=alls=2:allf=t+u';
 
 export type VideoStorage = { uploadFile: (path: string, localPath: string, signal: AbortSignal) => Promise<void>; remove: (path: string) => Promise<void> };
 
@@ -384,7 +386,8 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         ...videoFilters,
         ...audioFilters,
         `${selectedVideo}concat=n=${renderSegments.length}:v=1:a=0[video]`,
-        `[video]scale=${shortVideoLimits.width}:${shortVideoLimits.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${shortVideoLimits.width}:${shortVideoLimits.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}[${captions ? 'scaled' : 'out'}]`,
+        // Finish the scaled picture before adding black bars or captions.
+        `[video]scale=${shortVideoLimits.width}:${shortVideoLimits.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,${finishFilters},pad=${shortVideoLimits.width}:${shortVideoLimits.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}[${captions ? 'scaled' : 'out'}]`,
       ];
       if (captions) {
         filters.push(`[${renderSegments.length}:v]fps=${fps}[cap]`, `[scaled][cap]overlay=x=${captionLayout.x}:y=${captionLayout.y}:eof_action=pass:repeatlast=0[out]`);
