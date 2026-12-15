@@ -2,7 +2,7 @@ import { generationBatchLimits } from '../../src/access/policy.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseSelection } from '../../src/generation/service.js';
-import { validatePost, validateShortPost, validateTranscript, validateLongForm, validateCarousel, validateShortVideo } from '../../src/generation/validation.js';
+import { validatePost, validateShortPost, validateTranscript, validateLongForm, validateCarousel, validateShortVideo, tightenShortVideoPlan, validateShortVideoEdit } from '../../src/generation/validation.js';
 import { safeValidationIssue } from '../../src/generation/diagnostics.js';
 import { readGenerationConfig } from '../../src/generation/config.js';
 
@@ -141,14 +141,12 @@ test('diagnostic persistence accepts only known labels and finite measurements',
   assert.deepEqual(safeValidationIssue({ reason: 'character_limit', field: 'text', actual: Infinity, limit: 'private-marker' }), { reason: 'character_limit', field: 'text' });
 });
 
-test('tightening measures gaps against all earlier speech ends', async () => {
-  const { tightenShortVideoPlan } = await import('../../src/generation/validation.js');
+test('tightening measures gaps against all earlier speech ends', () => {
   const words = [[0, 5], [4, 4], [4, 4], [5, 15]].map(([start, end], i) => ({ text: `word${i}`, start: start!, end: end! }));
   assert.deepEqual(tightenShortVideoPlan({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 15 }] }, { text: '', words }).segments, [{ startSeconds: 0, endSeconds: 15 }]);
 });
 
-test('edit keywords must contain visible text', async () => {
-  const { validateShortVideoEdit } = await import('../../src/generation/validation.js');
+test('edit keywords must contain visible text', () => {
   for (const text of ['\u200d', '\ufe0f', '\u2060', '\u034f', ' ', '\u0000']) {
     const words = [{ text, start: 0, end: 10 }];
     assert.throws(() => validateShortVideoEdit({ cuts: [], phrases: [{ from: 0, to: 0, keyword: 0, punchIn: false }] }, { text, words }, [{ startSeconds: 0, endSeconds: 10 }]));

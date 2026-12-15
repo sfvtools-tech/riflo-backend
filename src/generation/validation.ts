@@ -180,15 +180,7 @@ export function shortVideoWordRanges(transcript: Transcript, segments: ShortVide
   });
 }
 
-// Render-only: the saved selection and edit remain untouched.
-export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Transcript, controls?: ControlsSnapshot): ShortVideoContent {
-  // When the cuts are not applied, drop the edit too: its caption pages skip cut words that are then still spoken.
-  const untouched = (): ShortVideoContent => ({ status: plan.status, segments: plan.segments });
-  if (controls?.formats.short_videos?.editing === 'continuous') return untouched();
-  const { words } = transcript;
-  const ranges = shortVideoWordRanges(transcript, plan.segments);
-  if (ranges.some(([first, last]) => first < 0 || last < first)) return untouched();
-  const isCut = (index: number) => plan.edit?.cuts.some(({ from, to }) => index >= from && index <= to) ?? false;
+function keptWordRuns(ranges: Array<[number, number]>, isCut: (index: number) => boolean): Array<[number, number]> {
   const runs: Array<[number, number]> = [];
   for (const [first, last] of ranges) {
     let start: number | undefined;
@@ -200,6 +192,19 @@ export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Trans
       }
     }
   }
+  return runs;
+}
+
+// Render-only: the saved selection and edit remain untouched.
+export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Transcript, controls?: ControlsSnapshot): ShortVideoContent {
+  // When the cuts are not applied, drop the edit too: its caption pages skip cut words that are then still spoken.
+  const untouched = (): ShortVideoContent => ({ status: plan.status, segments: plan.segments });
+  if (controls?.formats.short_videos?.editing === 'continuous') return untouched();
+  const { words } = transcript;
+  const ranges = shortVideoWordRanges(transcript, plan.segments);
+  if (ranges.some(([first, last]) => first < 0 || last < first)) return untouched();
+  const isCut = (index: number) => plan.edit?.cuts.some(({ from, to }) => index >= from && index <= to) ?? false;
+  const runs = keptWordRuns(ranges, isCut);
   const segment = (first: number, last: number): ShortVideoSegment => ({ startSeconds: words[first]!.start, endSeconds: Math.max(...words.slice(first, last + 1).map(word => word.end)) });
   // The renderer floors each segment to whole frames and expands a sub-frame one to a full frame,
   // which would replay adjacent cut audio. Measure in rendered frames and drop sub-frame runs.
@@ -267,8 +272,8 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
   });
   if (cutWords.size > selected.size / 2) throw fail('Cuts must remove at most half the selected words.');
   // Each kept run renders as one ffmpeg input; more runs than the cap could not be rendered with these cuts.
-  const keptRuns = ranges.reduce((count, [first, last]) => count + Array.from({ length: last - first + 1 }, (_, offset) => first + offset).filter(index => !cutWords.has(index) && (index === first || cutWords.has(index - 1))).length, 0);
-  if (keptRuns > shortVideoLimits.maxRenderSegments) throw fail('Cuts split the clip into too many pieces.');
+  const runs = keptWordRuns(ranges, index => cutWords.has(index));
+  if (runs.length > shortVideoLimits.maxRenderSegments) throw fail('Cuts split the clip into too many pieces.');
   previous = -1;
   const phrases = value.phrases.map(item => {
     if (!isRecord(item) || Object.keys(item).some(key => !['from', 'to', 'keyword', 'punchIn'].includes(key)) || typeof item.keyword !== 'number' || !Number.isInteger(item.keyword) || typeof item.punchIn !== 'boolean') throw fail('The caption phrase is invalid.');
@@ -287,17 +292,7 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
     return { from, to, keyword: item.keyword, punchIn: item.punchIn };
   });
   if (covered.size !== selected.size - cutWords.size) throw fail('Caption phrases must cover every kept word exactly once.');
-  let duration = 0;
-  for (const [first, last] of ranges) {
-    let runStart: number | undefined;
-    for (let index = first; index <= last; index++) {
-      if (!cutWords.has(index)) runStart ??= index;
-      if (runStart !== undefined && (index === last || cutWords.has(index + 1))) {
-        duration += transcript.words[index]!.end - transcript.words[runStart]!.start;
-        runStart = undefined;
-      }
-    }
-  }
+  const duration = runs.reduce((total, [first, last]) => total + (transcript.words[last]!.end - transcript.words[first]!.start), 0);
   if (duration < shortVideoLimits.minSeconds - 1e-9) throw invalid('The kept clip is too short.', { reason: 'duration_limit', field: 'words', actual: duration, limit: shortVideoLimits.minSeconds });
   return { cuts, phrases, ...(captionStyle !== undefined ? { captionStyle } : {}) };
 }

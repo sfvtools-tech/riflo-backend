@@ -1,4 +1,3 @@
-/// <reference lib="es2024.string" />
 import { open, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { availableParallelism } from 'node:os';
@@ -37,7 +36,6 @@ export const captionLimits = {
   preparationMilliseconds: 45_000,
 };
 
-export type CaptionCue = { startFrame: number; endFrame: number; lines: string[]; page: number; keywordWordIndex?: number };
 export type RenderSegment = { startSeconds: number; endSeconds: number };
 export const escapePangoText = (text: string) => text.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character]!);
 const fail = (reason: string): never => {
@@ -79,7 +77,7 @@ async function lineImage(text: string, style: CaptionStyle, encodePng = true): P
 
 type CaptionPart = { text: string; prefix: string; startFrame: number; endFrame: number; keyword: boolean; wordIndex: number };
 type CaptionStyle = ResolvedBrandFont & { colour: string; size?: number };
-type StyledCue = CaptionCue & { parts: CaptionPart[]; spokenWordIndex: number };
+type StyledCue = { startFrame: number; endFrame: number; lines: string[]; page: number; keywordWordIndex?: number; parts: CaptionPart[]; spokenWordIndex: number };
 type CaptionStyleSpec = {
   layout: 'line' | 'stack';
   keywordFont?: string;
@@ -101,12 +99,12 @@ const boxRadius = 10;
 type RenderStyle = { spec: CaptionStyleSpec; text: CaptionStyle; keywordFont: ResolvedBrandFont; accent: string };
 
 // One builder for drawing, measuring and word masks. A soft break preserves the bidi paragraph.
-function wordsMarkup(cue: StyledCue, style: RenderStyle, parts = cue.parts, mask = false) {
+function wordsMarkup(parts: CaptionPart[], style: RenderStyle, spokenWordIndex = Infinity, mask = false) {
   const { spec, accent } = style;
   const ink = contrastRatio(accent, '#000000') >= contrastRatio(accent, '#ffffff') ? '#000000' : '#ffffff';
   return parts.map((part, index) => {
     // Upcoming words are invisible (alpha 1/65536) but keep their space: words reveal one by one with no layout shift.
-    const spoken = part.wordIndex <= cue.spokenWordIndex;
+    const spoken = part.wordIndex <= spokenWordIndex;
     const colour = mask || !spoken ? '#ffffff' : !part.keyword ? '#ffffff' : spec.keywordBackground ? ink : accent;
     const { text, prefix } = part;
     const gap = prefix !== '\u2028' && (part.keyword || parts[index - 1]?.keyword) ? spec.keywordBackground?.wordGap ?? 0 : 0;
@@ -121,7 +119,7 @@ const fitImage = async (rendered: Awaited<ReturnType<typeof lineImage>>, width: 
     : sharp(rendered.data).resize({ width, height, fit: 'inside', withoutEnlargement: true }).png().toBuffer({ resolveWithObject: true });
 
 async function wordRectangle(cue: StyledCue, style: RenderStyle) {
-  const mask = await lineImage(wordsMarkup(cue, style, cue.parts, true), style.text, false);
+  const mask = await lineImage(wordsMarkup(cue.parts, style, cue.spokenWordIndex, true), style.text, false);
   const { width, height } = mask.info;
   let minX = width, maxX = -1, minY = height;
   for (let i = 3; i < mask.data.length; i += 4) if (mask.data[i]! > 128) {
@@ -142,11 +140,11 @@ async function renderContent(cue: StyledCue, style: RenderStyle) {
     const keywordWithPunctuation = keyword.text + trailing.map(part => part.text).join('');
     const lead = leadParts.map((part, index) => ({ ...part, text: part.text.toUpperCase(), prefix: index ? wordSeparator(leadParts.slice(0, index).map(part => part.text).join(''), part.text, ' ') : '' }));
     const tracking = lead.every(part => /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}0-9\p{M}\p{P}\p{Z}\p{S}]*$/u.test(part.text)) ? stackTypography.leadSpacing : 0;
-    const leadImage = lead.length ? await fitImage(await lineImage(`<span letter_spacing="${tracking}">${wordsMarkup(cue, style, lead)}</span>`, { ...style.text, size: stackTypography.leadSize }), captionLayout.maxLineWidth, stackTypography.leadHeight) : undefined;
+    const leadImage = lead.length ? await fitImage(await lineImage(`<span letter_spacing="${tracking}">${wordsMarkup(lead, style, cue.spokenWordIndex)}</span>`, { ...style.text, size: stackTypography.leadSize }), captionLayout.maxLineWidth, stackTypography.leadHeight) : undefined;
     // Keep ellipses and expressive punctuation; strip only closing commas, colons and a single period.
     const bare = keywordWithPunctuation.replace(/[,;:，；：]+$/u, '').replace(/(?<![.。])[.。]$/u, '') || keywordWithPunctuation;
     const keywordText = /[./?]/u.test(bare.replace(/[?!.…。]+$/u, "")) || /\p{Lu}/u.test(bare.slice(1)) ? bare : bare.replace(/\p{L}/u, letter => letter.toUpperCase());
-    const keyImage = await fitImage(await lineImage(wordsMarkup(cue, style, [{ ...keyword, text: keywordText, prefix: '' }]), { ...style.keywordFont, colour: style.accent, size: spec.keywordSize }), captionLayout.maxLineWidth, stackTypography.keywordHeight);
+    const keyImage = await fitImage(await lineImage(wordsMarkup([{ ...keyword, text: keywordText, prefix: '' }], style, cue.spokenWordIndex), { ...style.keywordFont, colour: style.accent, size: spec.keywordSize }), captionLayout.maxLineWidth, stackTypography.keywordHeight);
     const height = (leadImage ? leadImage.info.height + stackTypography.gap : 0) + keyImage.info.height;
     const width = Math.max(leadImage?.info.width ?? 0, keyImage.info.width);
     return sharp({ create: { width, height, channels: 4, background: transparent } }).composite([
@@ -154,7 +152,7 @@ async function renderContent(cue: StyledCue, style: RenderStyle) {
       { input: keyImage.data, left: Math.floor((width - keyImage.info.width) / 2), top: height - keyImage.info.height },
     ]).png().toBuffer({ resolveWithObject: true });
   }
-  const text = await lineImage(wordsMarkup(cue, style), style.text);
+  const text = await lineImage(wordsMarkup(cue.parts, style, cue.spokenWordIndex), style.text);
   if (!keyword || !spec.keywordBackground) return text;
   const { padX: x, padY: y } = spec.keywordBackground;
   const rectangle = keyword.wordIndex <= cue.spokenWordIndex ? await wordRectangle(cue, style) : undefined;
@@ -167,7 +165,6 @@ async function renderContent(cue: StyledCue, style: RenderStyle) {
 
 // Crisp shadowed typography on a transparent canvas — legible over bright or dark footage
 // without an opaque black banner.
-const captionOutline = { blur: 1.4, strength: 6 };
 async function renderCaptionOverlay(rendered: { data: Buffer; info: { width: number; height: number } }) {
   const { width, height } = rendered.info;
   const left = Math.floor((captionLayout.width - width) / 2);
@@ -183,7 +180,7 @@ async function renderCaptionOverlay(rendered: { data: Buffer; info: { width: num
   const [halo, drop, outline] = await Promise.all([
     sharp(shadowSource).blur(1.6).png().toBuffer(),
     sharp(shadowSource).blur(4.5).png().toBuffer(),
-    sharp(shadowSource).blur(captionOutline.blur).linear([1, 1, 1, captionOutline.strength], [0, 0, 0, 0]).png().toBuffer(),
+    sharp(shadowSource).blur(1.4).linear([1, 1, 1, 6], [0, 0, 0, 0]).png().toBuffer(),
   ]);
   const shadowHeight = height + shadowMargin * 2;
   const baseLeft = Math.max(0, left - shadowMargin);
@@ -192,9 +189,9 @@ async function renderCaptionOverlay(rendered: { data: Buffer; info: { width: num
   return transparentCanvas().composite([
     { input: drop, left: baseLeft, top: dropTop },
     { input: halo, left: baseLeft, top: baseTop },
-    ...(captionOutline.strength ? [{ input: outline, left: baseLeft, top: baseTop }] : []),
+    { input: outline, left: baseLeft, top: baseTop },
     { input: rendered.data, left, top },
-  ]).timeout({ seconds: 2 }).png().toBuffer();
+  ]).timeout({ seconds: 2 }).ensureAlpha().raw().toBuffer();
 }
 
 const visibleText = (text: string) => /[^\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}]/u.test(text) ? text : '';
@@ -206,11 +203,10 @@ async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resol
   const { spec } = style;
   const fits = async (parts: CaptionPart[], lines: string[]) => {
     check();
-    const cue: StyledCue = { parts, lines, page: 0, startFrame: 0, endFrame: 1, spokenWordIndex: Infinity };
     const keyword = parts.some(part => part.keyword);
     // Measure single words before shrinking so oversized words get their own page.
-    const image = spec.layout === 'stack' && keyword && parts.length > 1 ? await renderContent(cue, style)
-      : await lineImage(wordsMarkup(cue, style), style.text, false);
+    const image = spec.layout === 'stack' && keyword && parts.length > 1 ? await renderContent({ parts, lines, page: 0, startFrame: 0, endFrame: 1, spokenWordIndex: Infinity }, style)
+      : await lineImage(wordsMarkup(parts, style), style.text, false);
     const padding = keyword ? spec.keywordBackground : undefined;
     check();
     return image.info.width + (padding?.padX ?? 0) * 2 <= captionLayout.maxLineWidth
@@ -229,7 +225,7 @@ async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resol
     return { ...word, start, end: Math.max(start, word.end) };
   });
   for (const [index, word] of timedWords.entries()) word.end = Math.min(word.end, timedWords[index + 1]?.start ?? Infinity);
-  const groups = new Map<number, Array<{ wordIndex: number; text: string; start: number; end: number; startFrame: number; endFrame: number; keyword: boolean }>>();
+  const groups = new Map<number, Array<{ wordIndex: number; text: string; startFrame: number; endFrame: number; keyword: boolean }>>();
   let defaultGroup = -1;
   for (const [segmentIndex, segment] of plan.segments.entries()) {
     let defaultWords = 0, defaultStart = 0, previousEnd = 0;
@@ -238,7 +234,6 @@ async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resol
     const firstFrame = frameOffset;
     const lastFrame = frameOffset + segmentFrames[segmentIndex]!;
     for (const [wordIndex, word] of transcript.words.entries()) {
-      if (!Number.isFinite(word.start) || !Number.isFinite(word.end) || word.end < word.start) fail('invalid_word_timing');
       if (selectedWords.has(wordIndex) || word.start < segment.startSeconds || word.end > segment.endSeconds) continue;
       // An instantaneous word at adjacent cut boundaries belongs to the first cut only.
       selectedWords.add(wordIndex);
@@ -265,7 +260,7 @@ async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resol
       }
       const key = editIndex ?? defaultGroup;
       const group = groups.get(key) ?? [];
-      group.push({ wordIndex, text, start: word.start, end: word.end, startFrame, endFrame, keyword: editIndex !== undefined && plan.edit!.phrases[editIndex]!.keyword === wordIndex });
+      group.push({ wordIndex, text, startFrame, endFrame, keyword: editIndex !== undefined && plan.edit!.phrases[editIndex]!.keyword === wordIndex });
       groups.set(key, group);
     }
     frameOffset = lastFrame;
@@ -286,8 +281,7 @@ async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resol
         const lines = [candidate.slice(0, split), candidate.slice(split)].map(row => row.map((part, index) => (index ? part.prefix : '') + part.text).join(''));
         if (!await fits(candidate, lines)) continue;
         const widths = await Promise.all([candidate.slice(0, split), candidate.slice(split)].map(async row => {
-          const cue = { parts: row, lines: [''], page: 0, startFrame: 0, endFrame: 1, spokenWordIndex: Infinity };
-          return (await lineImage(wordsMarkup(cue, style, row.map((part, index) => ({ ...part, prefix: index ? part.prefix : '' }))), style.text, false)).info.width;
+          return (await lineImage(wordsMarkup(row.map((part, index) => ({ ...part, prefix: index ? part.prefix : '' })), style), style.text, false)).info.width;
         }));
         const difference = Math.abs(widths[0]! - widths[1]!);
         if (difference < best) { best = difference; result = { parts: candidate, lines }; }
@@ -298,9 +292,8 @@ async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resol
       if (!phrase) return;
       const page = phrase;
       if (page.lines.length === 2) { const result = await balanced(page.parts); if (result) Object.assign(page, result); }
-      const states = page.parts.filter((part, index) => index === 0 || part.wordIndex !== page.parts[index - 1]!.wordIndex);
-      for (const [index, state] of states.entries()) {
-        const endFrame = states[index + 1]?.startFrame ?? Math.max(...page.parts.map(part => part.endFrame));
+      for (const [index, state] of page.parts.entries()) {
+        const endFrame = page.parts[index + 1]?.startFrame ?? Math.max(...page.parts.map(part => part.endFrame));
         phrases.push({
           startFrame: state.startFrame,
           endFrame: Math.max(state.startFrame + 1, endFrame),
@@ -398,28 +391,12 @@ const mix = (from: Buffer, to: Buffer, t: number, rise = 0) => {
   return out;
 };
 
-type CaptionLayer = { data: Buffer; left: number; top: number; width: number; height: number; wordIndex?: number };
-async function renderCaptionLayers(cue: StyledCue, style: RenderStyle): Promise<CaptionLayer[]> {
+async function renderCaptionPixels(cue: StyledCue, style: RenderStyle): Promise<Buffer> {
   let rendered = await renderContent(cue, style);
   const maxHeight = captionHeightLimit(cue.lines, style.spec);
   if (cue.parts.length === 1 || attachedPunctuation(cue.parts.at(-1)!.text)) rendered = await fitImage(rendered, captionLayout.maxLineWidth, maxHeight);
   if (rendered.info.width > captionLayout.maxLineWidth || rendered.info.height > maxHeight) fail('rendered_cue_overflow');
-  const bytes = await renderCaptionOverlay(rendered);
-  const data = await sharp(bytes).ensureAlpha().raw().toBuffer();
-  return [{ data, left: 0, top: 0, width: canvasWidth, height: canvasHeight }];
-}
-async function composeLayers(layers: CaptionLayer[]) {
-  if (!layers.length) return blankRaw;
-  const only = layers[0]!;
-  if (layers.length === 1 && only.left === 0 && only.top === 0 && only.width === canvasWidth && only.height === canvasHeight) return only.data;
-  return transparentCanvas().composite(layers.map(layer => ({ input: layer.data, raw: { width: layer.width, height: layer.height, channels: 4 as const }, left: layer.left, top: layer.top }))).raw().toBuffer();
-}
-// Default frame motion: page pop/rise, word crossfade, then fade into a gap.
-async function captionFrame(previous: CaptionLayer[], current: CaptionLayer[], t: number, motion: 'enter' | 'change' | 'fade') {
-  const pixels = await composeLayers(current);
-  return motion === 'enter'
-    ? mix(blankRaw, await scaled(pixels, transition.startScale + (1 - transition.startScale) * back(t)), Math.min(1, ease(t) * enterOpacity), Math.round(transition.risePixels * (1 - ease(t))))
-    : mix(await composeLayers(previous), pixels, ease(t));
+  return renderCaptionOverlay(rendered);
 }
 async function parallel<T, R>(items: T[], run: (item: T) => Promise<R>): Promise<R[]> {
   const results: R[] = new Array(items.length);
@@ -432,13 +409,6 @@ async function parallel<T, R>(items: T[], run: (item: T) => Promise<R>): Promise
   return results;
 }
 const encodeFrame = (pixels: Buffer) => sharp(pixels, { raw: { width: canvasWidth, height: canvasHeight, channels: 4 } }).png().toBuffer();
-async function tween(prefix: string, count: number, frame: (t: number) => Promise<Buffer>, append: (name: string, pixels: Buffer, frames: number, png?: Buffer) => Promise<void>) {
-  const frames = await parallel(Array.from({ length: count }, (_, k) => k), async k => {
-    const pixels = await frame((k + 1) / (count + 1));
-    return { pixels, png: await encodeFrame(pixels) };
-  });
-  for (const [k, value] of frames.entries()) await append(`${prefix}-t${k}.png`, value.pixels, 1, value.png);
-}
 
 async function writeCaptionStream(cues: StyledCue[], frameOffset: number, style: RenderStyle, directory: string, check: () => void, saveFile: (name: string, bytes: Buffer | string) => Promise<void>) {
   let totalBytes = 0;
@@ -460,37 +430,46 @@ async function writeCaptionStream(cues: StyledCue[], frameOffset: number, style:
     timeline.push({ name, frames });
     previousPixels = pixels;
   };
-  let frame = 0, previous: CaptionLayer[] = [];
+  const tween = async (prefix: string, count: number, frame: (t: number) => Buffer | Promise<Buffer>) => {
+    const frames = await parallel(Array.from({ length: count }, (_, k) => k), async k => {
+      const pixels = await frame((k + 1) / (count + 1));
+      return { pixels, png: await encodeFrame(pixels) };
+    });
+    for (const [k, value] of frames.entries()) await append(`${prefix}-t${k}.png`, value.pixels, 1, value.png);
+  };
+  let frame = 0;
+  let previous: Buffer | undefined;
   // Keep only one CPU-sized batch of full-page pixels resident at a time.
   for (let first = 0; first < cues.length; first += availableParallelism()) {
     const states = await parallel(cues.slice(first, first + availableParallelism()), async cue => {
       check();
-      const layers = await renderCaptionLayers(cue, style);
+      const pixels = await renderCaptionPixels(cue, style);
       check();
-      return layers;
+      return pixels;
     });
     for (const [offset, current] of states.entries()) {
       check();
       const index = first + offset, cue = cues[index]!;
       const gap = cue.startFrame - frame;
-      if (previous.length && gap > 0) {
-        const out = Math.min(transition.exitFrames, gap);
-        await tween(`caption-${index - 1}-out`, out, x => captionFrame(previous, [], x, 'fade'), append);
+      if (gap > 0) {
+        const out = previous ? Math.min(transition.exitFrames, gap) : 0;
+        await tween(`caption-${index - 1}-out`, out, x => mix(previous!, blankRaw, ease(x)));
         await append('caption-blank.png', blankRaw, gap - out);
-      } else if (gap > 0) await append('caption-blank.png', blankRaw, gap);
-      const entering = !previous.length || gap > 0 || cue.page !== cues[index - 1]!.page;
+      }
+      const entering = !previous || gap > 0 || cue.page !== cues[index - 1]!.page;
       const count = Math.max(0, Math.min(entering ? transition.enterFrames : transition.changeFrames, cue.endFrame - cue.startFrame - 1));
-      await tween(`caption-${index}`, count, x => captionFrame(previous, current, x, entering ? 'enter' : 'change'), append);
-      await append(`caption-${index}.png`, await composeLayers(current), cue.endFrame - cue.startFrame - count);
+      await tween(`caption-${index}`, count, entering
+        ? async x => mix(blankRaw, await scaled(current, transition.startScale + (1 - transition.startScale) * back(x)), Math.min(1, ease(x) * enterOpacity), Math.round(transition.risePixels * (1 - ease(x))))
+        : x => mix(previous!, current, ease(x)));
+      await append(`caption-${index}.png`, current, cue.endFrame - cue.startFrame - count);
       previous = current; frame = cue.endFrame;
     }
   }
   const tail = Math.max(0, frameOffset - frame), out = Math.max(0, Math.min(transition.exitFrames, tail - 1));
-  await tween(`caption-${cues.length - 1}-out`, out, x => captionFrame(previous, [], x, 'fade'), append);
+  await tween(`caption-${cues.length - 1}-out`, out, x => mix(previous!, blankRaw, ease(x)));
   await append('caption-blank.png', blankRaw, tail - out);
   const manifest = ['ffconcat version 1.0'];
-  const entry = (name: string, frames: number) => { if (frames > 0) manifest.push(`file ${name}`, `option framerate ${fps}`, `duration ${(frames / fps).toFixed(9)}`); };
-  for (const item of timeline) entry(item.name, item.frames);
+  for (const { name, frames } of timeline) manifest.push(`file ${name}`, `option framerate ${fps}`, `duration ${(frames / fps).toFixed(9)}`);
   // Repeat the final file so ffconcat honours its preceding duration.
   manifest.push(`file ${timeline.at(-1)!.name}`, `option framerate ${fps}`);
   const manifestText = manifest.join('\n') + '\n';

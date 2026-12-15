@@ -41,7 +41,7 @@ EDITING THE CLIP
 - Cut pre-roll warm-up before the first good sentence so the point starts promptly.
 - For a retake, keep the last clean take of a repeated line. Remove false starts, stutters and self-corrections, or an abandoned sentence that is restated, so the thought flows. Keep meaningful repetition used for emphasis; repeating a point is not automatically a retake.
 - Remove standalone meaningless fillers, but preserve words that carry meaning and qualifications. Leave pauses to the application.
-- Group kept speech into caption-sized phrases. Choose the word the speaker stresses or the punchline noun or verb. Never choose function words, possessives or pronouns, and never repeat a keyword.
+- Group kept speech into caption-sized phrases, each with one keyword chosen as effects/captions.md describes.
 - Punch in on a keyword or topic shift, sparingly, at most about one in three phrases, so emphasis stays useful.
 
 PLANNING EFFECTS
