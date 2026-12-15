@@ -16,9 +16,11 @@ on:
         default: Apply configuration
 permissions:
   contents: read
-# A new push to a PR cancels its older run; main runs are keyed by commit and never cancelled.
+# PR runs: a new push cancels the older run. main runs: one at a time in merge order, never
+# cancelled mid-run; a newer merge replaces an older run that has not started (main is linear,
+# so the newer commit contains it). Each main run then deploys its own commit.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   check:
@@ -113,31 +115,33 @@ jobs:
       INSTANCE: ${{ vars.GCP_INSTANCE }}
       ZONE: ${{ vars.GCP_ZONE }}
     steps:
-      - name: Skip superseded commits
-        id: current
+      # First attempts run in merge order (see concurrency above). A manual re-run of an old
+      # run must not put superseded code back on production: fail loudly instead.
+      - name: Refuse to re-deploy a superseded commit
+        if: github.run_attempt != '1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
-          if [[ "$head" == "$GITHUB_SHA" ]]; then echo 'deploy=true' >> "$GITHUB_OUTPUT"; fi
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "::error::main is at $head, not $GITHUB_SHA. Re-run the latest main run instead."
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        if: steps.current.outputs.deploy == 'true'
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        if: steps.current.outputs.deploy == 'true' && github.event_name == 'push'
+        if: github.event_name == 'push'
         with:
           name: backend-release
           path: artifact
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
-        if: steps.current.outputs.deploy == 'true'
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
-        if: steps.current.outputs.deploy == 'true'
       - name: Apply production code and configuration
-        if: steps.current.outputs.deploy == 'true'
         shell: bash
         env:
           RIFLO_CONFIG_FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
