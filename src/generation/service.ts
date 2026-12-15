@@ -1,6 +1,6 @@
 import { HttpError, isRecord, isStableId, markIdempotencyNotCommitted } from '../shared/id.js';
 import { builtinControls, type ControlsAvailability, controlsBodyLimit, controlChoices, parseGenerationControls, readGenerationDefaults, resolveGenerationControls, type ControlsContext, type ControlsSnapshot, type GenerationControls, type GenerationDefaultsService } from './controls.js';
-import { focusMaxCharacters, shortVideoLimits } from './config.js';
+import { focusMaxCharacters, shortVideoLimits, type CaptionStyleName } from './config.js';
 import { parseBrandRequest, resolveGenerationBrand, type BrandRequest, type GenerationBrand, type GenerationBrandContext } from '../brand/generation.js';
 import { brandBodyLimit, type BrandProfile, type BrandService } from '../brand/service.js';
 import { traceWorkerAwait, workerTrace } from '../worker-trace.js';
@@ -21,7 +21,7 @@ export type LongFormContent = { status: 'ok' | 'insufficient_source'; title: str
 export type CarouselContent = { status: 'ok' | 'insufficient_source'; slides: Array<{ title: string; body: string }> };
 export type ShortVideoSegment = { startSeconds: number; endSeconds: number };
 export type ShortVideoEdit = {
-  captionStyle?: 'line' | 'accent' | 'box';
+  captionStyle?: CaptionStyleName;
   cuts: Array<{ from: number; to: number; reason: 'pre_roll' | 'retake' | 'false_start' | 'unfinished' | 'filler' }>;
   phrases: Array<{ from: number; to: number; keyword: number; punchIn: boolean }>;
 };

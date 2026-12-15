@@ -54,7 +54,7 @@ export async function resolveGenerationBrand(request: BrandRequest, read: BrandS
   return { status, writingStatus, visualStatus, ...(hasWriting || hasVisual ? { profile } : {}) };
 }
 
-const isGenerationBrand = (value: GenerationBrand | BrandProfile | undefined): value is GenerationBrand =>
+export const isGenerationBrand = (value: GenerationBrand | BrandProfile | undefined): value is GenerationBrand =>
   Boolean(value && 'status' in value);
 
 export function writingBrandProfile(brand: GenerationBrand | BrandProfile | undefined): BrandProfile | undefined {

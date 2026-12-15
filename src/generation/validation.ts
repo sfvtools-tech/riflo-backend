@@ -3,7 +3,7 @@ import { shortVideoSentences, transcriptWordSeparators, type VideoSentenceRow } 
 import twitterText from 'twitter-text';
 import { isRecord } from '../shared/id.js';
 import { GenerationError, type ShortVideoContent, type ShortVideoEdit, type ShortVideoSegment, type LongFormContent, type SuggestedMoment, type Transcript, type XThreadContent } from './service.js';
-import { carouselLimits, carouselTextLimits, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, threadLimits, transcriptLimits } from './config.js';
+import { captionStyleNames, carouselLimits, carouselTextLimits, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, threadLimits, transcriptLimits } from './config.js';
 import type { ValidationIssue, LengthViolation } from './diagnostics.js';
 import { isValidRange, validateControlsWindow, type ControlsSnapshot, type ThreadControls } from './controls.js';
 
@@ -242,8 +242,9 @@ export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Trans
 export function validateShortVideoEdit(value: unknown, transcript: Transcript, segments: ShortVideoSegment[]): ShortVideoEdit {
   const fail = (message: string) => invalid(message, { reason: 'invalid_shape', field: 'words' });
   if (!isRecord(value) || Object.keys(value).some(key => !['cuts', 'phrases', 'captionStyle'].includes(key)) || !Array.isArray(value.cuts) || !Array.isArray(value.phrases)) throw fail('The clip edit is invalid.');
-  const captionStyle = value.captionStyle;
-  if (captionStyle !== undefined && !['line', 'accent', 'box'].includes(captionStyle as string)) throw fail('Unknown caption style.');
+  // Optional so edit plans saved before captionStyle existed still validate; rendering defaults them to line.
+  const captionStyle = value.captionStyle as ShortVideoEdit['captionStyle'];
+  if (captionStyle !== undefined && !captionStyleNames.includes(captionStyle)) throw fail('Unknown caption style.');
   const ranges = shortVideoWordRanges(transcript, segments);
   const selected = new Set(ranges.flatMap(([first, last]) => Array.from({ length: last - first + 1 }, (_, index) => first + index)));
   const cutWords = new Set<number>();
@@ -295,7 +296,7 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
     }
   }
   if (duration < shortVideoLimits.minSeconds - 1e-9) throw invalid('The kept clip is too short.', { reason: 'duration_limit', field: 'words', actual: duration, limit: shortVideoLimits.minSeconds });
-  return { cuts, phrases, ...(captionStyle !== undefined ? { captionStyle: captionStyle as ShortVideoEdit['captionStyle'] } : {}) };
+  return { cuts, phrases, ...(captionStyle !== undefined ? { captionStyle } : {}) };
 }
 
 export function validateShortPost(value: unknown, feature: 'x_posts' | 'linkedin_posts') {

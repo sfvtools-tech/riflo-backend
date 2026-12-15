@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createGenerationProviders, textUsage } from '../../src/generation/providers.js';
-import { readGenerationConfig } from '../../src/generation/config.js';
+import { captionStyleNames, readGenerationConfig } from '../../src/generation/config.js';
 import type { Project } from '../../src/projects/service.js';
-import { GenerationError, type GeneratedOutput } from '../../src/generation/service.js';
-import { firstRequestPrefix, tagData, readsSkill } from './tagged.js';
+import { GenerationError, type GeneratedOutput, type ShortVideoContent } from '../../src/generation/service.js';
+import { firstRequestPrefix, tagData, textParts, readsSkill } from './tagged.js';
 import { uploadedSkills } from '../../src/generation/skills/ids.js';
 import { shortPostPromptVersion } from '../../src/generation/prompts/short-posts.js';
 import { longFormPromptVersion } from '../../src/generation/prompts/long-form.js';
@@ -247,8 +247,9 @@ test('the SDK requests plain slide objects and retains usage when a carousel sou
 test('the SDK requests timestamped selections then edits and retains usage for rejected selections', async (t) => {
   const warnings: any[] = [];
   t.mock.method(console, 'warn', (_prefix: string, json: string) => warnings.push(JSON.parse(json)));
-  let editAnswer: object = { cuts: [], phrases: [{ from: 0, to: 1, keyword: 1, punchIn: true }] };
+  let editAnswer: object = { captionStyle: 'accent', cuts: [], phrases: [{ from: 0, to: 1, keyword: 1, punchIn: true }] };
   let selectionBody: any;
+  let editBody: any;
   let answer: object = { status: 'ok', segments: [{ startSeconds: 1, endSeconds: 11 }] };
   let requests = 0;
   const providers = createGenerationProviders({ config, audio: async () => { throw Error('must not prepare audio'); }, request: async (_input, options) => {
@@ -256,7 +257,9 @@ test('the SDK requests timestamped selections then edits and retains usage for r
     const body = JSON.parse(String(options!.body));
     const schema = body.output_config.format.schema;
     if (schema.properties.cuts) {
-      assert.deepEqual(schema.required, ['cuts', 'phrases']);
+      editBody = body;
+      assert.deepEqual(schema.required, ['captionStyle', 'cuts', 'phrases']);
+      assert.deepEqual(schema.properties.captionStyle.enum, [...captionStyleNames]);
       assert.equal(schema.additionalProperties, false);
       assert.equal(schema.properties.cuts.items.additionalProperties, false);
       assert.equal(schema.properties.phrases.items.additionalProperties, false);
@@ -286,8 +289,13 @@ test('the SDK requests timestamped selections then edits and retains usage for r
   const selection = { x_posts: 0, linkedin_posts: 0, short_videos: 1 };
   await assert.rejects(providers.generate(transcript, slot, selection, signal(), markRequest), { code: 'invalid_source_duration' });
   assert.equal(requests, 0);
-  const edited = await providers.generate(transcript, slot, selection, signal(), markRequest, { actualDurationSeconds: 12 });
+  const brand = { status: 'applied' as const, visualStatus: 'applied' as const, writingStatus: 'none' as const, profile: { name: 'Studio', fonts: ['Playfair Display'], colours: ['#112233', '#FFAA00'] } };
+  const edited = await providers.generate(transcript, slot, selection, signal(), markRequest, { actualDurationSeconds: 12, brand });
   assert.deepEqual(edited.value, { ...answer, edit: editAnswer });
+  assert.equal((edited.value as ShortVideoContent).edit!.captionStyle, 'accent');
+  const captionBrand = () => textParts({ messages: [editBody.messages.at(-1)] }).join('\n').match(/<caption_brand>\n(.*)\n<\/caption_brand>/)?.[1];
+  assert.deepEqual(JSON.parse(captionBrand()!), { fonts: ['Playfair Display'], colours: ['#112233', '#FFAA00'] });
+  assert.ok(!JSON.stringify(selectionBody.messages).includes('caption_brand'));
   assert.equal(requests, 2);
   assert.equal(edited.usage.inputTokens, 200);
   assert.equal(edited.usage.outputTokens, 40);
@@ -296,6 +304,7 @@ test('the SDK requests timestamped selections then edits and retains usage for r
   editAnswer = { cuts: [], phrases: [] };
   const fallback = await providers.generate(transcript, slot, selection, signal(), markRequest, { actualDurationSeconds: 12 });
   assert.deepEqual(fallback.value, answer);
+  assert.equal(captionBrand(), undefined);
   assert.equal(requests, 4);
   assert.doesNotMatch(fallback.promptVersion!, /edit-v1/);
   assert.equal(fallback.usage.outputTokens, 40);

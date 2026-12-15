@@ -1,6 +1,6 @@
 import { sourceControlInstructions } from './prompts/controls.js';
 import { acceptedSourceLimits, sourceAudioBytes } from '../access/source-limits.js';
-import { audienceContext, audienceContextPrompt, brandPrompt, writingBrandProfile } from '../brand/generation.js';
+import { audienceContext, audienceContextPrompt, brandPrompt, isGenerationBrand, writingBrandProfile } from '../brand/generation.js';
 import { traceWorkerAwait, workerTrace } from '../worker-trace.js';
 import { createReadStream, type ReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
@@ -10,7 +10,7 @@ import { APICallError, generateText, jsonSchema, NoObjectGeneratedError, Output,
 import { isRecord } from '../shared/id.js';
 import { safeWorkerCode, workerEvent } from '../worker-health.js';
 import { GenerationError, unknownUsage, type GenerationProviders, type GenerationUsage, type GenerationValue, type RateSnapshot } from './service.js';
-import { anthropicDefaults, carouselLimits, carouselTextLimits, knownAnthropicModels, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, type GenerationConfig } from './config.js';
+import { anthropicDefaults, captionStyleNames, carouselLimits, carouselTextLimits, knownAnthropicModels, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, type GenerationConfig } from './config.js';
 import { threadControls } from './controls.js';
 import { eligibleTranscript, findAvoidedPhrase, shortVideoWordRanges, validateShortVideoEdit, shortVideoBoundaries, prepareProviderShortVideoSelection, validateCarousel, validateLongForm, validateShortPost, validateSuggestedMoments, validateXThread, validateTranscript } from './validation.js';
 import { safeValidationIssue } from './diagnostics.js';
@@ -328,6 +328,11 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
       const statuses = ['ok', 'insufficient_source', ...(controls?.focus ? ['unsupported_focus'] : []), ...(controls?.sourceWindow ? ['source_window_conflict'] : [])];
       const writingBrand = isVideo ? undefined : writingBrandProfile(brand);
       const videoAudience = isVideo ? audienceContext(brand) : undefined;
+      // Only the visual fields captions draw with, so Claude can fit the caption style to the brand.
+      const brandProfile = isGenerationBrand(brand) ? brand.profile : brand;
+      const captionBrand = isVideo && (brandProfile?.fonts?.length || brandProfile?.colours?.length)
+        ? { ...(brandProfile.fonts?.length ? { fonts: brandProfile.fonts } : {}), ...(brandProfile.colours?.length ? { colours: brandProfile.colours } : {}) }
+        : undefined;
       let prompt: { skill: SkillName; system: string; instructions: string; transcriptJson: Record<string, unknown> };
       let rawSchema: Record<string, unknown>;
       let selectedModel: string;
@@ -497,10 +502,11 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
           signal.throwIfAborted();
           const segments = shortVideoWordRanges(transcript, value.segments);
           const words = segments.flatMap(([first, last]) => transcript.words.slice(first, last + 1).map((word, index) => [first + index, word.text]));
-          messages.push(...responseMessages, { role: 'user', content: `${tagged('transcript', { words, segments })}\n\n${buildShortVideoEditMessage()}` });
+          messages.push(...responseMessages, { role: 'user', content: `${tagged('transcript', { words, segments })}\n\n${captionBrand ? `${tagged('caption_brand', captionBrand)}\n\n` : ''}${buildShortVideoEditMessage(Boolean(captionBrand))}` });
           const editSchema = jsonSchema<Record<string, unknown>>({
-            type: 'object', additionalProperties: false, required: ['cuts', 'phrases'],
+            type: 'object', additionalProperties: false, required: ['captionStyle', 'cuts', 'phrases'],
             properties: {
+              captionStyle: { type: 'string', enum: [...captionStyleNames] },
               cuts: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['from', 'to', 'reason'], properties: { from: { type: 'integer' }, to: { type: 'integer' }, reason: { type: 'string', enum: ['pre_roll', 'retake', 'false_start', 'unfinished', 'filler'] } } } },
               phrases: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['from', 'to', 'keyword', 'punchIn'], properties: { from: { type: 'integer' }, to: { type: 'integer' }, keyword: { type: 'integer' }, punchIn: { type: 'boolean' } } } },
             },
