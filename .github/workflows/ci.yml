@@ -1,10 +1,12 @@
 name: Backend CI and deploy
 on:
   pull_request:
-    paths-ignore: ['**.md', 'docs/**']
+    # Skip docs-only changes, but skill files are runtime prompts: always run for them.
+    paths: ['**', '!**.md', '!docs/**', 'src/generation/skills/**']
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'docs/**']
+    # Skip docs-only changes, but skill files are runtime prompts: always run for them.
+    paths: ['**', '!**.md', '!docs/**', 'src/generation/skills/**']
   workflow_dispatch:
     inputs:
       action:
