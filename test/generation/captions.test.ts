@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
-import { captionLayout, captionLimits, prepareCaptions } from '../../src/generation/captions.js';
+import { captionLayout, captionLimits, prepareCaptions, transition } from '../../src/generation/captions.js';
 import type { BrandProfile } from '../../src/brand/service.js';
 import type { ShortVideoContent, Transcript } from '../../src/generation/service.js';
 import { shortVideoSentences, transcriptWordSeparators } from '../../src/generation/short-video-source.js';
@@ -29,7 +29,11 @@ test('captions and sentence evidence preserve provider token spacing across scri
     assert.equal(shortVideoSentences(transcript).map(sentence => sentence.text).join(''), text);
     await withDirectory(async directory => {
       const { cues } = await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 2 }] }, transcript, directory, new AbortController().signal);
-      assert.deepEqual(cues.map(cue => cue.lines), tokens.map(() => [text]));
+      const clean = (word: string) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+      const visible = tokens.filter(token => clean(token));
+      const separators = transcriptWordSeparators(transcript);
+      const displayed = tokens.map((token, i) => clean(token) ? separators[i] + clean(token) : '').join('').trim();
+      assert.deepEqual(cues.map(cue => cue.lines), visible.map(() => [displayed]));
     });
   }
   for (const text of ['Hello, world.', 'Hello missing world.', 'Hello world. extra']) {
@@ -77,14 +81,14 @@ test('wrapped captions retain paragraph direction for Arabic, Hebrew and Latin c
 test('captions rebase exact segment offsets, never span joins and show the final word on an existing frame', async () => {
   await withDirectory(async directory => {
     const result = await prepareCaptions(plan, source, directory, new AbortController().signal);
-    assert.deepEqual(result.cues.map(cue => cue.lines.join(' ')), ['First.', 'Second.', 'Final.']);
+    assert.deepEqual(result.cues.map(cue => cue.lines.join(' ')), ['First', 'Second', 'Final']);
     assert.equal(result.cues[0]!.endFrame, 30);
     assert.equal(result.cues[1]!.startFrame, 30);
     assert.equal(result.cues.at(-1)!.endFrame, 300);
     assert.ok(result.cues.at(-1)!.startFrame < 299);
     const manifest = await readFile(result.path, 'utf8');
     assert.doesNotMatch(manifest, /First|Second|Excluded|http|\/\//);
-    for (const line of manifest.split('\n').filter(line => line.startsWith('file '))) assert.match(line, /^file caption-(?:blank|\d+)\.png$/);
+    for (const line of manifest.split('\n').filter(line => line.startsWith('file '))) assert.match(line, /^file caption-(?:blank|\d+(?:-out)?(?:-t\d+)?)\.png$/);
     assert.ok(Buffer.byteLength(manifest) <= captionLimits.manifestBytes);
   });
 });
@@ -93,7 +97,7 @@ test('overlapping ASR words share frames deterministically without dropping thei
   const transcript = { text: 'One. Two. Three.', words: [{ text: 'One.', start: 0, end: 3 }, { text: 'Two.', start: 1, end: 4 }, { text: 'Three.', start: 2, end: 5 }] };
   await withDirectory(async directory => {
     const { cues } = await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 5 }] }, transcript, directory, new AbortController().signal);
-    assert.deepEqual(cues.map(cue => [cue.startFrame, cue.endFrame, cue.lines.join(' ')]), [[0, 50, 'One.'], [50, 100, 'Two.'], [100, 150, 'Three.']]);
+    assert.deepEqual(cues.map(cue => [cue.startFrame, cue.endFrame, cue.lines.join(' ')]), [[0, 50, 'One'], [50, 100, 'Two'], [100, 150, 'Three']]);
   });
 });
 
@@ -125,7 +129,7 @@ test('captions chunk spoken speech into punchy 2-4 word beats inside 9:16 safe z
   const words = sentence.split(' ').map((text, index) => ({ text, start: index * 0.2, end: (index + 1) * 0.2 }));
   await withDirectory(async directory => {
     const { cues } = await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 2 }] }, { text: sentence, words }, directory, new AbortController().signal);
-    assert.deepEqual(cues.map(cue => cue.lines.join(' ')), [...Array(4).fill('One two three four'), ...Array(4).fill('five six seven eight.')]);
+    assert.deepEqual(cues.map(cue => cue.lines.join(' ')), [...Array(4).fill('One two three four'), ...Array(4).fill('five six seven eight')]);
   });
 });
 
@@ -171,9 +175,9 @@ test('an instantaneous word at adjacent cuts belongs once to the first cut and d
   ];
   await withDirectory(async directory => {
     const { cues } = await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 10 }, { startSeconds: 10, endSeconds: 20 }] }, { text: '', words }, directory, new AbortController().signal);
-    assert.deepEqual(cues.map(cue => cue.lines.join(' ')), ['Start.', 'End.', 'Zero.', 'Next.', 'Last.']);
-    assert.ok(cues.find(cue => cue.lines[0] === 'Zero.')!.endFrame <= 300);
-    assert.equal(cues.find(cue => cue.lines[0] === 'Next.')!.startFrame, 300);
+    assert.deepEqual(cues.map(cue => cue.lines.join(' ')), ['Start', 'End', 'Zero', 'Next', 'Last']);
+    assert.ok(cues.find(cue => cue.lines[0] === 'Zero')!.endFrame <= 300);
+    assert.equal(cues.find(cue => cue.lines[0] === 'Next')!.startFrame, 300);
   });
 });
 
@@ -192,7 +196,7 @@ test('caption failures emit structured reason codes and flush after quoted sente
     await withDirectory(async directory => {
       const words = [{ text: '“Done.”', start: 0, end: 0.5 }, { text: 'Next', start: 0.5, end: 1 }];
       const { cues } = await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 2 }] }, { text: '“Done.” Next', words }, directory, new AbortController().signal);
-      assert.deepEqual(cues.map(cue => cue.lines.join(' ')), ['“Done.”', 'Next']);
+      assert.deepEqual(cues.map(cue => cue.lines.join(' ')), ['Done', 'Next']);
     });
     await withDirectory(async directory => {
       let tick = 1000;
@@ -215,9 +219,9 @@ test('edit pages cross tightened joins, ignore heuristic breaks and highlight on
   await withDirectory(async directory => {
     const { cues } = await prepareCaptions(edited, { text: words.map(word => word.text).join(' '), words }, directory, new AbortController().signal);
     assert.equal(cues.length, 6);
-    assert.deepEqual(cues.map(cue => cue.lines.join(' ')), [...Array(5).fill('One. two three four five'), 'Six']);
+    assert.deepEqual(cues.map(cue => cue.lines.join(' ')), [...Array(5).fill('One two three four five'), 'Six']);
     assert.deepEqual(cues.map(cue => [cue.startFrame, cue.endFrame]), [[0, 30], [30, 60], [60, 90], [90, 120], [120, 150], [150, 180]]);
-    assert.match(cues[0]!.markup, /foreground="#ffffff" alpha="100%">One\.<\/span>/);
+    assert.match(cues[0]!.markup, /foreground="#ffffff" alpha="100%">One<\/span>/);
     assert.match(cues[0]!.markup, /foreground="#FFD400" alpha="45%">three<\/span>/);
     assert.match(cues[2]!.markup, /foreground="#FFD400" alpha="100%">three<\/span>/);
     assert.doesNotMatch(cues[4]!.markup, /45%/);
@@ -227,13 +231,13 @@ test('edit pages cross tightened joins, ignore heuristic breaks and highlight on
 });
 
 test('edit pages use brand accent, escape markup and split oversized pages within two lines', async () => {
-  const words = Array.from({ length: 8 }, (_, index) => ({ text: index === 1 ? '<&>' : 'Extraordinary', start: index, end: index + 1 }));
+  const words = Array.from({ length: 8 }, (_, index) => ({ text: index === 1 ? 'A&B' : 'Extraordinary', start: index, end: index + 1 }));
   await withDirectory(async directory => {
     const { cues } = await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 8 }], edit: { cuts: [], phrases: [{ from: 0, to: 7, keyword: 1, punchIn: false }] } }, { text: '', words }, directory, new AbortController().signal, undefined, { colours: ['#00FF00'] } as BrandProfile);
     assert.equal(cues.length, 8);
     assert.ok(new Set(cues.map(cue => cue.lines.join(' '))).size > 1);
     assert.ok(cues.every(cue => cue.lines.length <= 2));
-    assert.match(cues[0]!.markup, /foreground="#00FF00" alpha="45%">&lt;&amp;&gt;<\/span>/);
+    assert.match(cues[0]!.markup, /foreground="#00FF00" alpha="45%">A&amp;B<\/span>/);
   });
 });
 
@@ -276,4 +280,82 @@ test('karaoke shares coincident starts and preserves the overlap overflow guard'
       }
     });
   }
+});
+
+test('all caption styles preserve words, strip punctuation and default to line', async () => {
+  const words = ["YOU'RE", 'feeling', 'urge,', 'then', 'stuck.'].map((text, i) => ({ text, start: i, end: i + 1 }));
+  const transcript = { text: words.map(w => w.text).join(' '), words };
+  const base: ShortVideoContent = { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 5 }], edit: {
+    cuts: [], phrases: [{ from: 0, to: 4, keyword: 2, punchIn: false }],
+  } };
+  let defaultPng: Buffer | undefined;
+  for (const captionStyle of [undefined, 'line', 'accent', 'box'] as const) await withDirectory(async directory => {
+    const result = await prepareCaptions({ ...base, edit: { ...base.edit!, captionStyle } }, transcript, directory, new AbortController().signal);
+    assert.equal(result.cues.length, words.length);
+    assert.ok(result.cues.every(cue => !/[,.]/.test(cue.lines.join(' '))));
+    assert.ok(result.cues[0]!.lines.join(' ').includes("YOU'RE"));
+    const png = await readFile(join(directory, 'caption-2.png'));
+    if (!captionStyle) defaultPng = png;
+    if (captionStyle === 'line') assert.deepEqual(png, defaultPng);
+    if (captionStyle === 'accent') {
+      assert.deepEqual(result.pages.map(page => page.lines.join(' ')), ["YOU'RE feeling urge", 'then stuck']);
+      assert.deepEqual(result.cues[0]!.parts.filter(p => !p.keyword).map(p => p.text), ["YOU'RE", 'feeling']);
+      assert.notDeepEqual(png, defaultPng);
+    }
+    if (captionStyle === 'box') {
+      const pixels = await sharp(png).raw().toBuffer();
+      const yellow = Array.from({ length: pixels.length / 4 }, (_, i) => i * 4).filter(i => pixels[i] === 255 && pixels[i + 1] === 212 && pixels[i + 2] === 0 && pixels[i + 3] === 255).length;
+      assert.ok(yellow > 2000, 'Keyword has a solid accent box');
+      const upcoming = await sharp(await readFile(join(directory, 'caption-1.png'))).raw().toBuffer();
+      assert.ok(!upcoming.some((v, i) => i % 4 === 0 && v === 255 && upcoming[i + 1] === 212 && upcoming[i + 2] === 0), 'Box waits for keyword onset');
+      // No layout shift: the words before the keyword sit on identical pixels with and without the box.
+      const { width } = await sharp(png).metadata();
+      const boxLeft = Math.min(...Array.from({ length: pixels.length / 4 }, (_, i) => i).filter(i => pixels[i * 4] === 255 && pixels[i * 4 + 1] === 212 && pixels[i * 4 + 2] === 0).map(i => i % width!));
+      const lead = async (buffer: Buffer) => sharp(buffer).extract({ left: 0, top: 0, width: boxLeft - 12, height: captionLayout.height }).raw().toBuffer();
+      assert.deepEqual(await lead(png), await lead(await readFile(join(directory, 'caption-1.png'))));
+    }
+    assert.equal((await sharp(png).metadata()).height, captionLayout.height);
+  });
+  // Accent pages after a keyword retain exactly the plain rendering.
+  await withDirectory(async accentDirectory => {
+    await withDirectory(async lineDirectory => {
+      await prepareCaptions({ ...base, edit: { ...base.edit!, captionStyle: 'accent' } }, transcript, accentDirectory, new AbortController().signal);
+      await prepareCaptions({ ...base, segments: [{ startSeconds: 3, endSeconds: 5 }] }, transcript, lineDirectory, new AbortController().signal);
+      assert.deepEqual(await readFile(join(accentDirectory, 'caption-4.png')), await readFile(join(lineDirectory, 'caption-1.png')));
+    });
+  });
+});
+
+test('box retains a dark brand accent and uses white keyword ink', async () => {
+  await withDirectory(async directory => {
+    const words = [{ text: 'Punch', start: 0, end: 1 }];
+    await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 1 }], edit: {
+      captionStyle: 'box', cuts: [], phrases: [{ from: 0, to: 0, keyword: 0, punchIn: false }],
+    } }, { text: 'Punch', words }, directory, new AbortController().signal, undefined, { colours: ['#112244'] } as BrandProfile);
+    const data = await sharp(await readFile(join(directory, 'caption-0.png'))).raw().toBuffer();
+    let background = 0, white = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] === 17 && data[i + 1] === 34 && data[i + 2] === 68 && data[i + 3] === 255) background++;
+      if (data[i] === 255 && data[i + 1] === 255 && data[i + 2] === 255 && data[i + 3] === 255) white++;
+    }
+    assert.ok(background > 2000 && white > 100);
+  });
+});
+
+test('caption pages ease in over several frames instead of popping', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'riflo-caption-motion-'));
+  try {
+    const words = [{ text: 'Ease', start: 0, end: 1 }, { text: 'in', start: 1, end: 2 }];
+    const result = await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 3 }] } as never,
+      { text: 'Ease in', words } as never, directory, new AbortController().signal, [{ startSeconds: 0, endSeconds: 3 }]);
+    const files = (await readFile(result.path, 'utf8')).split('\n').filter(line => line.startsWith('file ')).map(line => line.slice(5));
+    const opacity = async (name: string) => (await sharp(join(directory, name)).extractChannel(3).raw().toBuffer()).reduce((max, value) => Math.max(max, value), 0);
+    // Entrance frames get steadily more opaque before the settled page.
+    const entrance = files.slice(0, transition.enterFrames + 1);
+    const levels = await Promise.all(entrance.map(opacity));
+    for (let i = 1; i < levels.length; i++) assert.ok(levels[i]! >= levels[i - 1]!, `${entrance.join(',')}: ${levels}`);
+    assert.ok(levels[0]! < levels.at(-1)!);
+    // A trailing gap fades the last page out.
+    assert.match(files.join(' '), /-out-t0\.png/);
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });

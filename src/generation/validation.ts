@@ -241,7 +241,9 @@ export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Trans
 
 export function validateShortVideoEdit(value: unknown, transcript: Transcript, segments: ShortVideoSegment[]): ShortVideoEdit {
   const fail = (message: string) => invalid(message, { reason: 'invalid_shape', field: 'words' });
-  if (!isRecord(value) || Object.keys(value).length !== 2 || !Array.isArray(value.cuts) || !Array.isArray(value.phrases)) throw fail('The clip edit is invalid.');
+  if (!isRecord(value) || Object.keys(value).some(key => !['cuts', 'phrases', 'captionStyle'].includes(key)) || !Array.isArray(value.cuts) || !Array.isArray(value.phrases)) throw fail('The clip edit is invalid.');
+  const captionStyle = value.captionStyle;
+  if (captionStyle !== undefined && !['line', 'accent', 'box'].includes(captionStyle as string)) throw fail('Unknown caption style.');
   const ranges = shortVideoWordRanges(transcript, segments);
   const selected = new Set(ranges.flatMap(([first, last]) => Array.from({ length: last - first + 1 }, (_, index) => first + index)));
   const cutWords = new Set<number>();
@@ -266,7 +268,7 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
   if (keptRuns > shortVideoLimits.maxRenderSegments) throw fail('Cuts split the clip into too many pieces.');
   previous = -1;
   const phrases = value.phrases.map(item => {
-    if (!isRecord(item) || Object.keys(item).length !== 4 || typeof item.keyword !== 'number' || !Number.isInteger(item.keyword) || typeof item.punchIn !== 'boolean') throw fail('The caption phrase is invalid.');
+    if (!isRecord(item) || Object.keys(item).some(key => !['from', 'to', 'keyword', 'punchIn'].includes(key)) || typeof item.keyword !== 'number' || !Number.isInteger(item.keyword) || typeof item.punchIn !== 'boolean') throw fail('The caption phrase is invalid.');
     const { from, to } = range(item, previous);
     previous = to;
     if (to - from + 1 > 8 || item.keyword < from || item.keyword > to) throw fail('Each phrase needs one to eight words and a keyword inside it.');
@@ -293,7 +295,7 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
     }
   }
   if (duration < shortVideoLimits.minSeconds - 1e-9) throw invalid('The kept clip is too short.', { reason: 'duration_limit', field: 'words', actual: duration, limit: shortVideoLimits.minSeconds });
-  return { cuts, phrases };
+  return { cuts, phrases, ...(captionStyle !== undefined ? { captionStyle: captionStyle as ShortVideoEdit['captionStyle'] } : {}) };
 }
 
 export function validateShortPost(value: unknown, feature: 'x_posts' | 'linkedin_posts') {

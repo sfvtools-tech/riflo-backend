@@ -21,6 +21,7 @@ export type LongFormContent = { status: 'ok' | 'insufficient_source'; title: str
 export type CarouselContent = { status: 'ok' | 'insufficient_source'; slides: Array<{ title: string; body: string }> };
 export type ShortVideoSegment = { startSeconds: number; endSeconds: number };
 export type ShortVideoEdit = {
+  captionStyle?: 'line' | 'accent' | 'box';
   cuts: Array<{ from: number; to: number; reason: 'pre_roll' | 'retake' | 'false_start' | 'unfinished' | 'filler' }>;
   phrases: Array<{ from: number; to: number; keyword: number; punchIn: boolean }>;
 };
