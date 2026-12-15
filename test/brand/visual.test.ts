@@ -118,13 +118,13 @@ test('resolveBrandFont isolates concurrent caller aborts from shared in-flight d
 });
 
 test('visual brand palette enforces WCAG contrast on captions and 60/30/10 carousels', () => {
-  assert.equal(resolveCaptionColour(undefined), '#ffffff');
-  // Bright amber accent passes contrast >= 5.5 against dark shadow
+  assert.equal(resolveCaptionColour(undefined), '#FFD400');
+  // Bright amber accent passes contrast >= 4.5 against dark shadow
   assert.equal(resolveCaptionColour({ colours: ['#0f172a', '#f8fafc', '#f59e0b'] }), '#f59e0b');
-  // Dark royal blue accent fails >= 5.5 against black -> falls back to bright secondary
+  // Dark royal blue accent fails >= 4.5 against black -> falls back to bright secondary
   assert.equal(resolveCaptionColour({ colours: ['#0f172a', '#f8fafc', '#1d4ed8'] }), '#f8fafc');
-  // All-dark palette -> falls back to white
-  assert.equal(resolveCaptionColour({ colours: ['#0f172a', '#1e293b', '#1d4ed8'] }), '#ffffff');
+  // All-dark palette -> falls back to yellow
+  assert.equal(resolveCaptionColour({ colours: ['#0f172a', '#1e293b', '#1d4ed8'] }), '#FFD400');
 
   const autoTheme = resolveCarouselTheme({ colours: ['#0f172a', '#f8fafc', '#38bdf8'] }, 'auto');
   assert.equal(autoTheme.background, '#0f172a');
@@ -177,7 +177,8 @@ test('short video selection receives only audience/description niche context and
     audio: async () => { throw new Error('unused'); },
     request: async (_url, options) => {
       const body = JSON.parse(String(options!.body));
-      seenMessages = JSON.stringify(body.messages);
+      // The selection turn must carry no brand data; the later edit turn adds caption fonts/colours on purpose.
+      seenMessages ||= JSON.stringify(body.messages);
       seenSystem = JSON.stringify(body.system);
       return Response.json({
         id: 'msg-1', type: 'message', role: 'assistant', model: 'claude-opus-5-5',

@@ -33,12 +33,12 @@ export function resolveBrandPalette(colours?: readonly string[]) {
 }
 
 // Speech captions render on a transparent canvas with a dark shadow over arbitrary footage.
-// Use brand accent/secondary only when it has strong contrast against dark shadow; otherwise stay white.
+// Use brand accent/secondary only when it has strong contrast against dark shadow; otherwise use caption yellow.
 export function resolveCaptionColour(brand?: BrandProfile): string {
   const palette = resolveBrandPalette(brand?.colours);
-  if (palette.accent && contrastRatio(palette.accent, '#000000') >= 5.5) return palette.accent;
-  if (palette.secondary && contrastRatio(palette.secondary, '#000000') >= 5.5) return palette.secondary;
-  return '#ffffff';
+  if (palette.accent && contrastRatio(palette.accent, '#000000') >= 4.5) return palette.accent;
+  if (palette.secondary && contrastRatio(palette.secondary, '#000000') >= 4.5) return palette.secondary;
+  return '#FFD400';
 }
 
 export function resolveCarouselTheme(

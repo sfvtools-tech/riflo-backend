@@ -1,14 +1,14 @@
 /// <reference lib="es2024.string" />
-import { writeFile } from 'node:fs/promises';
+import { open, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { availableParallelism } from 'node:os';
 import sharp from 'sharp';
 import { resolveBrandFont, type ResolvedBrandFont } from '../brand/fonts.js';
 import type { BrandProfile } from '../brand/service.js';
-import { contrastRatio, resolveBrandPalette, resolveCaptionColour } from '../brand/visual.js';
+import { contrastRatio, resolveCaptionColour } from '../brand/visual.js';
 import { captionStyleNames, type CaptionStyleName, shortVideoLimits, transcriptLimits } from './config.js';
 import { GenerationError, type ShortVideoContent, type Transcript } from './service.js';
-import { sentenceEndPattern, transcriptWordSeparators } from './short-video-source.js';
+import { captionWordSeparator, sentenceEndPattern, transcriptWordSeparators } from './short-video-source.js';
 import { workerEvent } from '../worker-health.js';
 
 const fps = shortVideoLimits.framesPerSecond;
@@ -52,7 +52,7 @@ export function segmentFrameCount(segment: RenderSegment) {
   return Math.max(1, Math.floor((segment.endSeconds - segment.startSeconds) * fps));
 }
 
-// Fixed-size, manually wrapped lines keep captions crisp and readable on phones without shrinking.
+// Manually wrapped lines stay crisp; only oversized single words shrink to fit.
 async function lineImage(text: string, style: CaptionStyle, encodePng = true) {
   const image = sharp({
     limitInputPixels: 4_000_000,
@@ -78,15 +78,14 @@ type CaptionStyleSpec = {
   keywordFont?: string;
   keywordItalic: boolean;
   keywordSize: number;
-  keywordColour: 'readable' | 'palette';
   keywordBackground?: { padX: number; padY: number; wordGap: number };
   breakAfterKeyword: boolean;
   singleLineHeight: number;
 };
 const captionStyles = {
-  line: { layout: 'line', keywordItalic: false, keywordSize: 48, keywordColour: 'readable', breakAfterKeyword: false, singleLineHeight: 80 },
-  accent: { layout: 'stack', keywordFont: 'Playfair Display', keywordItalic: true, keywordSize: 112, keywordColour: 'readable', breakAfterKeyword: true, singleLineHeight: 160 },
-  box: { layout: 'line', keywordItalic: false, keywordSize: 48, keywordColour: 'palette', keywordBackground: { padX: 12, padY: 8, wordGap: 8 * 1024 }, breakAfterKeyword: false, singleLineHeight: 160 },
+  line: { layout: 'line', keywordItalic: false, keywordSize: 48, breakAfterKeyword: false, singleLineHeight: 80 },
+  accent: { layout: 'stack', keywordFont: 'Playfair Display', keywordItalic: true, keywordSize: 112, breakAfterKeyword: true, singleLineHeight: 160 },
+  box: { layout: 'line', keywordItalic: false, keywordSize: 48, keywordBackground: { padX: 12, padY: 8, wordGap: 8 * 1024 }, breakAfterKeyword: false, singleLineHeight: 160 },
 } satisfies Record<CaptionStyleName, CaptionStyleSpec>;
 const maxCaptionHeight = 160;
 const captionHeightLimit = (lines: string[], spec: CaptionStyleSpec) => lines.length === 1 ? spec.singleLineHeight : maxCaptionHeight;
@@ -97,15 +96,14 @@ type RenderStyle = { spec: CaptionStyleSpec; text: CaptionStyle; keywordFont: Re
 // One builder for drawing, measuring and word masks. A soft break preserves the bidi paragraph.
 function wordsMarkup(cue: StyledCue, style: RenderStyle, parts = cue.parts, mask = false) {
   const { spec, accent } = style;
-  const hasKeyword = cue.parts.some(part => part.keyword);
   const ink = contrastRatio(accent, '#111111') >= contrastRatio(accent, '#ffffff') ? '#111111' : '#ffffff';
-  return parts.map(part => {
+  return parts.map((part, index) => {
     const spoken = part.wordIndex <= cue.spokenWordIndex;
     const colour = mask || !part.keyword ? '#ffffff'
       : spec.keywordBackground ? (spoken ? ink : '#ffffff') : accent;
     const alpha = mask ? (part.keyword ? '100%' : '1') : spoken ? '100%' : '45%';
     const { text, prefix } = part;
-    const gap = hasKeyword ? spec.keywordBackground?.wordGap ?? 0 : 0;
+    const gap = prefix !== '\u2028' && (part.keyword || parts[index - 1]?.keyword) ? spec.keywordBackground?.wordGap ?? 0 : 0;
     const spacing = prefix ? gap ? `<span letter_spacing="${gap}">${escapePangoText(prefix)}</span>` : escapePangoText(prefix) : '';
     const typography = part.keyword ? ` size="${spec.keywordSize * 1024}"` : '';
     const content = `<span${typography} foreground="${colour}" alpha="${alpha}">${escapePangoText(text)}</span>`;
@@ -133,9 +131,16 @@ async function renderContent(cue: StyledCue, style: RenderStyle) {
   const { spec } = style;
   const keyword = cue.parts.find(part => part.keyword);
   if (spec.layout === 'stack' && keyword) {
-    const lead = cue.parts.filter(part => !part.keyword).map((part, index) => ({ ...part, text: part.text.toUpperCase(), prefix: index ? ' ' : '' }));
-    const leadImage = lead.length ? await fitImage(await lineImage(`<span letter_spacing="${stackTypography.leadSpacing}">${wordsMarkup(cue, style, lead)}</span>`, { ...style.text, size: stackTypography.leadSize }), captionLayout.maxLineWidth, stackTypography.leadHeight) : undefined;
-    const keyImage = await fitImage(await lineImage(wordsMarkup(cue, style, [{ ...keyword, text: keyword.text.charAt(0).toUpperCase() + keyword.text.slice(1), prefix: '' }]), { ...style.keywordFont, colour: style.accent, size: spec.keywordSize }), captionLayout.maxLineWidth, stackTypography.keywordHeight);
+    const trailing = cue.parts.slice(cue.parts.indexOf(keyword) + 1).filter(part => attachedPunctuation(part.text));
+    const leadParts = cue.parts.filter(part => !part.keyword && !trailing.includes(part));
+    const keywordWithPunctuation = keyword.text + trailing.map(part => part.text).join('');
+    const lead = leadParts.map((part, index) => ({ ...part, text: part.text.toUpperCase(), prefix: index ? wordSeparator(leadParts.slice(0, index).map(part => part.text).join(''), part.text, ' ') : '' }));
+    const tracking = lead.every(part => /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}0-9\p{M}\p{P}\p{Z}\p{S}]*$/u.test(part.text)) ? stackTypography.leadSpacing : 0;
+    const leadImage = lead.length ? await fitImage(await lineImage(`<span letter_spacing="${tracking}">${wordsMarkup(cue, style, lead)}</span>`, { ...style.text, size: stackTypography.leadSize }), captionLayout.maxLineWidth, stackTypography.leadHeight) : undefined;
+    // The big keyword drops closing , ; : . … (keeps ? !); brand spellings (iPhone, riflo.app) are not recapitalised.
+    const bare = keywordWithPunctuation.replace(/[,;:.…。，；：]+$/u, '') || keywordWithPunctuation;
+    const keywordText = /[./?]/u.test(bare.replace(/[?!]+$/u, "")) || /\p{Lu}/u.test(bare.slice(1)) ? bare : bare.replace(/\p{L}/u, letter => letter.toUpperCase());
+    const keyImage = await fitImage(await lineImage(wordsMarkup(cue, style, [{ ...keyword, text: keywordText, prefix: '' }]), { ...style.keywordFont, colour: style.accent, size: spec.keywordSize }), captionLayout.maxLineWidth, stackTypography.keywordHeight);
     const height = (leadImage ? leadImage.info.height + stackTypography.gap : 0) + keyImage.info.height;
     const width = Math.max(leadImage?.info.width ?? 0, keyImage.info.width);
     return sharp({ create: { width, height, channels: 4, background: transparent } }).composite([
@@ -156,6 +161,7 @@ async function renderContent(cue: StyledCue, style: RenderStyle) {
 
 // Crisp shadowed typography on a transparent canvas — legible over bright or dark footage
 // without an opaque black banner.
+const captionOutline = { blur: 1.4, strength: 6 };
 async function renderCaptionOverlay(rendered: { data: Buffer; info: { width: number; height: number } }) {
   const { width, height } = rendered.info;
   const left = Math.floor((captionLayout.width - width) / 2);
@@ -167,9 +173,11 @@ async function renderCaptionOverlay(rendered: { data: Buffer; info: { width: num
     .linear([0, 0, 0, 0.92], [0, 0, 0, 0])
     .png()
     .toBuffer();
-  const [halo, drop] = await Promise.all([
+  // Outline: a blurred alpha pushed to near-solid acts as a dilation, so text holds up on light footage.
+  const [halo, drop, outline] = await Promise.all([
     sharp(shadowSource).blur(1.6).png().toBuffer(),
     sharp(shadowSource).blur(4.5).png().toBuffer(),
+    sharp(shadowSource).blur(captionOutline.blur).linear([1, 1, 1, captionOutline.strength], [0, 0, 0, 0]).png().toBuffer(),
   ]);
   const shadowHeight = height + shadowMargin * 2;
   const baseLeft = Math.max(0, left - shadowMargin);
@@ -178,12 +186,15 @@ async function renderCaptionOverlay(rendered: { data: Buffer; info: { width: num
   return transparentCanvas().composite([
     { input: drop, left: baseLeft, top: dropTop },
     { input: halo, left: baseLeft, top: baseTop },
+    ...(captionOutline.strength ? [{ input: outline, left: baseLeft, top: baseTop }] : []),
     { input: rendered.data, left, top },
   ]).timeout({ seconds: 2 }).png().toBuffer();
 }
 
-// Preserve marks, symbols and emoji; # and % are punctuation but carry word meaning.
-const stripWordEdges = (text: string) => text.replace(/^[\p{P}\p{Z}]+|[\p{P}\p{Z}]+$/gu, edge => edge.replace(/[^#%]/gu, ''));
+const visibleText = (text: string) => /[^\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}]/u.test(text) ? text : '';
+const attachedPunctuation = (text: string) => /^[,.;:!?。，！？；：…—]+$/u.test(text);
+const wordSeparator = (previous: string, current: string, separator: string) => attachedPunctuation(current) ? '' : captionWordSeparator(previous.replace(/\p{P}+$/u, ''), current, separator);
+const minimumPageFrames = 12;
 const defaultPhrase = { words: 4, seconds: 1.6, pause: 0.3 };
 async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resolved: RenderSegment[], style: RenderStyle, check: () => void) {
   const { spec } = style;
@@ -191,8 +202,8 @@ async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resol
     check();
     const cue: StyledCue = { parts, lines, page: 0, startFrame: 0, endFrame: 1, spokenWordIndex: Infinity };
     const keyword = parts.some(part => part.keyword);
-    // Stack typography deliberately fits its two rows; line typography never shrinks.
-    const image = spec.layout === 'stack' && keyword ? await renderContent(cue, style)
+    // Measure single words before shrinking so oversized words get their own page.
+    const image = spec.layout === 'stack' && keyword && parts.length > 1 ? await renderContent(cue, style)
       : await lineImage(wordsMarkup(cue, style), style.text, false);
     const padding = keyword ? spec.keywordBackground : undefined;
     check();
@@ -204,8 +215,14 @@ async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resol
   const cues: StyledCue[] = [];
   const selectedWords = new Set<number>();
   const separators = transcriptWordSeparators(transcript);
-  const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
   const segmentFrames = resolved.map(segmentFrameCount);
+  let previousStart = -Infinity;
+  const timedWords = transcript.words.map(word => {
+    if (!Number.isFinite(word.start) || !Number.isFinite(word.end) || word.end < word.start) fail('invalid_word_timing');
+    const start = previousStart = Math.max(previousStart, word.start);
+    return { ...word, start, end: Math.max(start, word.end) };
+  });
+  for (const [index, word] of timedWords.entries()) word.end = Math.min(word.end, timedWords[index + 1]?.start ?? Infinity);
   const groups = new Map<number, Array<{ wordIndex: number; text: string; start: number; end: number; startFrame: number; endFrame: number; keyword: boolean }>>();
   let defaultGroup = -1;
   for (const [segmentIndex, segment] of plan.segments.entries()) {
@@ -222,14 +239,16 @@ async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resol
       const editIndex = plan.edit?.phrases.findIndex(({ from, to }) => wordIndex >= from && wordIndex <= to);
       // Tightening can fall back to the original selection; cut words have no caption page.
       if (editIndex === -1) continue;
-      const text = word.text.replace(/\s+/gu, ' ').trim();
-      if (!text || text.length > transcriptLimits.maxWordCharacters || !text.isWellFormed() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(text)) fail('invalid_word_text');
+      const text = word.text.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f]/gu, '').replace(/\s+/gu, ' ').trim();
+      if (text.length > transcriptLimits.maxWordCharacters || !text.isWellFormed()) fail('invalid_word_text');
       wordsUsed++; charactersUsed += text.length;
       if (wordsUsed > captionLimits.words || charactersUsed > captionLimits.characters) fail('text_limit_exceeded');
-      const startFrame = Math.max(firstFrame, Math.min(lastFrame - 1, firstFrame + Math.floor((word.start - renderCut.startSeconds) * fps + 1e-9)));
-      const endFrame = Math.max(startFrame + 1, Math.min(lastFrame, firstFrame + Math.ceil((word.end - renderCut.startSeconds) * fps - 1e-9)));
+      const timing = timedWords[wordIndex]!;
+      const startFrame = Math.max(firstFrame, Math.min(lastFrame - 1, firstFrame + Math.floor((timing.start - renderCut.startSeconds) * fps + 1e-9)));
+      // Both edges round down, so back-to-back words never look like an ASR overlap (which spreads frames evenly).
+      const endFrame = Math.max(startFrame + 1, Math.min(lastFrame, firstFrame + Math.floor((timing.end - renderCut.startSeconds) * fps + 1e-9)));
       if (!plan.edit) {
-        if (stripWordEdges(text)) {
+        if (visibleText(text) && !attachedPunctuation(text)) {
           if (!defaultWords || defaultWords >= defaultPhrase.words || word.start - previousEnd >= defaultPhrase.pause || word.end - defaultStart > defaultPhrase.seconds) {
             defaultGroup++; defaultWords = 0; defaultStart = word.start;
           }
@@ -250,9 +269,29 @@ async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resol
   for (const group of groups.values()) {
     let previousWordIndex = -1;
     let phrase: { lines: string[]; parts: CaptionPart[] } | undefined;
-    const flush = () => {
+    const balanced = async (input: CaptionPart[]) => {
+      if (spec.layout !== 'line') return;
+      let result: { parts: CaptionPart[]; lines: string[] } | undefined;
+      const parts = input.map((part, index) => ({ ...part, prefix: index && !attachedPunctuation(part.text) ? wordSeparator(input.slice(0, index).map(part => part.text).join(''), part.text, separators[part.wordIndex] ?? ' ') : '' }));
+      let best = Infinity;
+      for (let split = 1; split < parts.length; split++) {
+        if (attachedPunctuation(parts[split]!.text)) continue;
+        const candidate = parts.map((part, index) => ({ ...part, prefix: index === split ? '\u2028' : part.prefix }));
+        const lines = [candidate.slice(0, split), candidate.slice(split)].map(row => row.map((part, index) => (index ? part.prefix : '') + part.text).join(''));
+        if (!await fits(candidate, lines)) continue;
+        const widths = await Promise.all([candidate.slice(0, split), candidate.slice(split)].map(async row => {
+          const cue = { parts: row, lines: [''], page: 0, startFrame: 0, endFrame: 1, spokenWordIndex: Infinity };
+          return (await lineImage(wordsMarkup(cue, style, row.map((part, index) => ({ ...part, prefix: index ? part.prefix : '' }))), style.text, false)).info.width;
+        }));
+        const difference = Math.abs(widths[0]! - widths[1]!);
+        if (difference < best) { best = difference; result = { parts: candidate, lines }; }
+      }
+      return result;
+    };
+    const flush = async () => {
       if (!phrase) return;
       const page = phrase;
+      if (page.lines.length === 2) { const result = await balanced(page.parts); if (result) Object.assign(page, result); }
       const states = page.parts.filter((part, index) => index === 0 || part.wordIndex !== page.parts[index - 1]!.wordIndex);
       for (const [index, state] of states.entries()) {
         const endFrame = states[index + 1]?.startFrame ?? Math.max(...page.parts.map(part => part.endFrame));
@@ -270,53 +309,44 @@ async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resol
       pageNumber++;
       phrase = undefined;
     };
-    for (const word of group) {
+    for (const [wordPosition, word] of group.entries()) {
       const { wordIndex } = word;
-      const text = stripWordEdges(word.text);
+      const text = visibleText(word.text);
       const separator = wordIndex === previousWordIndex + 1 ? separators[wordIndex]! : ' ';
       previousWordIndex = wordIndex;
       if (!text) continue;
-      if (spec.breakAfterKeyword && phrase?.parts.some(part => part.keyword)) flush();
-      const units = [...graphemes.segment(text)].map(part => part.segment);
-      let cursor = 0;
-      while (cursor < units.length) {
-        check();
-        const makePart = (take: number, prefix = ''): CaptionPart => {
-          const span = word.endFrame - word.startFrame;
-          return { text: units.slice(cursor, cursor + take).join(''), prefix, wordIndex, keyword: word.keyword && cursor === 0,
-            startFrame: word.startFrame + Math.min(span - 1, Math.floor(span * cursor / units.length)),
-            endFrame: word.startFrame + Math.max(1, Math.ceil(span * (cursor + take) / units.length)),
-          };
-        };
-        let take = units.length - cursor;
-        if (!await fits([makePart(take)], [makePart(take).text])) {
-          let low = 1, high = take, best = 0;
-          while (low <= high) {
-            const middle = Math.floor((low + high) / 2), part = makePart(middle);
-            if (await fits([part], [part.text])) { best = middle; low = middle + 1; }
-            else high = middle - 1;
-          }
-          if (!best) fail('grapheme_overflow');
-          take = best;
-        }
-        const part = makePart(take, cursor === 0 ? separator : '');
-        if (phrase) {
-          const last = phrase.lines.length - 1;
-          const lines = [...phrase.lines];
-          lines[last] += part.prefix + part.text;
-          if (await fits([...phrase.parts, part], lines)) phrase.lines = lines;
+      if (spec.breakAfterKeyword && !attachedPunctuation(text) && phrase?.parts.some(part => part.keyword)) await flush();
+      check();
+      const part: CaptionPart = { text, prefix: wordSeparator(phrase?.parts.map(part => part.text).join('') ?? '', text, separator), wordIndex, keyword: word.keyword, startFrame: word.startFrame, endFrame: word.endFrame };
+      const fitsAlone = await fits([{ ...part, prefix: '' }], [text]);
+      if (!fitsAlone) await flush();
+      if (phrase) {
+        const last = phrase.lines.length - 1;
+        const lines = [...phrase.lines];
+        lines[last] += part.prefix + part.text;
+        if (attachedPunctuation(text) || await fits([...phrase.parts, part], lines)) phrase.lines = lines;
+        else {
+          part.prefix = '\u2028';
+          if (last === 0 && await fits([...phrase.parts, part], [...phrase.lines, part.text])) phrase.lines.push(part.text);
           else {
-            part.prefix = '\u2028';
-            if (last === 0 && await fits([...phrase.parts, part], [...phrase.lines, part.text])) phrase.lines.push(part.text);
-            else flush();
+            const result = await balanced([...phrase.parts, part]);
+            if (result) { phrase = result; Object.assign(part, phrase.parts.pop()!); }
+            else await flush();
           }
         }
-        if (!phrase) { phrase = { lines: [part.text], parts: [] }; part.prefix = ''; }
-        phrase.parts.push(part);
-        cursor += take;
       }
+      if (!phrase) { phrase = { lines: [part.text], parts: [] }; part.prefix = ''; }
+      phrase.parts.push(part);
+      if (!fitsAlone && !attachedPunctuation(group[wordPosition + 1]?.text ?? '')) await flush();
     }
-    flush();
+    await flush();
+  }
+  for (let index = 1; index < phrases.length; index++) {
+    const previous = phrases[index - 1]!, cue = phrases[index]!;
+    if (cue.startFrame <= previous.startFrame && previous.startFrame + 1 < cue.endFrame) {
+      cue.startFrame = previous.startFrame + 1;
+      previous.endFrame = cue.startFrame;
+    }
   }
   // Overlapping ASR ranges share their available frames, in order, rather than hiding a word.
   for (let index = 0; index < phrases.length;) {
@@ -336,6 +366,12 @@ async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resol
     index = next;
   }
   if (!cues.length) fail('no_cues');
+  let pageStart = 0;
+  for (const [index, cue] of cues.entries()) {
+    if (index === 0 || cue.page !== cues[index - 1]!.page) pageStart = cue.startFrame;
+    const next = cues[index + 1];
+    if (!next || next.page !== cue.page) cue.endFrame = Math.min(next?.startFrame ?? frameOffset, Math.max(cue.endFrame, pageStart + minimumPageFrames));
+  }
   return { cues, frameOffset };
 }
 
@@ -366,8 +402,9 @@ const mix = (from: Buffer, to: Buffer, t: number, rise = 0) => {
 
 type CaptionLayer = { data: Buffer; left: number; top: number; width: number; height: number; wordIndex?: number };
 async function renderCaptionLayers(cue: StyledCue, style: RenderStyle): Promise<CaptionLayer[]> {
-  const rendered = await renderContent(cue, style);
+  let rendered = await renderContent(cue, style);
   const maxHeight = captionHeightLimit(cue.lines, style.spec);
+  if (cue.parts.length === 1 || attachedPunctuation(cue.parts.at(-1)!.text)) rendered = await fitImage(rendered, captionLayout.maxLineWidth, maxHeight);
   if (rendered.info.width > captionLayout.maxLineWidth || rendered.info.height > maxHeight) fail('rendered_cue_overflow');
   const bytes = await renderCaptionOverlay(rendered);
   const data = await sharp(bytes).ensureAlpha().raw().toBuffer();
@@ -405,13 +442,13 @@ async function tween(prefix: string, count: number, frame: (t: number) => Promis
   for (const [k, value] of frames.entries()) await append(`${prefix}-t${k}.png`, value.pixels, 1, value.png);
 }
 
-async function writeCaptionStream(cues: StyledCue[], frameOffset: number, style: RenderStyle, directory: string, signal: AbortSignal, check: () => void) {
+async function writeCaptionStream(cues: StyledCue[], frameOffset: number, style: RenderStyle, directory: string, check: () => void, saveFile: (name: string, bytes: Buffer | string) => Promise<void>) {
   let totalBytes = 0;
   const save = async (name: string, bytes: Buffer) => {
     check();
     totalBytes += bytes.length;
     if (bytes.length > captionLimits.pngBytes || totalBytes > captionLimits.totalBytes) fail('png_size_exceeded');
-    await writeFile(join(directory, name), bytes, { flag: 'wx', signal });
+    await saveFile(name, bytes);
     check();
   };
   const blank = await transparentCanvas().timeout({ seconds: 2 }).png().toBuffer();
@@ -450,18 +487,18 @@ async function writeCaptionStream(cues: StyledCue[], frameOffset: number, style:
       previous = current; frame = cue.endFrame;
     }
   }
-  const tail = Math.max(1, frameOffset - frame), out = Math.min(transition.exitFrames, tail - 1);
+  const tail = Math.max(0, frameOffset - frame), out = Math.max(0, Math.min(transition.exitFrames, tail - 1));
   await tween(`caption-${cues.length - 1}-out`, out, x => captionFrame(previous, [], x, 'fade'), append);
   await append('caption-blank.png', blankRaw, tail - out);
   const manifest = ['ffconcat version 1.0'];
   const entry = (name: string, frames: number) => { if (frames > 0) manifest.push(`file ${name}`, `option framerate ${fps}`, `duration ${(frames / fps).toFixed(9)}`); };
   for (const item of timeline) entry(item.name, item.frames);
   // Repeat the final file so ffconcat honours its preceding duration.
-  manifest.push('file caption-blank.png', `option framerate ${fps}`);
+  manifest.push(`file ${timeline.at(-1)!.name}`, `option framerate ${fps}`);
   const manifestText = manifest.join('\n') + '\n';
   if (Buffer.byteLength(manifestText) > captionLimits.manifestBytes) fail('manifest_size_exceeded');
   const path = join(directory, 'captions.ffconcat');
-  await writeFile(path, manifestText, { flag: 'wx', signal });
+  await saveFile('captions.ffconcat', manifestText);
   check();
   const pages = cues.filter((cue, index) => index === 0 || cue.page !== cues[index - 1]!.page).map(cue => ({
     startFrame: cue.startFrame,
@@ -479,12 +516,21 @@ export async function prepareCaptions(
   const spec: CaptionStyleSpec = captionStyles[plan.edit?.captionStyle ?? captionStyleNames[0]];
   const font = await resolveBrandFont(brand?.fonts?.[0], { bold: true, signal });
   const keywordFont = spec.keywordFont ? await resolveBrandFont(brand?.fonts?.[0] ?? spec.keywordFont, { bold: true, signal }) : font;
-  const colour = resolveCaptionColour(brand);
-  const accent = spec.keywordColour === 'palette' ? resolveBrandPalette(brand?.colours).accent ?? '#FFD400'
-    : colour.toLowerCase() === '#ffffff' ? '#FFD400' : colour;
+  const accent = resolveCaptionColour(brand);
   const style: RenderStyle = { spec, text: { ...font, colour: '#ffffff' }, keywordFont, accent };
   const deadline = now() + captionLimits.preparationMilliseconds;
   const check = () => { signal.throwIfAborted(); if (now() > deadline) fail('preparation_timeout'); };
   const { cues, frameOffset } = await layoutCues(plan, transcript, renderSegments ?? plan.segments, style, check);
-  return writeCaptionStream(cues, frameOffset, style, directory, signal, check);
+  const written: string[] = [];
+  const saveFile = async (name: string, bytes: Buffer | string) => {
+    const path = join(directory, name);
+    const file = await open(path, 'wx');
+    written.push(path);
+    try { await file.writeFile(bytes, { signal }); } finally { await file.close(); }
+  };
+  try { return await writeCaptionStream(cues, frameOffset, style, directory, check, saveFile); }
+  catch (error) {
+    await Promise.all(written.map(path => rm(path, { force: true })));
+    throw error;
+  }
 }
