@@ -124,6 +124,8 @@ export const shortVideoLimits = {
   minCutPaddingSeconds: 2 / videoFps,
   maxCutPaddingSeconds: 4 / videoFps,
   crossfadeSeconds: 2 / videoFps,
+  punchInScale: 1.12,
+  jlCutSeconds: 5 / videoFps,
 } as const;
 
 export const suggestedMomentLimits = {

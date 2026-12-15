@@ -10,14 +10,42 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { createSourcePreparer } from '../../src/projects/adapters.js';
 import { allowedSourceFormats } from '../../src/shared/media-tool.js';
-import { createVideoRenderer, findQuietestOffset, parseLoudnormStats, resolveCutSegments } from '../../src/generation/video.js';
-import type { GenerationClaim } from '../../src/generation/service.js';
+import { createVideoRenderer, findQuietestOffset, parseLoudnormStats, resolveCutSegments, segmentZoomLevels, jlCutOffsets } from '../../src/generation/video.js';
+import type { GenerationClaim, ShortVideoContent } from '../../src/generation/service.js';
 import { shortVideoLimits } from '../../src/generation/config.js';
+import { segmentFrameCount } from '../../src/generation/captions.js';
 import { resolveGenerationControls } from '../../src/generation/controls.js';
 
 const execute = promisify(execFile);
 const transcript = { text: 'A useful source idea.', words: [{ text: 'A', start: 1, end: 2 }, { text: 'useful', start: 2, end: 3 }, { text: 'idea', start: 10, end: 11 }] };
 const plan = { status: 'ok' as const, startSeconds: 1, endSeconds: 11 };
+
+test('zoom alternates within original shots, with first-wide and explicit phrase precedence', () => {
+  const segments = [0, 2, 4, 6, 8].map(start => ({ startSeconds: start, endSeconds: start + 1 }));
+  const transcript = { text: 'Words', words: segments.map((segment, index) => ({ text: String(index), start: segment.startSeconds, end: segment.endSeconds })) };
+  const original: ShortVideoContent = { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 7 }, segments[4]!] };
+  const plan: ShortVideoContent = { status: 'ok', segments };
+  const zoom = shortVideoLimits.punchInScale;
+  assert.deepEqual(segmentZoomLevels(original, plan, transcript), [1, zoom, 1, zoom, 1]);
+  plan.edit = { cuts: [], phrases: [0, 2, 4].map(from => ({ from, to: from, keyword: from, punchIn: true })) };
+  assert.deepEqual(segmentZoomLevels(original, plan, transcript), [1, zoom, zoom, 1, zoom]);
+  assert.deepEqual(segmentZoomLevels(original, { status: 'ok', segments: [segments[0]!] }, transcript), [1]);
+});
+
+test('J/L offsets alternate in whole frames, conserve frames, and skip short or source-limited joins', () => {
+  const segments = [0, 2, 4, 6].map(startSeconds => ({ startSeconds, endSeconds: startSeconds + 1 }));
+  assert.deepEqual(jlCutOffsets(segments, 0, 8), [5, -5, 5]);
+  const boundaries = [0, ...jlCutOffsets(segments, 0, 8), 0];
+  const frames = segments.map(segmentFrameCount);
+  const adjusted = frames.map((count, index) => count + boundaries[index + 1]! - boundaries[index]!);
+  assert.deepEqual(adjusted, [35, 20, 40, 25]);
+  assert.equal(adjusted.reduce((a, b) => a + b, 0), frames.reduce((a, b) => a + b, 0));
+  assert.deepEqual(jlCutOffsets([segments[0]!], 0, 8), []);
+  assert.deepEqual(jlCutOffsets([{ startSeconds: 0, endSeconds: 0.49 }, ...segments.slice(1)], 0, 8), [0, 5, -5]);
+  assert.deepEqual(jlCutOffsets(segments.slice(0, 2), 0, 1.1), [0]);
+  assert.deepEqual(jlCutOffsets(segments, 3.9, 8), [5, 0, -5]);
+  assert.deepEqual(jlCutOffsets([{ startSeconds: 0, endSeconds: 0.5 }, segments[1]!], 0, 8), [5]);
+});
 
 test('cancelled rendering waits for an encoder that ignores SIGTERM to exit before removing scratch', { timeout: 10_000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'riflo-video-abort-'));
@@ -210,6 +238,33 @@ test('stitched clips preserve selected picture and audio order while excluding t
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
+test('tightened framing and alternating J/L cuts render in one encode with matching stream durations', {
+  skip: !process.env.FFMPEG_PATH || !process.env.FFPROBE_PATH,
+  timeout: 120_000,
+}, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'riflo-framing-test-'));
+  const source = join(directory, 'source.mp4');
+  const output = join(directory, 'output.mp4');
+  try {
+    await execute(process.env.FFMPEG_PATH!, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=30:d=12',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=12', '-c:v', 'libx264', '-c:a', 'aac', '-shortest', source]);
+    const render = createVideoRenderer({
+      ffmpegPath: process.env.FFMPEG_PATH!, ffprobePath: process.env.FFPROBE_PATH!, readSource: () => createReadStream(source),
+      storage: { uploadFile: async (_path, local) => { await writeFile(output, await readFile(local)); }, remove: async () => {} },
+    });
+    const assets = await render({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }] },
+      { project: { uid: 'alice', id: 'framing', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim,
+      { text: 'Three words.', words: [{ text: 'One', start: 0, end: 3 }, { text: 'two', start: 4, end: 7 }, { text: 'three', start: 8, end: 12 }] }, new AbortController().signal);
+    const { stdout } = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-show_entries', 'stream=codec_type,duration,nb_frames', '-of', 'json', output]);
+    const streams = JSON.parse(stdout).streams;
+    const video = streams.find((stream: any) => stream.codec_type === 'video');
+    const audio = streams.find((stream: any) => stream.codec_type === 'audio');
+    assert.ok(Number(video.nb_frames) >= 300 && Number(video.nb_frames) <= 316);
+    assert.ok(Math.abs(Number(video.duration) - Number(audio.duration)) < 1 / 30);
+    assert.ok(Math.abs(assets[0]!.durationSeconds! - Number(video.duration)) < 1 / 30);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test('waveform cut snapping places cuts in silence valleys while respecting neighbor words and 90s cap', async () => {
   // Construct 0.133s (1067 samples @ 8kHz) where the quietest valley is around 0.10s.
   const samples = new Int16Array(1067).fill(12000);
@@ -289,8 +344,9 @@ if (out.endsWith('.pcm')) fs.writeFileSync(out, Buffer.alloc(1600));
 else if (out.endsWith('.mp4')) fs.writeFileSync(out, Buffer.from('mp4-bytes'));
 `, { mode: 0o755 });
   await writeFile(fakeFfprobe, `#!${process.execPath}
+const duration = [...JSON.parse(require('node:fs').readFileSync(${JSON.stringify(callsFile)}, 'utf8').trim().split('\\n').at(-1)).join(';').matchAll(/trim=end_frame=(\\d+)/g)].reduce((sum, match) => sum + Number(match[1]), 0) / ${shortVideoLimits.framesPerSecond};
 process.stdout.write(JSON.stringify({
-  format: { duration: '10.1', format_name: 'mov,mp4,m4a,3gp,3g2,mj2' },
+  format: { duration: String(duration), format_name: 'mov,mp4,m4a,3gp,3g2,mj2' },
   streams: [
     { codec_type: 'video', codec_name: 'h264', width: ${shortVideoLimits.width}, height: ${shortVideoLimits.height} },
     { codec_type: 'audio', codec_name: 'aac' },
@@ -321,6 +377,39 @@ process.stdout.write(JSON.stringify({
     assert.equal(encodeArgs.filter(arg => arg === '-i').length, 2, 'Long pause splits the render into two inputs');
     assert.equal(invocations.filter(args => args.at(-1)!.endsWith('.mp4')).length, 1, 'One video encode');
     assert.equal(encodeArgs[encodeArgs.indexOf('-max_pixels') + 1], '123456');
+    const graph = encodeArgs[encodeArgs.indexOf('-filter_complex') + 1]!;
+    assert.ok(!graph.includes('[zoom0]crop'));
+    assert.ok(graph.includes('[zoom1]crop=iw/1.12:ih/1.12:keep_aspect=1[crop1]'));
+    assert.ok(graph.includes('[crop1][size1]scale2ref=w=iw:h=ih[v1][ref1]'));
+    const baseline = await resolveCutSegments({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 5 }, { startSeconds: 6, endSeconds: 11 }] },
+      { text: 'Two words.', words: [{ text: 'Two', start: 0, end: 5 }, { text: 'words.', start: 6, end: 11 }] }, 12, async () => new Int16Array(800));
+    const baselineFrames = baseline.map(segmentFrameCount);
+    const actualFrames = [...graph.matchAll(/trim=end_frame=(\d+)/g)].map(match => Number(match[1]));
+    assert.deepEqual(actualFrames, [baselineFrames[0]! + 5, baselineFrames[1]! - 5]);
+    assert.equal(actualFrames.reduce((a, b) => a + b, 0), baselineFrames.reduce((a, b) => a + b, 0));
+    assert.ok(graph.includes('atrim=start=0.000000:duration='), 'Audio still begins at its original input offset');
+
+    const words = [{ text: 'One', start: 0, end: 3 }, { text: 'two', start: 4, end: 7 }, { text: 'three', start: 8, end: 12 }];
+    await render({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }] }, claim,
+      { text: 'Three words.', words }, new AbortController().signal);
+    const threeArgs = JSON.parse((await readFile(callsFile, 'utf8')).trim().split('\n').at(-1)!) as string[];
+    const threeGraph = threeArgs[threeArgs.indexOf('-filter_complex') + 1]!;
+    const resolved = await resolveCutSegments({ status: 'ok', segments: words.map(word => ({ startSeconds: word.start, endSeconds: word.end })) },
+      { text: 'Three words.', words }, 12, async () => new Int16Array(800));
+    const counts = resolved.map(segmentFrameCount);
+    assert.deepEqual([...threeGraph.matchAll(/trim=end_frame=(\d+)/g)].map(match => Number(match[1])),
+      [counts[0]! + 5, counts[1]! - 10, counts[2]! + 5]);
+    const seeks = threeArgs.flatMap((arg, index) => arg === '-ss' ? [Number(threeArgs[index + 1])] : []);
+    const trims = [...threeGraph.matchAll(/atrim=start=([\d.]+):duration=([\d.]+)/g)];
+    for (let index = 0; index < resolved.length; index++) {
+      const lead = index > 0 ? shortVideoLimits.crossfadeSeconds / 2 : 0;
+      const trail = index < 2 ? shortVideoLimits.crossfadeSeconds / 2 : 0;
+      assert.ok(Math.abs(seeks[index]! + Number(trims[index]![1]) - (resolved[index]!.startSeconds - lead)) < 0.000002,
+        'Earlier picture seeks preserve the original audio start');
+      assert.ok(Math.abs(Number(trims[index]![2]) - (counts[index]! / shortVideoLimits.framesPerSecond + lead + trail)) < 0.000001,
+        'Audio samples and crossfade durations retain their original ranges');
+    }
+    assert.equal(threeGraph.match(/acrossfade=/g)?.length, 2);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

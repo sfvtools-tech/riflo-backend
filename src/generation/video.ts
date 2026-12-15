@@ -7,7 +7,7 @@ import { readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { shortVideoLimits } from './config.js';
-import { shortVideoDuration, tightenShortVideoPlan, validateShortVideo } from './validation.js';
+import { shortVideoDuration, shortVideoWordRanges, tightenShortVideoPlan, validateShortVideo } from './validation.js';
 import { GenerationError, type GenerationClaim, type LegacyShortVideoContent, type OutputAsset, type ShortVideoContent, type Transcript } from './service.js';
 import { isPreconditionFailed } from '../storage/thread.js';
 import { safeWorkerCode, workerEvent } from '../worker-health.js';
@@ -164,12 +164,46 @@ export async function resolveCutSegments(
   return resolved;
 }
 
+// Use unpadded word runs: waveform padding must not change phrase or shot identity.
+export function segmentZoomLevels(original: ShortVideoContent, plan: ShortVideoContent, transcript: Transcript): number[] {
+  const ranges = shortVideoWordRanges(transcript, plan.segments);
+  const shots = plan.segments.map(segment => original.segments.findIndex(shot =>
+    segment.startSeconds >= shot.startSeconds && segment.endSeconds <= shot.endSeconds));
+  const zooms: number[] = [];
+  for (let index = 0; index < plan.segments.length; index++) {
+    const explicit = plan.edit?.phrases.some(phrase => phrase.punchIn && phrase.from === ranges[index]![0]);
+    const internal = index > 0 && shots[index] !== -1 && shots[index] === shots[index - 1];
+    zooms.push(index === 0 ? 1 : explicit || (internal && zooms[index - 1] === 1) ? shortVideoLimits.punchInScale : 1);
+  }
+  return zooms;
+}
+
+// Positive = J (picture changes late), negative = L (picture changes early).
+// Moving both endpoints preserves source-time lip sync away from the displaced join.
+export function jlCutOffsets(segments: RenderSegment[], sourceStart: number, sourceEnd: number): number[] {
+  const fps = shortVideoLimits.framesPerSecond;
+  const offset = Math.round(shortVideoLimits.jlCutSeconds * fps);
+  const frames = segments.map(segmentFrameCount);
+  let direction = 1;
+  return segments.slice(0, -1).map((segment, index) => {
+    const next = segments[index + 1]!;
+    if (frames[index]! < 3 * offset || frames[index + 1]! < 3 * offset) return 0;
+    const seconds = offset / fps;
+    if (direction > 0 ? segment.startSeconds + frames[index]! / fps + seconds > sourceEnd + 1e-9
+      : next.startSeconds - seconds < sourceStart - 1e-9) return 0;
+    const result = direction * offset;
+    direction *= -1;
+    return result;
+  });
+}
+
 function buildAudioGraph(
   segments: ResolvedCutSegment[],
   frameDurations: number[],
   crossfadeJoins: boolean[],
   audioLeads: number[],
   audioTrails: number[],
+  audioStarts: number[],
   loudnormFilter?: string,
 ) {
   const filters: string[] = [];
@@ -178,7 +212,7 @@ function buildAudioGraph(
 
   for (let index = 0; index < segments.length; index++) {
     const duration = frameDurations[index]! + audioLeads[index]! + audioTrails[index]!;
-    const chain = [`atrim=start=0:duration=${duration.toFixed(6)}`, 'asetpts=PTS-STARTPTS'];
+    const chain = [`atrim=start=${audioStarts[index]!.toFixed(6)}:duration=${duration.toFixed(6)}`, 'asetpts=PTS-STARTPTS'];
     // If an adjacent join has no crossfade headroom, apply a 1-frame micro-fade so it never clicks.
     if (index > 0 && !crossfadeJoins[index - 1] && duration > edgeFadeSeconds * 2) {
       chain.push(`afade=t=in:st=0:d=${edgeFadeSeconds.toFixed(6)}:curve=qsin`);
@@ -223,7 +257,9 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
   const { maxPixels } = decodedMediaLimits;
   return async (value: ShortVideoContent | LegacyShortVideoContent, claim: GenerationClaim, transcript: Transcript, signal: AbortSignal): Promise<OutputAsset[]> => {
     const actualDurationSeconds = claim.project.source.durationSeconds!;
-    const plan = tightenShortVideoPlan(validateShortVideo(value, transcript, actualDurationSeconds, claim.batch?.controls).content, transcript, claim.batch?.controls);
+    const original = validateShortVideo(value, transcript, actualDurationSeconds, claim.batch?.controls).content;
+    const plan = tightenShortVideoPlan(original, transcript, claim.batch?.controls);
+    const zooms = segmentZoomLevels(original, plan, transcript);
     if (!claim.project.storagePath) throw new GenerationError(409, 'source_not_ready', 'The original video is no longer available.');
     let uploadStarted = false;
     let path: string | undefined;
@@ -279,10 +315,17 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
       const audioLeads = renderSegments.map((_, index) => (index > 0 && crossfadeJoins[index - 1] ? halfCrossfade : 0));
       const audioTrails = renderSegments.map((_, index) => (index + 1 < renderSegments.length && crossfadeJoins[index] ? halfCrossfade : 0));
 
+      const window = claim.batch?.controls?.sourceWindow;
+      const offsets = [0, ...jlCutOffsets(renderSegments, window?.startSeconds ?? 0,
+        Math.min(actualDurationSeconds, window?.endSeconds ?? actualDurationSeconds)), 0];
+      const videoFrames = frameCounts.map((frames, index) => frames + offsets[index + 1]! - offsets[index]!);
+      const inputLeads = audioLeads.map((lead, index) => Math.max(lead, -offsets[index]! / fps));
+      const audioStarts = inputLeads.map((lead, index) => lead - audioLeads[index]!);
+
       // Seek each excerpt so a short clip does not require decoding the entire source.
       const segmentInputs = renderSegments.flatMap((segment, index) => {
-        const seekStart = Math.max(0, segment.startSeconds - audioLeads[index]!);
-        const seekDuration = frameDurations[index]! + audioLeads[index]! + audioTrails[index]!;
+        const seekStart = Math.max(0, segment.startSeconds - inputLeads[index]!);
+        const seekDuration = frameDurations[index]! + inputLeads[index]! + Math.max(audioTrails[index]!, offsets[index + 1]! / fps);
         return ['-protocol_whitelist', 'file,pipe', '-format_whitelist', allowedSourceFormats, '-max_pixels', String(maxPixels), '-ss', seekStart.toFixed(6), '-t', seekDuration.toFixed(6), '-i', source];
       });
 
@@ -295,6 +338,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
           crossfadeJoins,
           audioLeads,
           audioTrails,
+          audioStarts,
           `${loudnormTarget}:print_format=json`,
         );
         const { stderr } = await traceWorkerAwait('video.loudnorm-measure', () => runMediaTool(ffmpegPath, [
@@ -320,13 +364,21 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
       const inputs = [...segmentInputs];
       if (captions) inputs.push('-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '0', '-i', captions.path);
 
-      const videoFilters = renderSegments.map((_, index) => {
-        const lead = audioLeads[index]!;
-        const frames = frameCounts[index]!;
+      const videoFilters = renderSegments.flatMap((_, index) => {
+        const lead = inputLeads[index]! + offsets[index]! / fps;
+        const frames = videoFrames[index]!;
         const trimLead = lead > 0 ? `trim=start=${lead.toFixed(6)},setpts=PTS-STARTPTS,` : '';
-        return `[${index}:V:0]setpts=PTS-STARTPTS,${trimLead}fps=${fps},trim=end_frame=${frames},setpts=PTS-STARTPTS[v${index}]`;
+        const chain = `[${index}:V:0]setpts=PTS-STARTPTS,${trimLead}fps=${fps},trim=end_frame=${frames},setpts=PTS-STARTPTS`;
+        if (zooms[index] === 1) return [`${chain}[v${index}]`];
+        // scale2ref restores exact source dimensions despite chroma-aligned crop rounding.
+        return [
+          `${chain},split[zoom${index}][size${index}]`,
+          `[zoom${index}]crop=iw/${zooms[index]}:ih/${zooms[index]}:keep_aspect=1[crop${index}]`,
+          `[crop${index}][size${index}]scale2ref=w=iw:h=ih[v${index}][ref${index}]`,
+          `[ref${index}]nullsink`,
+        ];
       });
-      const audioFilters = buildAudioGraph(renderSegments, frameDurations, crossfadeJoins, audioLeads, audioTrails, loudnormFilter);
+      const audioFilters = buildAudioGraph(renderSegments, frameDurations, crossfadeJoins, audioLeads, audioTrails, audioStarts, loudnormFilter);
       const selectedVideo = renderSegments.map((_, index) => `[v${index}]`).join('');
       const filters = [
         ...videoFilters,
