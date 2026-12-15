@@ -48,15 +48,15 @@ test('production SDK routes video to adaptive Opus and writing corrections to So
   assert.equal(video.model, config.videoModel);
   assert.equal(video.rates!.model, config.videoModel);
   assert.equal(video.usage.textCalls![0]!.model, config.videoModel);
-  assert.equal(estimateCost(video.usage, video.rates, 'generate').amountMicros, 800);
+  assert.equal(estimateCost(video.usage, video.rates, 'generate').amountMicros, 1600);
   const writing = await providers.generate(source, { ...slot, feature: 'x_posts' }, { x_posts: 1, linkedin_posts: 0 }, new AbortController().signal, mark);
-  assert.equal(sent.length, 3);
+  assert.equal(sent.length, 4);
   assert.equal(writing.usage.textCalls!.length, 2);
   assert.ok(writing.usage.textCalls!.every(call => call.model === config.textModel));
   assert.equal(estimateCost(writing.usage, writing.rates, 'generate').amountMicros, 800);
   assert.deepEqual(marks.map(value => [value.model, value.rates!.inputMicrosPerMillion]), [[config.videoModel, 4_000_000], [config.textModel, 2_000_000], [config.textModel, 2_000_000]]);
   assert.ok(marks[2]!.lengthCorrection);
-  assert.equal(estimateCost({ ...video.usage, cacheWriteTokens: 1 }, video.rates, 'generate').amountMicros, 805);
+  assert.equal(estimateCost({ ...video.usage, cacheWriteTokens: 1 }, video.rates, 'generate').amountMicros, 1605);
   assert.equal(estimateCost({ ...video.usage, cacheWriteTokens: 1 }, { ...video.rates!, cacheWriteMicrosPerMillion: null }, 'generate').status, 'unknown');
   assert.equal(estimateCost(video.usage, writing.rates, 'generate').status, 'unknown');
 });

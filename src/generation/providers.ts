@@ -12,12 +12,12 @@ import { safeWorkerCode, workerEvent } from '../worker-health.js';
 import { GenerationError, unknownUsage, type GenerationProviders, type GenerationUsage, type GenerationValue, type RateSnapshot } from './service.js';
 import { anthropicDefaults, carouselLimits, carouselTextLimits, knownAnthropicModels, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, type GenerationConfig } from './config.js';
 import { threadControls } from './controls.js';
-import { eligibleTranscript, findAvoidedPhrase, shortVideoBoundaries, prepareProviderShortVideoSelection, validateCarousel, validateLongForm, validateShortPost, validateSuggestedMoments, validateXThread, validateTranscript } from './validation.js';
+import { eligibleTranscript, findAvoidedPhrase, shortVideoWordRanges, validateShortVideoEdit, shortVideoBoundaries, prepareProviderShortVideoSelection, validateCarousel, validateLongForm, validateShortPost, validateSuggestedMoments, validateXThread, validateTranscript } from './validation.js';
 import { safeValidationIssue } from './diagnostics.js';
 import { buildShortPostPrompt, buildXThreadPrompt, shortPostPromptVersion, xThreadPromptVersion } from './prompts/short-posts.js';
 import { buildLongFormPrompt, longFormPromptVersion } from './prompts/long-form.js';
 import { buildCarouselPrompt, carouselPromptVersion } from './prompts/carousel.js';
-import { buildShortVideoPrompt, shortVideoPromptVersion } from './prompts/short-video.js';
+import { buildShortVideoEditMessage, buildShortVideoPrompt, shortVideoPromptVersion } from './prompts/short-video.js';
 import { buildMomentsPrompt, momentsPromptVersion } from './prompts/moments.js';
 import type { Project } from '../projects/service.js';
 import { isTransientStorageReadError } from '../storage/read.js';
@@ -62,7 +62,7 @@ function sumUsage(calls: NonNullable<GenerationUsage['textCalls']>): GenerationU
   return { ...total, textCalls: [...calls] };
 }
 // A lost lease or shutdown must stop the slot, even when a first draft exists.
-const keepsFirstDraft = (error: unknown, signal: AbortSignal) => !signal.aborted && !(error instanceof GenerationError && (error.code === 'stale_generation' || error.code === 'worker_shutdown'));
+const keepsFirstDraft = (error: unknown, signal: AbortSignal) => !signal.aborted && !(error instanceof Error && error.name === 'AbortError') && !(error instanceof GenerationError && (error.code === 'stale_generation' || error.code === 'worker_shutdown'));
 const maxResumes = 3;
 const containerId = (result: { providerMetadata?: unknown }) => (result.providerMetadata as { anthropic?: { container?: { id?: string } | null } } | undefined)?.anthropic?.container?.id;
 
@@ -485,10 +485,51 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
       ] }];
       const calls: NonNullable<GenerationUsage['textCalls']> = [];
       const usage = (): GenerationUsage => ({ ...sumUsage(calls), ...(container ? { containers: 1 } : {}) });
+      const attachEdit = async (value: GenerationValue, version: string, responseMessages: ModelMessage[] = []) => {
+        if (!isVideo || typeof value === 'string' || !('segments' in value)) return { value, version };
+        const startedAt = now();
+        let recorded = false;
+        const recordEdit = (measured: unknown, model: string) => {
+          calls.push({ purpose: 'edit', model, promptVersion: version + '+edit-v1', elapsedMilliseconds: Math.max(0, now() - startedAt), usage: textUsage(measured) });
+          recorded = true;
+        };
+        try {
+          signal.throwIfAborted();
+          const segments = shortVideoWordRanges(transcript, value.segments);
+          const words = segments.flatMap(([first, last]) => transcript.words.slice(first, last + 1).map((word, index) => [first + index, word.text]));
+          messages.push(...responseMessages, { role: 'user', content: `${tagged('transcript', { words, segments })}\n\n${buildShortVideoEditMessage()}` });
+          const editSchema = jsonSchema<Record<string, unknown>>({
+            type: 'object', additionalProperties: false, required: ['cuts', 'phrases'],
+            properties: {
+              cuts: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['from', 'to', 'reason'], properties: { from: { type: 'integer' }, to: { type: 'integer' }, reason: { type: 'string', enum: ['pre_roll', 'retake', 'false_start', 'unfinished', 'filler'] } } } },
+              phrases: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['from', 'to', 'keyword', 'punchIn'], properties: { from: { type: 'integer' }, to: { type: 'integer' }, keyword: { type: 'integer' }, punchIn: { type: 'boolean' } } } },
+            },
+          });
+          const editResult = await traceWorkerAwait('provider.anthropic-edit', () => generateText({
+            model: anthropic(selectedModel), system: systemMessage, messages,
+            tools: { code_execution: codeExecution }, toolChoice: 'auto', output: lastTextObject(editSchema),
+            providerOptions: { anthropic: { structuredOutputMode: 'outputFormat', ...(knownModel ? { thinking: knownModel.thinking, effort: knownModel.effort } : {}), ...skillContainer(skills, container) } },
+            maxOutputTokens, maxRetries: 0, abortSignal: signal,
+          }), { slotId: slot.id }, false, stageWatchdog);
+          recordEdit(editResult.usage, editResult.response.modelId ?? selectedModel);
+          container = containerId(editResult) ?? container;
+          signal.throwIfAborted();
+          if (editResult.finishReason !== 'stop' || editResult.rawFinishReason === 'pause_turn') throw new GenerationError(502, 'incomplete_generated_output', 'The edit response did not finish normally.');
+          const edit = validateShortVideoEdit(editResult.output, transcript, value.segments);
+          return { value: { ...value, edit }, version: version + '+edit-v1' };
+        } catch (error) {
+          // An HTTP error response is not billed, so it is not recorded (unknown usage would erase the video's known cost).
+          // A request that may have been processed (no response: transport failure) is recorded as unknown.
+          if (!recorded && ((error as { usage?: unknown } | null)?.usage || !APICallError.isInstance(error))) recordEdit((error as { usage?: unknown } | null)?.usage, NoObjectGeneratedError.isInstance(error) ? error.response?.modelId ?? selectedModel : selectedModel);
+          if (!keepsFirstDraft(error, signal)) throw error;
+          workerEvent('provider.video_edit_failed', { slotId: slot.id, code: safeWorkerCode(error) }, 'warn');
+          return { value, version };
+        }
+      };
       let correcting = false;
       let resumes = 0;
       let resuming = false;
-      let firstDraft: { value: GenerationValue; model: string } | undefined;
+      let firstDraft: { value: GenerationValue; model: string; history: number } | undefined;
       let repairSuffix = '+length-correction-v2';
       try {
         while (true) {
@@ -574,13 +615,15 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
               correcting = true;
               resumes = 0;
               repairSuffix = '+skill-retry-v1';
-              firstDraft = { value, model: result.response.modelId ?? selectedModel };
+              // history: where the draft's turn ends, so a failed retry's turns can be dropped before the edit request.
+              firstDraft = { value, model: result.response.modelId ?? selectedModel, history: messages.length + result.response.messages.length };
               // Carry the turn forward so the retry sees what was already done in the container.
               messages.push(...result.response.messages, { role: 'user', content: skillRetryMessage(skills, result.output) });
               continue;
             }
             if (!skillLabel) workerEvent('provider.skill_unread', { slotId: slot.id }, 'warn');
-            return { value, usage: usage(), provider: 'anthropic', model: result.response.modelId ?? selectedModel, promptVersion: callPromptVersion + (skillLabel || unreadSkillLabel(skills)), rates: snapshot };
+            const edited = await attachEdit(value, callPromptVersion + (skillLabel || unreadSkillLabel(skills)), result.response.messages);
+            return { value: edited.value, usage: usage(), provider: 'anthropic', model: result.response.modelId ?? selectedModel, promptVersion: edited.version, rates: snapshot };
           } catch (error) {
             if (error instanceof GenerationError) {
               const failure = error.code === 'insufficient_source' && sourceFailure
@@ -612,7 +655,9 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
         // The skill retry failed: deliver the valid first draft, flagged, instead of failing the slot.
         if (firstDraft && keepsFirstDraft(error, signal)) {
           workerEvent('provider.skill_unread', { slotId: slot.id }, 'warn');
-          return { value: firstDraft.value, usage: usage(), provider: 'anthropic', model: firstDraft.model, promptVersion: promptVersion + '+skill-retry-v1' + unreadSkillLabel(skills), rates: snapshot };
+          messages.length = firstDraft.history;
+          const edited = await attachEdit(firstDraft.value, promptVersion + '+skill-retry-v1' + unreadSkillLabel(skills));
+          return { value: edited.value, usage: usage(), provider: 'anthropic', model: firstDraft.model, promptVersion: edited.version, rates: snapshot };
         }
         const failure = error instanceof GenerationError ? error : new GenerationError(502, 'text_generation_failed', 'The text request could not be completed.', !correcting);
         failure.promptVersion ??= promptVersion + (correcting ? repairSuffix : '') + (calls.length ? skillLabel || unreadSkillLabel(skills) : '');

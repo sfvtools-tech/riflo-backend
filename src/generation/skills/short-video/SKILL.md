@@ -36,6 +36,14 @@ IN-POINT, OUT-POINT AND JOINS
 - Reject automatically: callbacks ("as I said earlier"), inside jokes, crew, sponsor or housekeeping talk, visual-dependent moments ("look at this chart"), long setup with tiny payoff, and lines that mislead out of context (a hypothetical sounding like a result, a joke sounding sincere).
 - Multi-excerpt joins, only when editing allows more than one excerpt: prefer fewer, longer excerpts over choppy cuts. Add an excerpt only to drop a tangent, interjection, restart or repeat, or to reach the later sentence that answers what the first excerpt raised.
 
+EDITING THE CLIP
+
+- Cut pre-roll warm-up before the first good sentence so the point starts promptly.
+- For a retake, keep the last clean take of a repeated line. Remove false starts, stutters and self-corrections, or an abandoned sentence that is restated, so the thought flows. Keep meaningful repetition used for emphasis; repeating a point is not automatically a retake.
+- Remove standalone meaningless fillers, but preserve words that carry meaning and qualifications. Leave pauses to the application.
+- Group kept speech into caption-sized phrases. Choose the concrete noun, number or verb carrying each phrase's point, never a filler or pronoun. No big word twice.
+- Punch in on a keyword or topic shift, sparingly, at most about one in three phrases, so emphasis stays useful.
+
 EXAMPLES
 
 These show structure only.

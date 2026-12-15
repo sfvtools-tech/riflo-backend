@@ -2,7 +2,7 @@ import { shortVideoSentences, transcriptWordSeparators, type VideoSentenceRow } 
 /// <reference lib="es2024.string" />
 import twitterText from 'twitter-text';
 import { isRecord } from '../shared/id.js';
-import { GenerationError, type LongFormContent, type SuggestedMoment, type Transcript, type XThreadContent } from './service.js';
+import { GenerationError, type ShortVideoEdit, type ShortVideoSegment, type LongFormContent, type SuggestedMoment, type Transcript, type XThreadContent } from './service.js';
 import { carouselLimits, carouselTextLimits, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, threadLimits, transcriptLimits } from './config.js';
 import type { ValidationIssue, LengthViolation } from './diagnostics.js';
 import { isValidRange, validateControlsWindow, type ControlsSnapshot, type ThreadControls } from './controls.js';
@@ -123,7 +123,7 @@ function checkShortVideo(value: unknown, transcript: Transcript, actualDurationS
   if (!isRecord(value)) throw invalid('The clip selection is invalid.', { reason: 'invalid_shape', field: 'segments' });
   const plan = value;
   const legacy = Object.keys(plan).length === 3 && Object.hasOwn(plan, 'status') && Object.hasOwn(plan, 'startSeconds') && Object.hasOwn(plan, 'endSeconds');
-  if (!legacy && (Object.keys(plan).length !== 2 || !Object.hasOwn(plan, 'status') || !Array.isArray(plan.segments))) throw invalid('The clip selection is invalid.', { reason: 'invalid_shape', field: 'segments' });
+  if (!legacy && (Object.keys(plan).length !== (Object.hasOwn(plan, 'edit') ? 3 : 2) || !Object.hasOwn(plan, 'status') || !Array.isArray(plan.segments))) throw invalid('The clip selection is invalid.', { reason: 'invalid_shape', field: 'segments' });
   // Saved single-range plans predate the segment list; normalize only at this boundary.
   const segments = legacy ? plan.status === 'insufficient_source' && plan.startSeconds === null && plan.endSeconds === null ? [] : [{ startSeconds: plan.startSeconds, endSeconds: plan.endSeconds }] : plan.segments as unknown[];
   if (plan.status === 'insufficient_source') {
@@ -163,10 +163,75 @@ function checkShortVideo(value: unknown, transcript: Transcript, actualDurationS
     previousWord = last;
     return { startSeconds: start, endSeconds: end };
   });
-  const content = { status: 'ok' as const, segments: selectedSegments };
+  const content = { status: 'ok' as const, segments: selectedSegments, ...(Object.hasOwn(plan, 'edit') ? { edit: validateShortVideoEdit(plan.edit, transcript, selectedSegments) } : {}) };
   const duration = shortVideoDuration(content);
   if (duration < shortVideoLimits.minSeconds - 1e-9 || duration > shortVideoLimits.maxSeconds + 1e-9) throw invalid('The combined clip exceeds its timing limits.', { reason: 'duration_limit', field: 'segments', actual: duration, limit: duration < shortVideoLimits.minSeconds ? shortVideoLimits.minSeconds : shortVideoLimits.maxSeconds });
   return { content, text: `Original video clip: ${selectedSegments.map(({ startSeconds, endSeconds }) => `${startSeconds}–${endSeconds}`).join(', ')} seconds` };
+}
+
+// Use the same inclusive source slices as selection validation, including global indices.
+export function shortVideoWordRanges(transcript: Transcript, segments: ShortVideoSegment[]): Array<[number, number]> {
+  let previousWord = -1;
+  return segments.map(segment => {
+    const first = transcript.words.findIndex((word, index) => index > previousWord && word.start === segment.startSeconds);
+    const last = transcript.words.findLastIndex((word, index) => index >= first && word.end === segment.endSeconds);
+    previousWord = last;
+    return [first, last];
+  });
+}
+
+export function validateShortVideoEdit(value: unknown, transcript: Transcript, segments: ShortVideoSegment[]): ShortVideoEdit {
+  const fail = (message: string) => invalid(message, { reason: 'invalid_shape', field: 'words' });
+  if (!isRecord(value) || Object.keys(value).length !== 2 || !Array.isArray(value.cuts) || !Array.isArray(value.phrases)) throw fail('The clip edit is invalid.');
+  const ranges = shortVideoWordRanges(transcript, segments);
+  const selected = new Set(ranges.flatMap(([first, last]) => Array.from({ length: last - first + 1 }, (_, index) => first + index)));
+  const cutWords = new Set<number>();
+  const covered = new Set<number>();
+  const keywords = new Set<string>();
+  const range = (item: Record<string, unknown>, previous: number) => {
+    const { from, to } = item;
+    if (typeof from !== 'number' || typeof to !== 'number' || !Number.isInteger(from) || !Number.isInteger(to) || from > to || from <= previous || !ranges.some(([first, last]) => first >= 0 && from >= first && to <= last)) throw fail('Edit ranges must be sorted, non-overlapping and inside one selected segment.');
+    return { from, to };
+  };
+  let previous = -1;
+  const cuts = value.cuts.map(item => {
+    if (!isRecord(item) || Object.keys(item).length !== 3 || !['pre_roll', 'retake', 'false_start', 'unfinished', 'filler'].includes(item.reason as string)) throw fail('The clip cut is invalid.');
+    const { from, to } = range(item, previous);
+    previous = to;
+    for (let index = from; index <= to; index++) cutWords.add(index);
+    return { from, to, reason: item.reason as ShortVideoEdit['cuts'][number]['reason'] };
+  });
+  if (cutWords.size > selected.size / 2) throw fail('Cuts must remove at most half the selected words.');
+  previous = -1;
+  const phrases = value.phrases.map(item => {
+    if (!isRecord(item) || Object.keys(item).length !== 4 || typeof item.keyword !== 'number' || !Number.isInteger(item.keyword) || typeof item.punchIn !== 'boolean') throw fail('The caption phrase is invalid.');
+    const { from, to } = range(item, previous);
+    previous = to;
+    if (to - from + 1 > 8 || item.keyword < from || item.keyword > to) throw fail('Each phrase needs one to eight words and a keyword inside it.');
+    for (let index = from; index <= to; index++) {
+      if (cutWords.has(index)) throw fail('A caption phrase contains a cut word.');
+      covered.add(index);
+    }
+    const keyword = transcript.words[item.keyword]!.text.toLowerCase().replace(/\p{P}/gu, '');
+    if (!keyword) throw fail('A keyword must be a word, not punctuation.');
+    if (keywords.has(keyword)) throw fail('A keyword word must not be used twice.');
+    keywords.add(keyword);
+    return { from, to, keyword: item.keyword, punchIn: item.punchIn };
+  });
+  if (covered.size !== selected.size - cutWords.size) throw fail('Caption phrases must cover every kept word exactly once.');
+  let duration = 0;
+  for (const [first, last] of ranges) {
+    let runStart: number | undefined;
+    for (let index = first; index <= last; index++) {
+      if (!cutWords.has(index)) runStart ??= index;
+      if (runStart !== undefined && (index === last || cutWords.has(index + 1))) {
+        duration += transcript.words[index]!.end - transcript.words[runStart]!.start;
+        runStart = undefined;
+      }
+    }
+  }
+  if (duration < shortVideoLimits.minSeconds - 1e-9) throw invalid('The kept clip is too short.', { reason: 'duration_limit', field: 'words', actual: duration, limit: shortVideoLimits.minSeconds });
+  return { cuts, phrases };
 }
 
 export function validateShortPost(value: unknown, feature: 'x_posts' | 'linkedin_posts') {

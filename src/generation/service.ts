@@ -20,7 +20,11 @@ export type Selection = Record<typeof shortTextFeatures[number], number> & Parti
 export type LongFormContent = { status: 'ok' | 'insufficient_source'; title: string; bodyMarkdown: string } | { status: 'ok' | 'insufficient_source'; subject: string; previewText: string; bodyMarkdown: string };
 export type CarouselContent = { status: 'ok' | 'insufficient_source'; slides: Array<{ title: string; body: string }> };
 export type ShortVideoSegment = { startSeconds: number; endSeconds: number };
-export type ShortVideoContent = { status: 'ok' | 'insufficient_source'; segments: ShortVideoSegment[] };
+export type ShortVideoEdit = {
+  cuts: Array<{ from: number; to: number; reason: 'pre_roll' | 'retake' | 'false_start' | 'unfinished' | 'filler' }>;
+  phrases: Array<{ from: number; to: number; keyword: number; punchIn: boolean }>;
+};
+export type ShortVideoContent = { status: 'ok' | 'insufficient_source'; segments: ShortVideoSegment[]; edit?: ShortVideoEdit };
 export type LegacyShortVideoContent = { status: 'ok' | 'insufficient_source'; startSeconds: number | null; endSeconds: number | null };
 export type OutputAsset = { id: string; storagePath: string; contentType: 'image/png' | 'video/mp4'; durationSeconds?: number; bytes: number; width: number; height: number };
 export type XThreadContent = { status: 'ok'; kind: 'thread'; posts: string[]; numbering: 'include' | 'exclude' };
@@ -41,7 +45,7 @@ export type GenerationUsage = {
   // Code-execution containers started (skills run in one; retries reuse it). Billed at a 5-minute minimum after Anthropic's free monthly hours, so not priced yet.
   containers?: number;
   textCalls?: Array<{
-    purpose: 'create' | 'length_repair'; model: string; promptVersion: string;
+    purpose: 'create' | 'length_repair' | 'edit'; model: string; promptVersion: string;
     elapsedMilliseconds: number; usage: GenerationUsage;
   }>;
 };

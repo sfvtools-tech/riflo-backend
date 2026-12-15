@@ -59,7 +59,7 @@ test('the provider enforces continuous mode after a single call and accepts comp
   assert.equal(calls, 1);
   output = single;
   assert.deepEqual((await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls, actualDurationSeconds: 100 })).value, single);
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
 });
 
 test('renderer revalidates continuous mode before reading or rendering the original video', async () => {
