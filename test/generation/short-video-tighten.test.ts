@@ -38,9 +38,9 @@ test('gaps at or above 0.7 split; smaller gaps remain, including plans without e
 
 test('continuous returns the same plan despite cuts and long gaps', () => {
   const input = plan(20, [1]);
-  assert.equal(tightenShortVideoPlan(input, source([0, 5], [7, 8], [15, 20]), {
+  assert.deepEqual(tightenShortVideoPlan(input, source([0, 5], [7, 8], [15, 20]), {
     version: 1, status: 'resolved', origins: {}, formats: { short_videos: { editing: 'continuous' } },
-  }), input);
+  }), { status: input.status, segments: input.segments });
 });
 
 test('under ten seconds with gap removal falls back to cuts only', () => {
@@ -50,7 +50,7 @@ test('under ten seconds with gap removal falls back to cuts only', () => {
 
 test('under ten seconds with cuts alone returns the original plan', () => {
   const input = plan(20, [1]);
-  assert.equal(tightenShortVideoPlan(input, source([0, 4], [5, 15], [16, 20])), input);
+  assert.deepEqual(tightenShortVideoPlan(input, source([0, 4], [5, 15], [16, 20])), { status: input.status, segments: input.segments });
 });
 
 test('exactly ten seconds of kept speech is accepted', () => {
@@ -76,13 +76,13 @@ test('cap retains largest gaps while mandatory cuts and original segment boundar
 test('too many mandatory runs fall back without silently deleting kept speech', () => {
   const transcript = source(...Array.from({ length: 49 }, (_, index): [number, number] => [index, index + 1]));
   const input = plan(49, Array.from({ length: 24 }, (_, index) => index * 2 + 1));
-  assert.equal(tightenShortVideoPlan(input, transcript), input);
+  assert.deepEqual(tightenShortVideoPlan(input, transcript), { status: input.status, segments: input.segments });
 });
 
 test('overlapping cut words and missing boundaries fall back safely', () => {
   const input = plan(20, [1]);
-  assert.equal(tightenShortVideoPlan(input, source([0, 6], [5, 7], [7, 20])), input);
-  assert.equal(tightenShortVideoPlan(input, source([1, 20])), input);
+  assert.deepEqual(tightenShortVideoPlan(input, source([0, 6], [5, 7], [7, 20])), { status: input.status, segments: input.segments });
+  assert.deepEqual(tightenShortVideoPlan(input, source([1, 20])), { status: input.status, segments: input.segments });
 });
 
 test('a gap inside overlapping speech does not truncate the earlier word', () => {

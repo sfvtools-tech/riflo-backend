@@ -30,14 +30,14 @@ export const captionLayout = {
 export const captionLimits = {
   words: 900,
   characters: 24_000,
-  phrases: 450,
+  phrases: 900,
   pngBytes: 256 * 1024,
   totalBytes: 48 * 1024 * 1024,
   manifestBytes: 96 * 1024,
   preparationMilliseconds: 45_000,
 };
 
-export type CaptionCue = { startFrame: number; endFrame: number; lines: string[] };
+export type CaptionCue = { startFrame: number; endFrame: number; lines: string[]; markup: string };
 export type RenderSegment = { startSeconds: number; endSeconds: number };
 export const escapePangoText = (text: string) => text.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character]!);
 const fail = (reason: string): never => {
@@ -54,11 +54,11 @@ export function segmentFrameCount(segment: RenderSegment) {
 }
 
 // Fixed-size, manually wrapped lines keep captions crisp and readable on phones without shrinking.
-async function lineImage(text: string, style: { font: string; fontfile?: string; colour: string }, encodePng = true) {
+async function lineImage(text: string, style: { font: string; fontfile?: string; colour: string }, encodePng = true, markup = false) {
   const image = sharp({
     limitInputPixels: 4_000_000,
     text: {
-      text: `<span foreground="${style.colour}">${escapePangoText(text)}</span>`,
+      text: `<span foreground="${style.colour}">${markup ? text : escapePangoText(text)}</span>`,
       font: `${style.font} Bold 48`,
       ...(style.fontfile ? { fontfile: style.fontfile } : {}),
       dpi: 72,
@@ -111,7 +111,9 @@ export async function prepareCaptions(
   const font: ResolvedBrandFont = await resolveBrandFont(brand?.fonts?.[0], { bold: true, signal });
   const deadline = now() + captionLimits.preparationMilliseconds;
   const check = () => { signal.throwIfAborted(); if (now() > deadline) fail('preparation_timeout'); };
-  const style = { ...font, colour: resolveCaptionColour(brand) };
+  const colour = resolveCaptionColour(brand);
+  const accent = colour.toLowerCase() === '#ffffff' ? '#FFD400' : colour;
+  const style = { ...font, colour: '#ffffff' };
   const fits = async (text: string, maxHeight: number = captionLayout.maxLineHeight) => {
     check();
     const image = await lineImage(text, style, false);
@@ -126,35 +128,58 @@ export async function prepareCaptions(
   const separators = transcriptWordSeparators(transcript);
   const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
   const segmentFrames = resolved.map(segmentFrameCount);
+  const groups = new Map<number, Array<{ wordIndex: number; text: string; start: number; end: number; startFrame: number; endFrame: number; keyword: boolean }>>();
   for (const [segmentIndex, segment] of plan.segments.entries()) {
     check();
     const renderCut = resolved[segmentIndex]!;
     const firstFrame = frameOffset;
     const lastFrame = frameOffset + segmentFrames[segmentIndex]!;
-    const phrases: CaptionCue[] = [];
-    let previousWordIndex = -1;
-    let phrase: { start: number; end: number; lines: string[]; words: number } | undefined;
-    const flush = () => {
-      if (!phrase) return;
-      const relativeStart = phrase.start - renderCut.startSeconds;
-      const relativeEnd = phrase.end - renderCut.startSeconds;
-      const startFrame = Math.max(firstFrame, Math.min(lastFrame - 1, firstFrame + Math.floor(relativeStart * fps + 1e-9)));
-      const endFrame = Math.max(startFrame + 1, Math.min(lastFrame, firstFrame + Math.ceil(relativeEnd * fps - 1e-9)));
-      phrases.push({ startFrame, endFrame, lines: phrase.lines });
-      if (cues.length + phrases.length > captionLimits.phrases) fail('phrase_limit_exceeded');
-      phrase = undefined;
-    };
     for (const [wordIndex, word] of transcript.words.entries()) {
       if (!Number.isFinite(word.start) || !Number.isFinite(word.end) || word.end < word.start) fail('invalid_word_timing');
       if (selectedWords.has(wordIndex) || word.start < segment.startSeconds || word.end > segment.endSeconds) continue;
       // An instantaneous word at adjacent cut boundaries belongs to the first cut only.
       selectedWords.add(wordIndex);
-      const separator = wordIndex === previousWordIndex + 1 ? separators[wordIndex]! : ' ';
-      previousWordIndex = wordIndex;
+      const editIndex = plan.edit?.phrases.findIndex(({ from, to }) => wordIndex >= from && wordIndex <= to);
+      // Tightening can fall back to the original selection; cut words have no caption page.
+      if (editIndex === -1) continue;
       const text = word.text.replace(/\s+/gu, ' ').trim();
       if (!text || text.length > transcriptLimits.maxWordCharacters || !text.isWellFormed() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(text)) fail('invalid_word_text');
       wordsUsed++; charactersUsed += text.length;
       if (wordsUsed > captionLimits.words || charactersUsed > captionLimits.characters) fail('text_limit_exceeded');
+      const startFrame = Math.max(firstFrame, Math.min(lastFrame - 1, firstFrame + Math.floor((word.start - renderCut.startSeconds) * fps + 1e-9)));
+      const endFrame = Math.max(startFrame + 1, Math.min(lastFrame, firstFrame + Math.ceil((word.end - renderCut.startSeconds) * fps - 1e-9)));
+      const key = editIndex ?? segmentIndex;
+      const group = groups.get(key) ?? [];
+      group.push({ wordIndex, text, start: word.start, end: word.end, startFrame, endFrame, keyword: editIndex !== undefined && plan.edit!.phrases[editIndex]!.keyword === wordIndex });
+      groups.set(key, group);
+    }
+    frameOffset = lastFrame;
+  }
+  const phrases: CaptionCue[] = [];
+  for (const group of groups.values()) {
+    let previousWordIndex = -1;
+    type Part = { text: string; prefix: string; startFrame: number; endFrame: number; keyword: boolean; wordIndex: number };
+    let phrase: { start: number; end: number; lines: string[]; words: number; parts: Part[] } | undefined;
+    const flush = () => {
+      if (!phrase) return;
+      const page = phrase;
+      const states = page.parts.filter((part, index) => index === 0 || part.wordIndex !== page.parts[index - 1]!.wordIndex);
+      for (const [index, state] of states.entries()) {
+        const endFrame = states[index + 1]?.startFrame ?? Math.max(...page.parts.map(part => part.endFrame));
+        phrases.push({
+          startFrame: state.startFrame,
+          endFrame: Math.max(state.startFrame + 1, endFrame),
+          lines: page.lines,
+          markup: page.parts.map(part => `${escapePangoText(part.prefix)}<span foreground="${part.keyword ? accent : '#ffffff'}" alpha="${part.wordIndex <= state.wordIndex ? '100%' : '45%'}">${escapePangoText(part.text)}</span>`).join(''),
+        });
+        if (phrases.length > captionLimits.phrases) fail('phrase_limit_exceeded');
+      }
+      phrase = undefined;
+    };
+    for (const word of group) {
+      const { wordIndex, text } = word;
+      const separator = wordIndex === previousWordIndex + 1 ? separators[wordIndex]! : ' ';
+      previousWordIndex = wordIndex;
       const punctuation = isPunctuationOnly(text);
       const units = [...graphemes.segment(text)].map(part => part.segment);
       let cursor = 0;
@@ -175,43 +200,48 @@ export async function prepareCaptions(
         const start = word.start + (word.end - word.start) * cursor / units.length;
         const end = word.start + (word.end - word.start) * (cursor + take) / units.length;
         const hitsWordLimit = !punctuation && phrase && cursor === 0 && phrase.words >= captionLayout.maxWordsPerPhrase;
-        if (phrase && !punctuation && (hitsWordLimit || start - phrase.end >= captionLayout.pauseBreakSeconds || end - phrase.start > captionLayout.maxPhraseDurationSeconds)) flush();
+        if (!plan.edit && phrase && !punctuation && (hitsWordLimit || start - phrase.end >= captionLayout.pauseBreakSeconds || end - phrase.start > captionLayout.maxPhraseDurationSeconds)) flush();
+        let prefix = cursor === 0 ? separator : '';
         if (phrase) {
           const last = phrase.lines.length - 1;
           const candidate = phrase.lines[last]! + (cursor === 0 ? separator : '') + part;
           if (await fits(last === 0 ? candidate : `${phrase.lines[0]}\u2028${candidate}`, last === 0 ? captionLayout.maxLineHeight : captionLayout.maxTwoLineHeight)) phrase.lines[last] = candidate;
-          else if (last === 0 && await fits(`${phrase.lines[0]}\u2028${part}`, captionLayout.maxTwoLineHeight)) phrase.lines.push(part);
+          else if (last === 0 && await fits(`${phrase.lines[0]}\u2028${part}`, captionLayout.maxTwoLineHeight)) { phrase.lines.push(part); prefix = '\u2028'; }
           else flush();
         }
-        if (!phrase) phrase = { start, end, lines: [part], words: punctuation ? 0 : 1 };
+        if (!phrase) { phrase = { start, end, lines: [part], words: punctuation ? 0 : 1, parts: [] }; prefix = ''; }
         else {
           phrase.start = Math.min(phrase.start, start);
           phrase.end = Math.max(phrase.end, end);
           if (!punctuation && cursor === 0) phrase.words++;
         }
+        const span = word.endFrame - word.startFrame;
+        phrase.parts.push({ text: part, prefix, wordIndex, keyword: word.keyword,
+          startFrame: word.startFrame + Math.min(span - 1, Math.floor(span * cursor / units.length)),
+          endFrame: word.startFrame + Math.max(1, Math.ceil(span * (cursor + take) / units.length)),
+        });
         cursor += take;
-        if (sentenceEndPattern.test(part)) flush();
+        if (!plan.edit && sentenceEndPattern.test(part)) flush();
       }
     }
     flush();
-    // Overlapping ASR ranges share their available frames, in order, rather than hiding a word.
-    for (let index = 0; index < phrases.length;) {
-      let next = index + 1;
-      let endFrame = phrases[index]!.endFrame;
-      while (next < phrases.length && phrases[next]!.startFrame < endFrame) { endFrame = Math.max(endFrame, phrases[next]!.endFrame); next++; }
-      const startFrame = phrases[index]!.startFrame;
-      const count = next - index;
-      if (endFrame - startFrame < count) fail('overlapping_phrases_overflow');
-      for (let position = 0; position < count; position++) {
-        cues.push({
-          ...phrases[index + position]!,
-          startFrame: startFrame + Math.floor((endFrame - startFrame) * position / count),
-          endFrame: startFrame + Math.floor((endFrame - startFrame) * (position + 1) / count),
-        });
-      }
-      index = next;
+  }
+  // Overlapping ASR ranges share their available frames, in order, rather than hiding a word.
+  for (let index = 0; index < phrases.length;) {
+    let next = index + 1;
+    let endFrame = phrases[index]!.endFrame;
+    while (next < phrases.length && phrases[next]!.startFrame < endFrame) { endFrame = Math.max(endFrame, phrases[next]!.endFrame); next++; }
+    const startFrame = phrases[index]!.startFrame;
+    const count = next - index;
+    if (endFrame - startFrame < count) fail('overlapping_phrases_overflow');
+    for (let position = 0; position < count; position++) {
+      cues.push({
+        ...phrases[index + position]!,
+        startFrame: startFrame + Math.floor((endFrame - startFrame) * position / count),
+        endFrame: startFrame + Math.floor((endFrame - startFrame) * (position + 1) / count),
+      });
     }
-    frameOffset = lastFrame;
+    index = next;
   }
   if (!cues.length) fail('no_cues');
   let totalBytes = 0;
@@ -227,7 +257,7 @@ export async function prepareCaptions(
   for (const [index, cue] of cues.entries()) {
     check();
     // A soft line break keeps both manually wrapped lines in one bidi paragraph.
-    const rendered = await lineImage(cue.lines.join('\u2028'), style);
+    const rendered = await lineImage(cue.markup, style, true, true);
     check();
     if (rendered.info.width > captionLayout.maxLineWidth || rendered.info.height > (cue.lines.length === 1 ? captionLayout.maxLineHeight : captionLayout.maxTwoLineHeight)) fail('rendered_cue_overflow');
     const bytes = await renderCaptionOverlay(rendered);

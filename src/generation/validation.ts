@@ -182,10 +182,12 @@ export function shortVideoWordRanges(transcript: Transcript, segments: ShortVide
 
 // Render-only: the saved selection and edit remain untouched.
 export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Transcript, controls?: ControlsSnapshot): ShortVideoContent {
-  if (controls?.formats.short_videos?.editing === 'continuous') return plan;
+  // When the cuts are not applied, drop the edit too: its caption pages skip cut words that are then still spoken.
+  const untouched = (): ShortVideoContent => ({ status: plan.status, segments: plan.segments });
+  if (controls?.formats.short_videos?.editing === 'continuous') return untouched();
   const { words } = transcript;
   const ranges = shortVideoWordRanges(transcript, plan.segments);
-  if (ranges.some(([first, last]) => first < 0 || last < first)) return plan;
+  if (ranges.some(([first, last]) => first < 0 || last < first)) return untouched();
   const isCut = (index: number) => plan.edit?.cuts.some(({ from, to }) => index >= from && index <= to) ?? false;
   const runs: Array<[number, number]> = [];
   for (const [first, last] of ranges) {
@@ -209,8 +211,8 @@ export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Trans
   if (cutsOnly.length > shortVideoLimits.maxRenderSegments || cutsOnly.some(({ startSeconds, endSeconds }) =>
     !Number.isFinite(startSeconds) || !Number.isFinite(endSeconds) || endSeconds <= startSeconds
     || !safeBoundary(startSeconds) || !safeBoundary(endSeconds)
-    || words.some((word, index) => isCut(index) && word.start >= startSeconds && word.end <= endSeconds))) return plan;
-  if (!cutsOnly.length || rendered(cutsOnly) < shortVideoLimits.minSeconds - 1e-9) return plan;
+    || words.some((word, index) => isCut(index) && word.start >= startSeconds && word.end <= endSeconds))) return untouched();
+  if (!cutsOnly.length || rendered(cutsOnly) < shortVideoLimits.minSeconds - 1e-9) return untouched();
 
   const gaps: Array<{ index: number; seconds: number }> = [];
   for (const [first, last] of runs) {
