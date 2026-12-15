@@ -2,7 +2,7 @@ import { shortVideoSentences, transcriptWordSeparators, type VideoSentenceRow } 
 /// <reference lib="es2024.string" />
 import twitterText from 'twitter-text';
 import { isRecord } from '../shared/id.js';
-import { GenerationError, type ShortVideoEdit, type ShortVideoSegment, type LongFormContent, type SuggestedMoment, type Transcript, type XThreadContent } from './service.js';
+import { GenerationError, type ShortVideoContent, type ShortVideoEdit, type ShortVideoSegment, type LongFormContent, type SuggestedMoment, type Transcript, type XThreadContent } from './service.js';
 import { carouselLimits, carouselTextLimits, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, threadLimits, transcriptLimits } from './config.js';
 import type { ValidationIssue, LengthViolation } from './diagnostics.js';
 import { isValidRange, validateControlsWindow, type ControlsSnapshot, type ThreadControls } from './controls.js';
@@ -180,6 +180,63 @@ export function shortVideoWordRanges(transcript: Transcript, segments: ShortVide
   });
 }
 
+// Render-only: the saved selection and edit remain untouched.
+export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Transcript, controls?: ControlsSnapshot): ShortVideoContent {
+  if (controls?.formats.short_videos?.editing === 'continuous') return plan;
+  const { words } = transcript;
+  const ranges = shortVideoWordRanges(transcript, plan.segments);
+  if (ranges.some(([first, last]) => first < 0 || last < first)) return plan;
+  const isCut = (index: number) => plan.edit?.cuts.some(({ from, to }) => index >= from && index <= to) ?? false;
+  const runs: Array<[number, number]> = [];
+  for (const [first, last] of ranges) {
+    let start: number | undefined;
+    for (let index = first; index <= last; index++) {
+      if (!isCut(index)) start ??= index;
+      if (start !== undefined && (index === last || isCut(index + 1))) {
+        runs.push([start, index]);
+        start = undefined;
+      }
+    }
+  }
+  const segment = (first: number, last: number): ShortVideoSegment => ({ startSeconds: words[first]!.start, endSeconds: words[last]!.end });
+  // The renderer floors each segment to whole frames and expands a sub-frame one to a full frame,
+  // which would replay adjacent cut audio. Measure in rendered frames and drop sub-frame runs.
+  const frame = 1 / shortVideoLimits.framesPerSecond;
+  const rendered = (segments: ShortVideoSegment[]) => segments.reduce((seconds, { startSeconds, endSeconds }) => seconds + Math.floor((endSeconds - startSeconds) / frame + 1e-9) * frame, 0);
+  const safeBoundary = (time: number) => !words.some(word => word.start < time && word.end > time);
+  const cutsOnly = runs.map(([first, last]) => segment(first, last)).filter(({ startSeconds, endSeconds }) => !plan.edit || endSeconds - startSeconds >= frame - 1e-9);
+  // Mandatory splits cannot be merged safely. Fall back instead of silently dropping kept speech.
+  if (cutsOnly.length > shortVideoLimits.maxRenderSegments || cutsOnly.some(({ startSeconds, endSeconds }) =>
+    !Number.isFinite(startSeconds) || !Number.isFinite(endSeconds) || endSeconds <= startSeconds
+    || !safeBoundary(startSeconds) || !safeBoundary(endSeconds)
+    || words.some((word, index) => isCut(index) && word.start >= startSeconds && word.end <= endSeconds))) return plan;
+  if (!cutsOnly.length || rendered(cutsOnly) < shortVideoLimits.minSeconds - 1e-9) return plan;
+
+  const gaps: Array<{ index: number; seconds: number }> = [];
+  for (const [first, last] of runs) {
+    for (let index = first; index < last; index++) {
+      const seconds = words[index + 1]!.start - words[index]!.end;
+      if (seconds >= shortVideoLimits.tightenGapSeconds - 1e-9 && safeBoundary(words[index]!.end)
+        && words[index]!.end > words[first]!.start && words[index + 1]!.start < words[last]!.end) gaps.push({ index, seconds });
+    }
+  }
+  const splits = new Set(gaps.sort((a, b) => b.seconds - a.seconds)
+    .slice(0, shortVideoLimits.maxRenderSegments - runs.length).map(gap => gap.index));
+  const segments: ShortVideoSegment[] = [];
+  for (const [first, last] of runs) {
+    let start = first;
+    for (let index = first; index <= last; index++) {
+      if (index === last || splits.has(index)) {
+        segments.push(segment(start, index));
+        start = index + 1;
+      }
+    }
+  }
+  const kept = segments.filter(({ startSeconds, endSeconds }) => !plan.edit || endSeconds - startSeconds >= frame - 1e-9);
+  return { ...plan, segments: kept.some(segment => segment.endSeconds <= segment.startSeconds)
+    || rendered(kept) < shortVideoLimits.minSeconds - 1e-9 ? cutsOnly : kept };
+}
+
 export function validateShortVideoEdit(value: unknown, transcript: Transcript, segments: ShortVideoSegment[]): ShortVideoEdit {
   const fail = (message: string) => invalid(message, { reason: 'invalid_shape', field: 'words' });
   if (!isRecord(value) || Object.keys(value).length !== 2 || !Array.isArray(value.cuts) || !Array.isArray(value.phrases)) throw fail('The clip edit is invalid.');
@@ -202,6 +259,9 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
     return { from, to, reason: item.reason as ShortVideoEdit['cuts'][number]['reason'] };
   });
   if (cutWords.size > selected.size / 2) throw fail('Cuts must remove at most half the selected words.');
+  // Each kept run renders as one ffmpeg input; more runs than the cap could not be rendered with these cuts.
+  const keptRuns = ranges.reduce((count, [first, last]) => count + Array.from({ length: last - first + 1 }, (_, offset) => first + offset).filter(index => !cutWords.has(index) && (index === first || cutWords.has(index - 1))).length, 0);
+  if (keptRuns > shortVideoLimits.maxRenderSegments) throw fail('Cuts split the clip into too many pieces.');
   previous = -1;
   const phrases = value.phrases.map(item => {
     if (!isRecord(item) || Object.keys(item).length !== 4 || typeof item.keyword !== 'number' || !Number.isInteger(item.keyword) || typeof item.punchIn !== 'boolean') throw fail('The caption phrase is invalid.');

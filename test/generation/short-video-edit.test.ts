@@ -93,3 +93,10 @@ test('short video retains validated edit, accepts legacy shape, and rejects mixe
     { status: 'ok', startSeconds: 4, endSeconds: 23, edit: edit() },
   ]) assert.throws(() => validateShortVideo(value, transcript, 60), { code: 'invalid_generated_output' });
 });
+
+test('cuts that split the clip into more pieces than the renderer allows are rejected', () => {
+  const words = Array.from({ length: 60 }, (_, index) => ({ text: `w${index}.`, start: index, end: index + 0.9 }));
+  const cuts = Array.from({ length: 25 }, (_, n) => ({ from: n * 2 + 1, to: n * 2 + 1, reason: 'filler' as const }));
+  const phrases = Array.from({ length: 60 }, (_, index) => index).filter(index => !cuts.some(cut => cut.from === index)).map(index => ({ from: index, to: index, keyword: index, punchIn: false }));
+  assert.throws(() => validateShortVideoEdit({ cuts, phrases }, { text: 'S.', words }, [{ startSeconds: 0, endSeconds: 59.9 }]), /too many pieces/);
+});

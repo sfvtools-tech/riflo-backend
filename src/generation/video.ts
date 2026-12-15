@@ -7,7 +7,7 @@ import { readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { shortVideoLimits } from './config.js';
-import { shortVideoDuration, validateShortVideo } from './validation.js';
+import { shortVideoDuration, tightenShortVideoPlan, validateShortVideo } from './validation.js';
 import { GenerationError, type GenerationClaim, type LegacyShortVideoContent, type OutputAsset, type ShortVideoContent, type Transcript } from './service.js';
 import { isPreconditionFailed } from '../storage/thread.js';
 import { safeWorkerCode, workerEvent } from '../worker-health.js';
@@ -223,7 +223,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
   const { maxPixels } = decodedMediaLimits;
   return async (value: ShortVideoContent | LegacyShortVideoContent, claim: GenerationClaim, transcript: Transcript, signal: AbortSignal): Promise<OutputAsset[]> => {
     const actualDurationSeconds = claim.project.source.durationSeconds!;
-    const plan = validateShortVideo(value, transcript, actualDurationSeconds, claim.batch?.controls).content;
+    const plan = tightenShortVideoPlan(validateShortVideo(value, transcript, actualDurationSeconds, claim.batch?.controls).content, transcript, claim.batch?.controls);
     if (!claim.project.storagePath) throw new GenerationError(409, 'source_not_ready', 'The original video is no longer available.');
     let uploadStarted = false;
     let path: string | undefined;

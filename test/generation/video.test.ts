@@ -306,7 +306,8 @@ process.stdout.write(JSON.stringify({
       decodedMediaLimits: { maxPixels: 123456 },
     });
     const claim = { project: { uid: 'alice', id: 'whitelist', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim;
-    await render(plan, claim, transcript, new AbortController().signal);
+    await render({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 11 }] }, claim,
+      { text: 'Two words.', words: [{ text: 'Two', start: 0, end: 5 }, { text: 'words.', start: 6, end: 11 }] }, new AbortController().signal);
     const invocations = (await readFile(callsFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as string[]);
     // readPcm (head + tail), loudnorm-measure, and encode
     assert.ok(invocations.length >= 4, `Expected >= 4 ffmpeg calls, got ${invocations.length}`);
@@ -317,6 +318,8 @@ process.stdout.write(JSON.stringify({
       assert.equal(args[formatIndex + 1], allowedSourceFormats);
     }
     const encodeArgs = invocations.at(-1)!;
+    assert.equal(encodeArgs.filter(arg => arg === '-i').length, 2, 'Long pause splits the render into two inputs');
+    assert.equal(invocations.filter(args => args.at(-1)!.endsWith('.mp4')).length, 1, 'One video encode');
     assert.equal(encodeArgs[encodeArgs.indexOf('-max_pixels') + 1], '123456');
   } finally {
     await rm(directory, { recursive: true, force: true });
