@@ -200,7 +200,7 @@ export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Trans
       }
     }
   }
-  const segment = (first: number, last: number): ShortVideoSegment => ({ startSeconds: words[first]!.start, endSeconds: words[last]!.end });
+  const segment = (first: number, last: number): ShortVideoSegment => ({ startSeconds: words[first]!.start, endSeconds: Math.max(...words.slice(first, last + 1).map(word => word.end)) });
   // The renderer floors each segment to whole frames and expands a sub-frame one to a full frame,
   // which would replay adjacent cut audio. Measure in rendered frames and drop sub-frame runs.
   const frame = 1 / shortVideoLimits.framesPerSecond;
@@ -216,10 +216,12 @@ export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Trans
 
   const gaps: Array<{ index: number; seconds: number }> = [];
   for (const [first, last] of runs) {
+    let runningEnd = -Infinity;
     for (let index = first; index < last; index++) {
-      const seconds = words[index + 1]!.start - words[index]!.end;
-      if (seconds >= shortVideoLimits.tightenGapSeconds - 1e-9 && safeBoundary(words[index]!.end)
-        && words[index]!.end > words[first]!.start && words[index + 1]!.start < words[last]!.end) gaps.push({ index, seconds });
+      runningEnd = Math.max(runningEnd, words[index]!.end);
+      const seconds = words[index + 1]!.start - runningEnd;
+      if (seconds >= shortVideoLimits.tightenGapSeconds - 1e-9 && safeBoundary(runningEnd)
+        && runningEnd > words[first]!.start && words[index + 1]!.start < words[last]!.end) gaps.push({ index, seconds });
     }
   }
   const splits = new Set(gaps.sort((a, b) => b.seconds - a.seconds)
@@ -279,6 +281,7 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
     }
     const keyword = transcript.words[item.keyword]!.text.toLowerCase().replace(/\p{P}/gu, '');
     if (!keyword) throw fail('A keyword must be a word, not punctuation.');
+    if (!/[^\p{C}\p{Z}\p{M}\p{Default_Ignorable_Code_Point}]/u.test(keyword)) throw fail('A keyword must contain visible text.');
     if (keywords.has(keyword)) throw fail('A keyword word must not be used twice.');
     keywords.add(keyword);
     return { from, to, keyword: item.keyword, punchIn: item.punchIn };

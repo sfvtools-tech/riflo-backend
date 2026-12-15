@@ -107,8 +107,7 @@ test('captions normalize whitespace, escape markup and shrink whole oversized wo
   await withDirectory(async directory => {
     const { cues } = await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 10 }] }, transcript, directory, new AbortController().signal);
     assert.ok(cues.every(cue => cue.lines.length <= 2 && cue.endFrame > cue.startFrame));
-    assert.equal(cues.flatMap(cue => cue.lines).join('').replaceAll(' ', ''), (text + token).replaceAll(' ', ''));
-    assert.ok(cues.flatMap(cue => cue.lines).some(line => line.includes('👨‍👩‍👧‍👦')));
+    assert.equal(cues.flatMap(cue => cue.lines).join('').replaceAll(' ', ''), (text.replace('👨‍👩‍👧‍👦', '') + token).replaceAll(' ', ''));
     for (const name of (await readdir(directory)).filter(name => name.endsWith('.png'))) {
       const bytes = await readFile(join(directory, name));
       const metadata = await sharp(bytes).metadata();
@@ -133,7 +132,7 @@ test('captions chunk spoken speech into punchy 2-4 word beats inside 9:16 safe z
 });
 
 test('caption bounds and cancellation fail before output instead of silently dropping speech', async () => {
-  for (const text of ['broken \ud800', 'a'.repeat(201)]) {
+  for (const text of ['a'.repeat(201)]) {
     await withDirectory(async directory => {
       await assert.rejects(prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 10 }] }, { text, words: [{ text, start: 0, end: 10 }] }, directory, new AbortController().signal), { code: 'caption_render_failed' });
       assert.deepEqual(await readdir(directory), []);
@@ -240,9 +239,13 @@ test('edit pages use brand accent, escape markup and split oversized pages withi
   });
 });
 
-test('installed Pango renders upcoming words at 45 percent alpha', async () => {
-  const { data } = await sharp({ text: { text: '<span alpha="45%">Word</span>', font: 'sans Bold 48', rgba: true } }).raw().toBuffer({ resolveWithObject: true });
-  assert.equal(Math.max(...data.filter((_, index) => index % 4 === 3)), 115);
+test('upcoming words are invisible until spoken but keep their position', async () => {
+  await sampleCaption(['Most', 'creators', 'quit'], 'line', async (_, directory) => {
+    const alphaColumns = async (index: number) => { const { data, info } = await sharp(await cueImage(directory, index)).raw().toBuffer({ resolveWithObject: true }); const cols = new Set<number>(); for (let i = 3; i < data.length; i += 4) if (data[i]! > 200) cols.add((i >> 2) % info.width); return cols; };
+    const first = await alphaColumns(0), last = await alphaColumns(2);
+    assert.ok(first.size > 0 && first.size < last.size / 2, 'only the first word is visible at first');
+    assert.ok([...first].every(column => last.has(column)), 'the first word does not move when the rest appear');
+  });
 });
 
 test('cue, character, PNG and manifest guards retain their failure reasons', async () => {
@@ -265,19 +268,16 @@ test('cue, character, PNG and manifest guards retain their failure reasons', asy
 });
 
 
-test('karaoke shares coincident starts and preserves the overlap overflow guard', async () => {
+test('karaoke lights coincident starts together, including zero-length words', async () => {
   for (const end of [1, 0]) {
     await withDirectory(async directory => {
       const words = ['One', 'two'].map(text => ({ text, start: 0, end }));
       const pending = prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 1 }] }, { text: 'One two', words }, directory, new AbortController().signal, undefined, { colours: ['#00FF00'] } as BrandProfile);
-      if (end === 0) await assert.rejects(pending, { code: 'caption_render_failed' });
-      else {
-        const { cues } = await pending;
-        assert.deepEqual(cues.map(cue => [cue.startFrame, cue.endFrame]), [[0, 1], [1, 30]]);
-        assert.deepEqual(cues.map(cue => cue.spokenWordIndex), [0, 1]);
-        assert.ok(cues.every(cue => cue.keywordWordIndex === undefined));
-        assert.equal(await colourPixels(directory, 0, [0, 255, 0]), 0);
-      }
+      const { cues } = await pending;
+      assert.deepEqual(cues.map(cue => [cue.startFrame, cue.endFrame]), [[0, end ? 30 : 12]]);
+      assert.deepEqual(cues.map(cue => cue.spokenWordIndex), [1]);
+      assert.ok(cues.every(cue => cue.keywordWordIndex === undefined));
+      assert.equal(await colourPixels(directory, 0, [0, 255, 0]), 0);
     });
   }
 });
@@ -390,8 +390,8 @@ test('all styles measure their actual typography and retain long words and a sin
   });
 });
 
-test('word edges preserve Hindi combining marks, meaningful symbols and emoji', async () => {
-  const tokens = ['नमस्ते', 'दुनिया', 'कैसे', 'हो', '$5', '50%', '#tag', 'C++', '😀'];
+test('word edges preserve Hindi combining marks and meaningful symbols', async () => {
+  const tokens = ['नमस्ते', 'दुनिया', 'कैसे', 'हो', '$5', '50%', '#tag', 'C++', '©', '™'];
   await withDirectory(async directory => {
     const words = tokens.map((text, index) => ({ text, start: index * 0.2, end: (index + 1) * 0.2 }));
     const { pages } = await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 2 }] }, { text: tokens.join(' '), words }, directory, new AbortController().signal, undefined, { fonts: ['Noto Sans'] });
@@ -434,7 +434,7 @@ test('the stream holds identical frames and preserves its frame duration', async
 });
 
 test('fallback phrases ignore punctuation timing but retain standalone sentence breaks', async () => {
-  for (const punctuation of [',', '—', '。']) await withDirectory(async directory => {
+  for (const punctuation of [',', '。']) await withDirectory(async directory => {
     const words = [
       { text: 'Hello', start: 0, end: 0.3 },
       { text: punctuation, start: 0.3, end: punctuation === '。' ? 0.4 : 0.9 },
@@ -556,7 +556,7 @@ test('short pages hold their last state to 12 frames or the next page, then fade
 
 test('every style uses the same readable brand accent secondary or yellow fallback', async () => {
   for (const style of captionStyleNames) for (const [colours, rgb] of [
-    [['#FF0000'], [255, 0, 0]], [['#112244'], [255, 212, 0]], [['#112244', '#00FF00', '#222222'], [0, 255, 0]],
+    [['#FF0000'], [255, 0, 0]], [['#112244'], style === 'box' ? [17, 34, 68] : [255, 212, 0]], [['#112244', '#00FF00', '#222222'], [0, 255, 0]],
   ] as const) await sampleCaption(['Punch'], style, async (_, directory) => {
     assert.ok(await colourPixels(directory, 0, [...rgb]) > 100);
   }, [...colours]);
@@ -576,8 +576,8 @@ test('13: punctuation survives every style and edit cuts still exclude words', a
     assert.deepEqual(pages.map(page => page.lines), [['kept?'], ['today.']]);
   });
   // The big accent keyword drops closing , ; : . and keeps ? !
-  for (const ending of [',', ';', ':', '?', '!', '.']) await sampleCaption([`hello${ending}`], 'accent', async (_, directory) => {
-    const text = `Hello${',;:.'.includes(ending) ? '' : ending}`;
+  for (const ending of [',', ';', ':', '?', '!', '.', '…', '...']) await sampleCaption([`hello${ending}`], 'accent', async (_, directory) => {
+    const text = `Hello${[',', ';', ':', '.'].includes(ending) ? '' : ending}`;
     let reference = await sharp({ text: { text: `<i><span foreground="#FFD400" size="114688">${text}</span></i>`, font: 'Noto Sans Bold 112', dpi: 72, rgba: true, wrap: 'none' } }).png().toBuffer({ resolveWithObject: true });
     if (reference.info.width > 780 || reference.info.height > 106) reference = await sharp(reference.data).resize({ width: 780, height: 106, fit: 'inside', withoutEnlargement: true }).png().toBuffer({ resolveWithObject: true });
     assert.deepEqual(await solidMask(await cueImage(directory, 0), [255, 212, 0]), await solidMask(reference.data, [255, 212, 0]));
@@ -608,7 +608,7 @@ for (const outOfOrder of [false, true]) test(`${outOfOrder ? 17 : 16}: ASR start
     if (outOfOrder) for (const i of [3, 9]) { const a = words[i]!, b = words[i + 1]!; [a.start, b.start] = [b.start, a.start]; [a.end, b.end] = [b.end, a.end]; }
     const { cues } = await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 8 }], edit: { captionStyle: 'line', cuts: [], phrases: [{ from: 0, to: words.length - 1, keyword: words.length - 1, punchIn: false }] } }, { text: '', words }, directory, new AbortController().signal);
     let start = 0;
-    for (const [i, word] of words.entries()) { start = Math.max(start, word.start); assert.ok(Math.abs(cues[i]!.startFrame - Math.floor(start * 30 + 1e-9)) <= 1); }
+    for (const [i, word] of words.entries()) { start = Math.max(start, word.start); const cue = cues.find(cue => cue.parts.some(part => part.wordIndex === i) && cue.spokenWordIndex >= i)!; assert.ok(Math.abs(cue.startFrame - Math.floor(start * 30 + 1e-9)) <= 1); }
   });
 });
 
@@ -635,5 +635,54 @@ test('20: abort after writing cleans up and retry owns exactly its output files'
       await prepareCaptions(plan, source, fresh, new AbortController().signal);
       assert.deepEqual((await readdir(directory)).sort(), (await readdir(fresh)).sort());
     });
+  });
+});
+
+test('emoji are dropped (no emoji font in production) without failing the clip', async () => {
+  for (const style of captionStyleNames) await sampleCaption(['Love', '🇮🇳', 'my', '👨‍👩‍👧', 'team👩‍💻', '❤️', '1️⃣'], style, async ({ pages }) => {
+    assert.equal(pages.flatMap(page => page.lines).join(' ').replace(/\s+/gu, ' '), 'Love my team 1');
+  });
+});
+
+test('hostile word text caps combining marks and removes lone surrogates', async () => {
+  for (const style of captionStyleNames) await sampleCaption(['b\uDFFFc', 'Z' + '\u0301'.repeat(199)], style, async ({ pages }) => {
+    assert.equal(pages.flatMap(page => page.lines).join(' '), 'bc Z' + '\u0301'.repeat(8));
+  });
+});
+
+test('no-space box padding preserves every solid neighbouring glyph pixel', async () => {
+  for (const tokens of [['你好', '世界', '今天'], ['今日', '日本', '明日'], ['ภาษา', 'ไทย', 'ดี']]) await withDirectory(async directory => {
+    const words = tokens.map((text, i) => ({ text, start: i, end: i + 1 }));
+    await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 3 }], edit: { captionStyle: 'box', cuts: [], phrases: [{ from: 0, to: 2, keyword: 1, punchIn: false }] } }, { text: tokens.join(''), words }, directory, new AbortController().signal, undefined, { fonts: ['Noto Sans'] });
+    const before = await sharp(await cueImage(directory, 0)).raw().toBuffer();
+    const after = await sharp(await cueImage(directory, 2)).raw().toBuffer();
+    for (let i = 0; i < before.length; i += 4) if (before.subarray(i, i + 4).equals(Buffer.from([255, 255, 255, 255]))) assert.deepEqual(after.subarray(i, i + 4), before.subarray(i, i + 4));
+    // Both neighbours are white after the keyword; their solid pixels must be outside the box's x bounds.
+    const box = await solidMask(await cueImage(directory, 2), [255, 212, 0]);
+    assert.ok(box.width > 24);
+    const { data, info } = await sharp(await cueImage(directory, 2)).raw().toBuffer({ resolveWithObject: true });
+    const yellowXs: number[] = [], whiteXs: number[] = [];
+    for (let i = 0; i < data.length; i += 4) if (data[i + 3] === 255 && data[i] === 255) {
+      if (data[i + 1] === 212 && data[i + 2] === 0) yellowXs.push(i / 4 % info.width);
+      if (data[i + 1] === 255 && data[i + 2] === 255) whiteXs.push(i / 4 % info.width);
+    }
+    assert.ok(whiteXs.every(x => x < Math.min(...yellowXs) || x > Math.max(...yellowXs)));
+  });
+});
+
+test('standalone en and em dashes have normal spaces on both sides', async () => {
+  for (const dash of ['—', '–']) await sampleCaption(['paused', dash, 'then'], 'line', async ({ pages }) => {
+    assert.deepEqual(pages[0]!.lines, [`paused ${dash} then`]);
+  });
+});
+
+test('clustered and reversed word starts light together without one-frame highlights', async () => {
+  for (const starts of [[0, 0, 0], [0, 0.01, 0.02], [0.2, 0.1, 0]]) await withDirectory(async directory => {
+    const words = starts.map((start, i) => ({ text: `word${i}`, start, end: i === 2 ? 1 : start + 0.1 }));
+    const { cues } = await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 2 }], edit: { cuts: [], phrases: [{ from: 0, to: 2, keyword: 1, punchIn: false }] } }, { text: '', words }, directory, new AbortController().signal);
+    assert.equal(cues.length, 1);
+    assert.equal(cues[0]!.spokenWordIndex, 2);
+    assert.equal(cues[0]!.keywordWordIndex, 1);
+    assert.ok(cues[0]!.endFrame - cues[0]!.startFrame >= 2);
   });
 });

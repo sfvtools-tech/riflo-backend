@@ -121,8 +121,8 @@ test('visual brand palette enforces WCAG contrast on captions and 60/30/10 carou
   assert.equal(resolveCaptionColour(undefined), '#FFD400');
   // Bright amber accent passes contrast >= 4.5 against dark shadow
   assert.equal(resolveCaptionColour({ colours: ['#0f172a', '#f8fafc', '#f59e0b'] }), '#f59e0b');
-  // Dark royal blue accent fails >= 4.5 against black -> falls back to bright secondary
-  assert.equal(resolveCaptionColour({ colours: ['#0f172a', '#f8fafc', '#1d4ed8'] }), '#f8fafc');
+  // Dark royal blue fails text contrast; a near-white secondary is not an accent.
+  assert.equal(resolveCaptionColour({ colours: ['#0f172a', '#f8fafc', '#1d4ed8'] }), '#FFD400');
   // All-dark palette -> falls back to yellow
   assert.equal(resolveCaptionColour({ colours: ['#0f172a', '#1e293b', '#1d4ed8'] }), '#FFD400');
 
@@ -282,5 +282,16 @@ test('brand fonts clean up staged .tmp files on rename failure, verify TTF magic
     assert.deepEqual(fromMemory, fakeTtf);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('caption accents skip neutral colours and choose contrasting text or brand-filled boxes', () => {
+  for (const neutral of ['#FFFFFF', '#808080', '#000000']) {
+    assert.equal(resolveCaptionColour({ colours: [neutral, neutral, neutral, '#FF6B00'] }), '#FF6B00');
+    assert.equal(resolveCaptionColour({ colours: [neutral] }), '#FFD400');
+  }
+  for (const colour of ['#E10600', '#6A0DAD', '#1A237E', '#FFFF00']) {
+    assert.equal(resolveCaptionColour({ colours: [colour] }, true), colour);
+    assert.equal(resolveCaptionColour({ colours: [colour] }), contrastRatio(colour, '#000000') >= 4.5 ? colour : '#FFD400');
   }
 });

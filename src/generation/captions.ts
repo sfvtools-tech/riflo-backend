@@ -53,21 +53,28 @@ export function segmentFrameCount(segment: RenderSegment) {
 }
 
 // Manually wrapped lines stay crisp; only oversized single words shrink to fit.
-async function lineImage(text: string, style: CaptionStyle, encodePng = true) {
-  const image = sharp({
-    limitInputPixels: 4_000_000,
-    text: {
-      text: `<span foreground="${style.colour}">${text}</span>`,
-      font: `${style.font} Bold ${style.size ?? 48}`,
-      ...(style.fontfile ? { fontfile: style.fontfile } : {}),
-      dpi: 72,
-      rgba: true,
-      wrap: 'none',
-      align: 'centre',
-      spacing: 4,
-    },
-  }).timeout({ seconds: 2 });
-  return (encodePng ? image.png() : image.raw()).toBuffer({ resolveWithObject: true });
+// Production installs no emoji font (Noto text + CJK only), so emoji would render as empty boxes: drop them.
+// ©, ®, ™ stay (no emoji presentation unless followed by U+FE0F).
+const captionEmoji = /(?:\p{Emoji_Presentation}|\p{Regional_Indicator}|\p{Extended_Pictographic}\ufe0f)(?:\p{Emoji_Modifier}|\ufe0f|\u200d(?:\p{Extended_Pictographic}\ufe0f?|\p{Emoji_Presentation}))*|\ufe0f?\u20e3/gu;
+async function lineImage(text: string, style: CaptionStyle, encodePng = true): Promise<{ data: Buffer; info: { width: number; height: number } }> {
+  try {
+    const image = sharp({
+      limitInputPixels: 4_000_000,
+      text: {
+        text: `<span foreground="${style.colour}">${text}</span>`,
+        font: `${style.font} Bold ${style.size ?? 48}`,
+        ...(style.fontfile ? { fontfile: style.fontfile } : {}),
+        dpi: 72,
+        rgba: true,
+        wrap: 'none',
+        align: 'centre',
+        spacing: 4,
+      },
+    }).timeout({ seconds: 2 });
+    return await (encodePng ? image.png() : image.raw()).toBuffer({ resolveWithObject: true });
+  } catch (error) {
+    return fail('text_render_failed');
+  }
 }
 
 type CaptionPart = { text: string; prefix: string; startFrame: number; endFrame: number; keyword: boolean; wordIndex: number };
@@ -96,17 +103,16 @@ type RenderStyle = { spec: CaptionStyleSpec; text: CaptionStyle; keywordFont: Re
 // One builder for drawing, measuring and word masks. A soft break preserves the bidi paragraph.
 function wordsMarkup(cue: StyledCue, style: RenderStyle, parts = cue.parts, mask = false) {
   const { spec, accent } = style;
-  const ink = contrastRatio(accent, '#111111') >= contrastRatio(accent, '#ffffff') ? '#111111' : '#ffffff';
+  const ink = contrastRatio(accent, '#000000') >= contrastRatio(accent, '#ffffff') ? '#000000' : '#ffffff';
   return parts.map((part, index) => {
+    // Upcoming words are invisible (alpha 1/65536) but keep their space: words reveal one by one with no layout shift.
     const spoken = part.wordIndex <= cue.spokenWordIndex;
-    const colour = mask || !part.keyword ? '#ffffff'
-      : spec.keywordBackground ? (spoken ? ink : '#ffffff') : accent;
-    const alpha = mask ? (part.keyword ? '100%' : '1') : spoken ? '100%' : '45%';
+    const colour = mask || !spoken ? '#ffffff' : !part.keyword ? '#ffffff' : spec.keywordBackground ? ink : accent;
     const { text, prefix } = part;
     const gap = prefix !== '\u2028' && (part.keyword || parts[index - 1]?.keyword) ? spec.keywordBackground?.wordGap ?? 0 : 0;
-    const spacing = prefix ? gap ? `<span letter_spacing="${gap}">${escapePangoText(prefix)}</span>` : escapePangoText(prefix) : '';
+    const spacing = !prefix && index > 0 && gap ? `<span letter_spacing="${spec.keywordBackground!.padX * 2 * 1024}">&#x200B;</span>` : prefix ? gap ? `<span letter_spacing="${gap}">${escapePangoText(prefix)}</span>` : escapePangoText(prefix) : '';
     const typography = part.keyword ? ` size="${spec.keywordSize * 1024}"` : '';
-    const content = `<span${typography} foreground="${colour}" alpha="${alpha}">${escapePangoText(text)}</span>`;
+    const content = `<span${typography} foreground="${colour}"${mask ? ` alpha="${part.keyword ? '100%' : '1'}"` : spoken ? '' : ' alpha="1"'}>${escapePangoText(text)}</span>`;
     return spacing + (part.keyword && spec.keywordItalic ? `<i>${content}</i>` : content);
   }).join('');
 }
@@ -137,9 +143,9 @@ async function renderContent(cue: StyledCue, style: RenderStyle) {
     const lead = leadParts.map((part, index) => ({ ...part, text: part.text.toUpperCase(), prefix: index ? wordSeparator(leadParts.slice(0, index).map(part => part.text).join(''), part.text, ' ') : '' }));
     const tracking = lead.every(part => /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}0-9\p{M}\p{P}\p{Z}\p{S}]*$/u.test(part.text)) ? stackTypography.leadSpacing : 0;
     const leadImage = lead.length ? await fitImage(await lineImage(`<span letter_spacing="${tracking}">${wordsMarkup(cue, style, lead)}</span>`, { ...style.text, size: stackTypography.leadSize }), captionLayout.maxLineWidth, stackTypography.leadHeight) : undefined;
-    // The big keyword drops closing , ; : . … (keeps ? !); brand spellings (iPhone, riflo.app) are not recapitalised.
-    const bare = keywordWithPunctuation.replace(/[,;:.…。，；：]+$/u, '') || keywordWithPunctuation;
-    const keywordText = /[./?]/u.test(bare.replace(/[?!]+$/u, "")) || /\p{Lu}/u.test(bare.slice(1)) ? bare : bare.replace(/\p{L}/u, letter => letter.toUpperCase());
+    // Keep ellipses and expressive punctuation; strip only closing commas, colons and a single period.
+    const bare = keywordWithPunctuation.replace(/[,;:，；：]+$/u, '').replace(/(?<![.。])[.。]$/u, '') || keywordWithPunctuation;
+    const keywordText = /[./?]/u.test(bare.replace(/[?!.…。]+$/u, "")) || /\p{Lu}/u.test(bare.slice(1)) ? bare : bare.replace(/\p{L}/u, letter => letter.toUpperCase());
     const keyImage = await fitImage(await lineImage(wordsMarkup(cue, style, [{ ...keyword, text: keywordText, prefix: '' }]), { ...style.keywordFont, colour: style.accent, size: spec.keywordSize }), captionLayout.maxLineWidth, stackTypography.keywordHeight);
     const height = (leadImage ? leadImage.info.height + stackTypography.gap : 0) + keyImage.info.height;
     const width = Math.max(leadImage?.info.width ?? 0, keyImage.info.width);
@@ -192,8 +198,8 @@ async function renderCaptionOverlay(rendered: { data: Buffer; info: { width: num
 }
 
 const visibleText = (text: string) => /[^\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}]/u.test(text) ? text : '';
-const attachedPunctuation = (text: string) => /^[,.;:!?。，！？；：…—]+$/u.test(text);
-const wordSeparator = (previous: string, current: string, separator: string) => attachedPunctuation(current) ? '' : captionWordSeparator(previous.replace(/\p{P}+$/u, ''), current, separator);
+const attachedPunctuation = (text: string) => /^[,.;:!?。，！？；：…]+$/u.test(text);
+const wordSeparator = (previous: string, current: string, separator: string) => /^[—–]$/u.test(current) || /[—–]$/u.test(previous) ? ' ' : attachedPunctuation(current) ? '' : captionWordSeparator(previous.replace(/\p{P}+$/u, ''), current, separator);
 const minimumPageFrames = 12;
 const defaultPhrase = { words: 4, seconds: 1.6, pause: 0.3 };
 async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resolved: RenderSegment[], style: RenderStyle, check: () => void) {
@@ -239,8 +245,8 @@ async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resol
       const editIndex = plan.edit?.phrases.findIndex(({ from, to }) => wordIndex >= from && wordIndex <= to);
       // Tightening can fall back to the original selection; cut words have no caption page.
       if (editIndex === -1) continue;
-      const text = word.text.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f]/gu, '').replace(/\s+/gu, ' ').trim();
-      if (text.length > transcriptLimits.maxWordCharacters || !text.isWellFormed()) fail('invalid_word_text');
+      const text = word.text.replace(/\p{Cs}/gu, '').replace(captionEmoji, '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f]/gu, '').replace(/\p{M}{9,}/gu, marks => [...marks].slice(0, 8).join('')).replace(/\s+/gu, ' ').trim();
+      if (text.length > transcriptLimits.maxWordCharacters) fail('invalid_word_text');
       wordsUsed++; charactersUsed += text.length;
       if (wordsUsed > captionLimits.words || charactersUsed > captionLimits.characters) fail('text_limit_exceeded');
       const timing = timedWords[wordIndex]!;
@@ -341,29 +347,21 @@ async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resol
     }
     await flush();
   }
-  for (let index = 1; index < phrases.length; index++) {
-    const previous = phrases[index - 1]!, cue = phrases[index]!;
-    if (cue.startFrame <= previous.startFrame && previous.startFrame + 1 < cue.endFrame) {
-      cue.startFrame = previous.startFrame + 1;
-      previous.endFrame = cue.startFrame;
-    }
+  // Coalesce sub-frame starts on a page: all those words light together, without one-frame flashes.
+  for (const cue of phrases) {
+    const previous = cues.at(-1);
+    if (previous && previous.page === cue.page && cue.startFrame - previous.startFrame < 2) {
+      previous.endFrame = Math.max(previous.endFrame, cue.endFrame);
+      previous.spokenWordIndex = cue.spokenWordIndex;
+      if (cue.keywordWordIndex !== undefined) previous.keywordWordIndex = cue.keywordWordIndex;
+    } else cues.push({ ...cue });
   }
-  // Overlapping ASR ranges share their available frames, in order, rather than hiding a word.
-  for (let index = 0; index < phrases.length;) {
-    let next = index + 1;
-    let endFrame = phrases[index]!.endFrame;
-    while (next < phrases.length && phrases[next]!.startFrame < endFrame) { endFrame = Math.max(endFrame, phrases[next]!.endFrame); next++; }
-    const startFrame = phrases[index]!.startFrame;
-    const count = next - index;
-    if (endFrame - startFrame < count) fail('overlapping_phrases_overflow');
-    for (let position = 0; position < count; position++) {
-      cues.push({
-        ...phrases[index + position]!,
-        startFrame: startFrame + Math.floor((endFrame - startFrame) * position / count),
-        endFrame: startFrame + Math.floor((endFrame - startFrame) * (position + 1) / count),
-      });
-    }
-    index = next;
+  // Separate pages borrow two frames from the following hold when starts collide, where available.
+  for (let index = 0; index < cues.length; index++) {
+    const cue = cues[index]!;
+    cue.startFrame = Math.min(frameOffset - 1, Math.max(cue.startFrame, index && cue.startFrame <= cues[index - 1]!.startFrame ? cues[index - 1]!.startFrame + 2 : 0));
+    if (index) cues[index - 1]!.endFrame = Math.min(cues[index - 1]!.endFrame, cue.startFrame);
+    cue.endFrame = Math.max(cue.startFrame + 1, cue.endFrame);
   }
   if (!cues.length) fail('no_cues');
   let pageStart = 0;
@@ -516,11 +514,10 @@ export async function prepareCaptions(
   const spec: CaptionStyleSpec = captionStyles[plan.edit?.captionStyle ?? captionStyleNames[0]];
   const font = await resolveBrandFont(brand?.fonts?.[0], { bold: true, signal });
   const keywordFont = spec.keywordFont ? await resolveBrandFont(brand?.fonts?.[0] ?? spec.keywordFont, { bold: true, signal }) : font;
-  const accent = resolveCaptionColour(brand);
+  const accent = resolveCaptionColour(brand, !!spec.keywordBackground);
   const style: RenderStyle = { spec, text: { ...font, colour: '#ffffff' }, keywordFont, accent };
   const deadline = now() + captionLimits.preparationMilliseconds;
   const check = () => { signal.throwIfAborted(); if (now() > deadline) fail('preparation_timeout'); };
-  const { cues, frameOffset } = await layoutCues(plan, transcript, renderSegments ?? plan.segments, style, check);
   const written: string[] = [];
   const saveFile = async (name: string, bytes: Buffer | string) => {
     const path = join(directory, name);
@@ -528,9 +525,13 @@ export async function prepareCaptions(
     written.push(path);
     try { await file.writeFile(bytes, { signal }); } finally { await file.close(); }
   };
-  try { return await writeCaptionStream(cues, frameOffset, style, directory, check, saveFile); }
+  try {
+    const { cues, frameOffset } = await layoutCues(plan, transcript, renderSegments ?? plan.segments, style, check);
+    return await writeCaptionStream(cues, frameOffset, style, directory, check, saveFile);
+  }
   catch (error) {
     await Promise.all(written.map(path => rm(path, { force: true })));
-    throw error;
+    if (error instanceof GenerationError || signal.aborted || (error instanceof Error && 'code' in error)) throw error;
+    return fail('render_failed');
   }
 }
