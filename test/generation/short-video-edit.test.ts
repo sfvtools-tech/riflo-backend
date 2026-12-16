@@ -61,11 +61,11 @@ test('edit rejects null and nonobject entries', () => {
   for (const value of [null, [], { cuts: [null], phrases: [] }, { cuts: [], phrases: [null] }]) assert.throws(() => validateShortVideoEdit(value, transcript, segments), { code: 'invalid_generated_output' });
 });
 
-test('keyword uniqueness ignores case and punctuation', () => {
+test('meaningful keywords may repeat across phrases', () => {
   const source = structuredClone(transcript);
   source.words[6]!.text = 'Price!';
   source.words[25]!.text = '“price”';
-  assert.throws(() => validateShortVideoEdit(edit(), source, segments), /keyword word must not be used twice/);
+  assert.deepEqual(validateShortVideoEdit(edit(), source, segments).phrases, edit().phrases);
 });
 
 test('kept duration sums contiguous runs, excluding removed words and gaps between segments', () => {

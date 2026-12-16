@@ -1,3 +1,4 @@
+import { maxShots } from './face.js';
 import { shortVideoSentences, transcriptWordSeparators, type VideoSentenceRow } from './short-video-source.js';
 /// <reference lib="es2024.string" />
 import twitterText from 'twitter-text';
@@ -256,7 +257,6 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
   const selected = new Set(ranges.flatMap(([first, last]) => Array.from({ length: last - first + 1 }, (_, index) => first + index)));
   const cutWords = new Set<number>();
   const covered = new Set<number>();
-  const keywords = new Set<string>();
   const range = (item: Record<string, unknown>, previous: number) => {
     const { from, to } = item;
     if (typeof from !== 'number' || typeof to !== 'number' || !Number.isInteger(from) || !Number.isInteger(to) || from > to || from <= previous || !ranges.some(([first, last]) => first >= 0 && from >= first && to <= last)) throw fail('Edit ranges must be sorted, non-overlapping and inside one selected segment.');
@@ -287,8 +287,6 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
     const keyword = transcript.words[item.keyword]!.text.toLowerCase().replace(/\p{P}/gu, '');
     if (!keyword) throw fail('A keyword must be a word, not punctuation.');
     if (!/[^\p{C}\p{Z}\p{M}\p{Default_Ignorable_Code_Point}]/u.test(keyword)) throw fail('A keyword must contain visible text.');
-    if (keywords.has(keyword)) throw fail('A keyword word must not be used twice.');
-    keywords.add(keyword);
     return { from, to, keyword: item.keyword, punchIn: item.punchIn };
   });
   if (covered.size !== selected.size - cutWords.size) throw fail('Caption phrases must cover every kept word exactly once.');
@@ -374,7 +372,16 @@ export function validateTranscript(value: unknown, durationSeconds: number): Tra
     if (!Number.isFinite(word.start) || !Number.isFinite(word.end) || word.start < previousStart || word.end < word.start || word.start < 0 || word.end > durationSeconds + 1) throw invalid('The transcript timing is invalid.', { reason: 'invalid_timestamps', field: 'wordTiming', index }, 'invalid_transcript');
     previousStart = word.start;
   }
-  const result = { text: transcript.text.trim(), words: transcript.words.map(({ text, start, end }) => ({ text, start, end })) };
+  const result: Transcript = { text: transcript.text.trim(), words: transcript.words.map(({ text, start, end }) => ({ text, start, end })) };
+  if (transcript.shots !== undefined) {
+    let previousEnd = 0;
+    if (!Array.isArray(transcript.shots) || !transcript.shots.length || transcript.shots.length > maxShots) throw invalid('Invalid shot map.', { reason: 'item_count', field: 'shots' }, 'invalid_transcript');
+    result.shots = transcript.shots.map(shot => {
+      if (!shot || !Number.isFinite(shot.start) || !Number.isFinite(shot.end) || shot.start < previousEnd || shot.start < 0 || shot.end <= shot.start || shot.end > durationSeconds || (shot.face !== null && (!shot.face || ['cx', 'cy', 'width', 'height'].some(key => { const n = shot.face![key as keyof typeof shot.face]; return !Number.isFinite(n) || n < 0 || n > 1; }) || shot.face.width <= 0 || shot.face.height <= 0))) throw invalid('Invalid shot map.', { reason: 'invalid_timestamps', field: 'shots' }, 'invalid_transcript');
+      previousEnd = shot.end;
+      return { start: shot.start, end: shot.end, face: shot.face === null ? null : { cx: shot.face.cx, cy: shot.face.cy, width: shot.face.width, height: shot.face.height } };
+    });
+  }
   const bytes = Buffer.byteLength(JSON.stringify(result));
   if (bytes > transcriptLimits.maxJsonBytes) throw invalid('The transcript exceeds the supported size.', { reason: 'byte_limit', field: 'transcript', actual: bytes, limit: transcriptLimits.maxJsonBytes }, 'invalid_transcript');
   return result;

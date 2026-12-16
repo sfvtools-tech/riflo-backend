@@ -39,7 +39,8 @@ export type SuggestedMoment = {
   startSeconds: number;
   endSeconds: number;
 };
-export type Transcript = { text: string; words: Array<{ text: string; start: number; end: number }>; moments?: SuggestedMoment[] };
+export type Shot = { start: number; end: number; face: { cx: number; cy: number; width: number; height: number } | null };
+export type Transcript = { text: string; words: Array<{ text: string; start: number; end: number }>; moments?: SuggestedMoment[]; shots?: Shot[] };
 export type GenerationUsage = {
   inputTokens: number | null; outputTokens: number | null; nonCachedInputTokens: number | null;
   cacheReadTokens: number | null; cacheWriteTokens: number | null; seconds: number | null;

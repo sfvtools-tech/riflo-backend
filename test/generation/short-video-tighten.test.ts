@@ -28,11 +28,11 @@ test('cuts split kept runs, preserve global indices across original segments, an
   }
 });
 
-test('gaps at or above 0.7 split; smaller gaps remain, including plans without edit', () => {
+test('gaps at or above 0.5 split; smaller gaps remain, including plans without edit', () => {
   const input: ShortVideoContent = { status: 'ok', segments: [segment(0, 23)] };
-  const transcript = source([0, 5], [5.699, 10], [10.7, 15], [18, 23]);
+  const transcript = source([0, 5], [5.499, 10], [10.5, 15], [18, 23]);
   assert.deepEqual(tightenShortVideoPlan(input, transcript), {
-    status: 'ok', segments: [segment(0, 10), segment(10.7, 15), segment(18, 23)],
+    status: 'ok', segments: [segment(0, 10), segment(10.5, 15), segment(18, 23)],
   });
 });
 
@@ -62,7 +62,7 @@ test('cap retains largest gaps while mandatory cuts and original segment boundar
   let start = 0;
   for (let index = 0; index < 28; index++) {
     times.push([start, start + 1]);
-    start += 1 + 0.7 + index / 100;
+    start += 1 + 0.5 + index / 100;
   }
   const transcript = source(...times);
   const input = { ...plan(times[27]![1], [10]), segments: [segment(0, times[13]![1]), segment(times[14]![0], times[27]![1])] };

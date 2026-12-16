@@ -9,7 +9,7 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { APICallError, generateText, jsonSchema, NoObjectGeneratedError, Output, type ModelMessage } from 'ai';
 import { isRecord } from '../shared/id.js';
 import { safeWorkerCode, workerEvent } from '../worker-health.js';
-import { GenerationError, unknownUsage, type GenerationProviders, type GenerationUsage, type GenerationValue, type RateSnapshot } from './service.js';
+import { GenerationError, unknownUsage, type GenerationProviders, type GenerationUsage, type GenerationValue, type RateSnapshot, type Shot } from './service.js';
 import { anthropicDefaults, captionStyleNames, carouselLimits, carouselTextLimits, knownAnthropicModels, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, type GenerationConfig } from './config.js';
 import { threadControls } from './controls.js';
 import { eligibleTranscript, findAvoidedPhrase, shortVideoWordRanges, validateShortVideoEdit, shortVideoBoundaries, prepareProviderShortVideoSelection, validateCarousel, validateLongForm, validateShortPost, validateSuggestedMoments, validateXThread, validateTranscript } from './validation.js';
@@ -17,7 +17,7 @@ import { safeValidationIssue } from './diagnostics.js';
 import { buildShortPostPrompt, buildXThreadPrompt, shortPostPromptVersion, xThreadPromptVersion } from './prompts/short-posts.js';
 import { buildLongFormPrompt, longFormPromptVersion } from './prompts/long-form.js';
 import { buildCarouselPrompt, carouselPromptVersion } from './prompts/carousel.js';
-import { buildShortVideoEditMessage, buildShortVideoPrompt, shortVideoPromptVersion } from './prompts/short-video.js';
+import { buildVisualRanges, buildShortVideoEditMessage, buildShortVideoPrompt, shortVideoPromptVersion } from './prompts/short-video.js';
 import { buildMomentsPrompt, momentsPromptVersion } from './prompts/moments.js';
 import type { Project } from '../projects/service.js';
 import { isTransientStorageReadError } from '../storage/read.js';
@@ -154,7 +154,7 @@ async function boundedJson(response: Response, signal: AbortSignal) {
 
 export function createGenerationProviders({ config, audio, request = fetch, now = Date.now }: {
   config: GenerationConfig;
-  audio: (project: Project, signal: AbortSignal, localSource?: string) => Promise<{ path: string; cleanup: () => Promise<void> }>;
+  audio: (project: Project, signal: AbortSignal, localSource?: string) => Promise<{ path: string; shots?: Shot[]; cleanup: () => Promise<void> }>;
   request?: typeof fetch;
   now?: () => number;
 }): GenerationProviders {
@@ -197,7 +197,11 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
           const results = isRecord(body.results) ? body.results : undefined;
           const firstChannel = Array.isArray(results?.channels) && isRecord(results.channels[0]) ? results.channels[0] : undefined;
           const alternative = Array.isArray(firstChannel?.alternatives) && isRecord(firstChannel.alternatives[0]) ? firstChannel.alternatives[0] : undefined;
-          const transcript = validateTranscript({ text: alternative?.transcript, words: Array.isArray(alternative?.words) ? alternative.words.map((word: unknown) => isRecord(word) ? { text: word.punctuated_word ?? word.word, start: word.start, end: word.end } : null) : null }, project.source.durationSeconds!);
+          let transcript = validateTranscript({ text: alternative?.transcript, words: Array.isArray(alternative?.words) ? alternative.words.map((word: unknown) => isRecord(word) ? { text: word.punctuated_word ?? word.word, start: word.start, end: word.end } : null) : null }, project.source.durationSeconds!);
+          if (file.shots) {
+            try { transcript = validateTranscript({ ...transcript, shots: file.shots }, project.source.durationSeconds!); }
+            catch (error) { workerEvent('transcription.shots_skipped', { code: safeWorkerCode(error) }, 'warn'); }
+          }
           return { value: transcript, usage, provider: 'deepgram', model: config.transcriptionModel, promptVersion: null, rates: snapshot };
         } catch (error) {
           if (error instanceof GenerationError) error.usage = usage;
@@ -469,7 +473,9 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
       const hasHistory = history.previous_outputs.length > 0;
       const promptVersion = basePromptVersion + (controls ? '+controls-v1' : '') + (writingBrand ? '+brand-v1' : '') + (videoAudience ? '+niche-v1' : '') + (hasHistory ? '+history-v1' : '');
       const systemOptions = sourceControlPrompt + brandPrompt(writingBrand) + audienceContextPrompt(videoAudience) + (hasHistory ? threadSettings ? threadHistoryInstructions : priorOutputInstructions : '');
+      const offCameraSeconds = isVideo ? transcript.shots?.filter(shot => !shot.face && shot.end - shot.start >= 1.5).map(shot => [shot.start, shot.end]) : undefined;
       const requestContext: Record<string, unknown> = {
+        ...(offCameraSeconds?.length ? { offCameraSeconds } : {}),
         ...(controls?.focus ? { request_focus: controls.focus } : {}),
         ...(controls?.sourceWindow ? { source_window: controls.sourceWindow, correction_context: transcript.text } : {}),
         ...(writingBrand ? { writing_preferences: writingBrand } : {}),
@@ -502,7 +508,7 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
           signal.throwIfAborted();
           const segments = shortVideoWordRanges(transcript, value.segments);
           const words = segments.flatMap(([first, last]) => transcript.words.slice(first, last + 1).map((word, index) => [first + index, word.text]));
-          messages.push(...responseMessages, { role: 'user', content: `${tagged('transcript', { words, segments })}\n\n${captionBrand ? `${tagged('caption_brand', captionBrand)}\n\n` : ''}${buildShortVideoEditMessage(Boolean(captionBrand))}` });
+          messages.push(...responseMessages, { role: 'user', content: `${tagged('transcript', { words, segments })}\n\n${captionBrand ? `${tagged('caption_brand', captionBrand)}\n\n` : ''}${transcript.shots ? `${tagged('visual', { ranges: buildVisualRanges(transcript, segments) })}\n\n` : ''}${buildShortVideoEditMessage(Boolean(captionBrand), Boolean(transcript.shots))}` });
           const editSchema = jsonSchema<Record<string, unknown>>({
             type: 'object', additionalProperties: false, required: ['captionStyle', 'cuts', 'phrases'],
             properties: {

@@ -14,4 +14,4 @@ A small uppercase lead-in above a large italic keyword. Suits reflective, premiu
 Words appear one at a time as they are spoken, and a rounded accent background appears behind the keyword. Suits energetic, punchy delivery, direct advice and playful emphasis.
 
 # Choosing the keyword
-Choose the word the speaker stresses, or the punchline noun or verb that carries the thought. In accent captions this word becomes large, so it must earn attention on its own. Never choose function words, possessives or pronouns. Never use the same keyword twice. Keep every spoken word captioned; do not invent replacement copy.
+Choose the word the speaker stresses, or the punchline noun or verb that carries the thought. In accent captions this word becomes large, so it must earn attention on its own. Never choose function words, possessives or pronouns. Avoid the same keyword in adjacent phrases. Keep every spoken word captioned; do not invent replacement copy.

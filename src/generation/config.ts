@@ -119,7 +119,7 @@ export const shortVideoLimits = {
   minSeconds: 10,
   maxSeconds: videoDurations[videoDurations.length - 1] as number,
   maxSegments: 3,
-  tightenGapSeconds: 0.7,
+  tightenGapSeconds: 0.5,
   maxRenderSegments: 24,
   durationChoices: ['auto', ...videoDurations] as const,
   width: 1080,
@@ -129,7 +129,8 @@ export const shortVideoLimits = {
   minCutPaddingSeconds: 2 / videoFps,
   maxCutPaddingSeconds: 4 / videoFps,
   crossfadeSeconds: 2 / videoFps,
-  punchInScale: 1.12,
+  // ponytail: calibration-knob: chosen because the user liked it on the Riverside test, not a research constant.
+  punchInScale: 1.20,
   jlCutSeconds: 5 / videoFps,
 } as const;
 

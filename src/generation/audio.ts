@@ -1,3 +1,5 @@
+import { detectShots } from './face.js';
+import { decodedMediaLimitsFromEnvironment } from '../projects/adapters.js';
 import { acquireSourceScratch, SourceImportError } from '../projects/source.js';
 import { isTransientStorageReadError } from '../storage/read.js';
 import { createWriteStream } from 'node:fs';
@@ -77,7 +79,8 @@ export function createAudioExtractor({ readSource, ffmpegPath }: { readSource: (
       const audioBytes = (await stat(audio)).size;
       if (audioBytes <= 0 || audioBytes > maxAudioBytes) throw new Error('Audio exceeds its bound.');
       workerTrace('audio.measured', { projectId: project.id, sourceBytes: scratch.bytes, audioBytes });
-      return { path: audio, cleanup: scratch.cleanup };
+      const shots = await detectShots(scratch.source, scratch.directory, ffmpegPath, project.source?.durationSeconds ?? 0, decodedMediaLimitsFromEnvironment().maxPixels, signal);
+      return { path: audio, cleanup: scratch.cleanup, ...(shots ? { shots } : {}) };
     } catch (error) {
       await scratch?.cleanup();
       rethrowScratchMediaError(error, signal, { code: signal.aborted ? 'generation_interrupted' : 'audio_extraction_failed', message: 'The source audio could not be prepared.', retryKilled: true });

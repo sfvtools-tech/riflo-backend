@@ -71,13 +71,14 @@ test('native captions follow padded fractional joins, stay inside safe zones, pr
     assert.ok(await maskAgreement(firstWord, captionImages[0]!) > 0.85);
     assert.ok(await maskAgreement(secondWord, captionImages[1]!) > 0.85);
     assert.ok(await maskAgreement(finalWord, captionImages.at(-1)!) > 0.85);
+    // The blue source fills portrait; red/green channels detect any caption pixels.
     // Bottom 25% platform UI danger zone (y=1440..1920) stays completely clear of captions.
     const bottomDangerZone = await sharp(firstWord).extract({ left: 54, top: 1440, width: 972, height: 240 }).removeAlpha().raw().toBuffer();
-    assert.ok(bottomDangerZone.every(value => value < 20), 'Bottom 25% platform UI zone must stay free of captions.');
+    assert.ok(bottomDangerZone.every((value, index) => index % 3 === 2 || value < 20), 'Bottom 25% platform UI zone must stay free of captions.');
     const gap = await sharp(await frame(paths.on!, 150)).extract({ left: captionLayout.x, top: captionLayout.y, width: captionLayout.width, height: captionLayout.height }).removeAlpha().raw().toBuffer();
-    assert.ok(gap.every(value => value < 20), 'A caption gap must be transparent.');
+    assert.ok(gap.every((value, index) => index % 3 === 2 || value < 20), 'A caption gap must be transparent.');
     const off = await sharp(await frame(paths.off!, 45)).extract({ left: captionLayout.x, top: captionLayout.y, width: captionLayout.width, height: captionLayout.height }).removeAlpha().raw().toBuffer();
-    assert.ok(off.every(value => value < 20), 'Off must not add burned captions.');
+    assert.ok(off.every((value, index) => index % 3 === 2 || value < 20), 'Off must not add burned captions.');
     const audio = [];
     for (const key of ['off', 'on']) {
       const { stdout } = await execute(process.env.FFMPEG_PATH!, ['-v', 'error', '-i', paths[key]!, '-map', '0:a:0', '-f', 's16le', '-acodec', 'pcm_s16le', 'pipe:1'], { encoding: 'buffer', maxBuffer: 4 * 1024 * 1024 });

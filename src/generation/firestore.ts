@@ -486,7 +486,7 @@ export function createGenerationStore(
       const transcript = saved.data() as SavedTranscript | undefined;
       const retention = await readRetentionContext(db, uid, access.data(), [transcript?.retention]);
       if (project.data()?.status === 'deleted' || !project.exists || !liveTranscript(transcript, now, retention)) return null;
-      return { text: transcript.text, words: transcript.words };
+      return validateTranscript(transcript, project.data()!.source.durationSeconds);
     },
     async claim(workerId, now, leaseMilliseconds) {
       for (let page = 0; page < 10; page++) {
