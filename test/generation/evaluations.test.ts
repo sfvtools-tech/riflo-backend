@@ -61,25 +61,26 @@ test('mocked opt-in evaluation uses all real generation contracts and private no
       { status: 'ok', subject: 'Clear handoffs', previewText: 'Assign an owner.', bodyMarkdown: 'Keep one owner until the next person accepts the request.' },
       { status: 'ok', slides: Array.from({ length: 5 }, (_, index) => ({ title: `Step ${index + 1}`, body: 'Keep one owner for each handoff.' })) },
       { status: 'ok', segments: [{ startSeconds: 0, endSeconds: clipEnd }] },
+      { cuts: [], phrases: [] }, // Invalid optional edit still delivers the selection.
     ];
     let calls = 0;
     await runEvaluation({ paid: true, caseId: 'useful-source', output: path }, { env, request: async () => response(outputs[calls++]) });
     const report = JSON.parse(await readFile(path, 'utf8'));
-    assert.equal(calls, 6);
+    assert.equal(calls, 7);
     assert.equal(report.requestCount, 6);
     assert.equal((await stat(path)).mode & 0o777, 0o600);
     for (const result of report.results) {
       assert.equal(result.outcome, 'ok');
       assert.equal(result.model, 'resolved-evaluation-model');
       assert.ok(result.promptVersion);
-      assert.equal(result.usage.inputTokens, 100);
+      assert.equal(result.usage.inputTokens, result.feature === 'short_videos' ? 200 : 100);
       assert.equal(result.deterministicChecks.expectedOutcome, true);
       assert.equal(result.humanReview.status, 'pending');
       assert.ok(Number.isFinite(result.elapsedMilliseconds) && result.elapsedMilliseconds >= 0);
     }
     assert.ok(!(await readFile(path, 'utf8')).includes(env.ANTHROPIC_API_KEY));
     await assert.rejects(runEvaluation({ paid: true, caseId: 'useful-source', output: path }, { env, request: async () => { throw Error('Must not request when report already exists.'); } }), { code: 'EEXIST' });
-    assert.equal(calls, 6);
+    assert.equal(calls, 7);
   });
 });
 

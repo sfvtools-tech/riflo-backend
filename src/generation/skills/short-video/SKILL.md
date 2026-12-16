@@ -32,9 +32,21 @@ IN-POINT, OUT-POINT AND JOINS
 
 - Late in-point: start on the first sentence that states the point plainly. Skip greetings, "so", "yeah", agenda and recap, which lose the viewer before the point. Never start on an unexplained "it", "this", "they" or "number one", because a cold viewer has no referent; if the best line leans on earlier context, start at the nearest sentence that sets it up. Start on another speaker's question only when the answer cannot stand without it.
 - Sharp out-point: end right after the payoff, on a conclusion, punchline or resolved point, ideally one that echoes the opening. Drop wind-down, recap, handoff and the start of the next topic, so the last thing heard is the strongest. Never end before the answer (no cliffhanger).
+- Prefer excerpts where the speaker is on camera; cards, screens and inserts crop badly to portrait.
 - Length follows the story: keep the full setup and payoff, and trim dead sentences at both edges.
 - Reject automatically: callbacks ("as I said earlier"), inside jokes, crew, sponsor or housekeeping talk, visual-dependent moments ("look at this chart"), long setup with tiny payoff, and lines that mislead out of context (a hypothetical sounding like a result, a joke sounding sincere).
 - Multi-excerpt joins, only when editing allows more than one excerpt: prefer fewer, longer excerpts over choppy cuts. Add an excerpt only to drop a tangent, interjection, restart or repeat, or to reach the later sentence that answers what the first excerpt raised.
+
+EDITING THE CLIP
+
+- Cut pre-roll warm-up before the first good sentence so the point starts promptly.
+- For a retake, keep the last clean take of a repeated line. Remove false starts, stutters and self-corrections, or an abandoned sentence that is restated, so the thought flows. Keep meaningful repetition used for emphasis; repeating a point is not automatically a retake.
+- Remove standalone meaningless fillers, but preserve words that carry meaning and qualifications. Leave pauses to the application.
+- Group kept speech into caption-sized phrases, each with one keyword chosen as effects/captions.md describes.
+
+PLANNING EFFECTS
+
+When preparing the edit plan, open effects/punch-in.md before setting punchIn. Open effects/captions.md to choose the caption style and keyword. These references guide judgement; the application applies timing, spacing and rendering limits.
 
 EXAMPLES
 

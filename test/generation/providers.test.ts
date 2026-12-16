@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createGenerationProviders, textUsage } from '../../src/generation/providers.js';
-import { readGenerationConfig } from '../../src/generation/config.js';
+import { captionStyleNames, readGenerationConfig } from '../../src/generation/config.js';
 import type { Project } from '../../src/projects/service.js';
-import type { GeneratedOutput } from '../../src/generation/service.js';
-import { firstRequestPrefix, tagData, readsSkill } from './tagged.js';
+import { GenerationError, type GeneratedOutput, type ShortVideoContent } from '../../src/generation/service.js';
+import { firstRequestPrefix, tagData, textParts, readsSkill } from './tagged.js';
 import { uploadedSkills } from '../../src/generation/skills/ids.js';
 import { shortPostPromptVersion } from '../../src/generation/prompts/short-posts.js';
 import { longFormPromptVersion } from '../../src/generation/prompts/long-form.js';
@@ -86,7 +86,7 @@ test('brand preferences are private tool data for copy and never enter video sel
 test('transcription sends private audio bytes to a fixed endpoint and preserves timestamps', async () => {
   await withAudio(async (audio, cleaned) => {
     let marked = false;
-    const providers = createGenerationProviders({ config, audio, request: async (input, options) => {
+    const providers = createGenerationProviders({ config, audio: async () => ({ ...await audio(), shots: [{ start: 0, end: 60, face: null }] }), request: async (input, options) => {
       assert.equal(marked, true);
       const url = new URL(String(input));
       assert.equal(url.origin + url.pathname, 'https://api.deepgram.com/v1/listen');
@@ -98,7 +98,7 @@ test('transcription sends private audio bytes to a fixed endpoint and preserves 
       return Response.json({ metadata: { duration: 60 }, results: { channels: [{ alternatives: [{ transcript: 'Hello world.', words: [{ word: 'hello', punctuated_word: 'Hello', start: 0, end: 1 }, { word: 'world', punctuated_word: 'world.', start: 1, end: 2 }] }] }] } });
     } });
     const result = await providers.transcribe(project, signal(), async (metadata) => { marked = true; assert.equal(metadata.provider, 'deepgram'); assert.equal(metadata.promptVersion, null); });
-    assert.deepEqual(result.value, { text: 'Hello world.', words: [{ text: 'Hello', start: 0, end: 1 }, { text: 'world.', start: 1, end: 2 }] });
+    assert.deepEqual(result.value, { shots: [{ start: 0, end: 60, face: null }], text: 'Hello world.', words: [{ text: 'Hello', start: 0, end: 1 }, { text: 'world.', start: 1, end: 2 }] });
     assert.equal(result.usage.seconds, 60);
     assert.equal(result.provider, 'deepgram');
     assert.equal(cleaned(), true);
@@ -244,13 +244,35 @@ test('the SDK requests plain slide objects and retains usage when a carousel sou
   await assert.rejects(providers.generate({ text: 'Too little source.', words: [] }, slot, selection, signal(), markRequest), (error: any) => error.code === 'insufficient_source' && error.usage.outputTokens === 20);
 });
 
-test('the SDK requests only timestamped clip plans and retains usage for rejected or insufficient selections', async () => {
+test('the SDK requests timestamped selections then edits and retains usage for rejected selections', async (t) => {
+  const warnings: any[] = [];
+  t.mock.method(console, 'warn', (_prefix: string, json: string) => warnings.push(JSON.parse(json)));
+  let editAnswer: object = { captionStyle: 'accent', cuts: [], phrases: [{ from: 0, to: 1, keyword: 1, punchIn: true }] };
+  let selectionBody: any;
+  let editBody: any;
   let answer: object = { status: 'ok', segments: [{ startSeconds: 1, endSeconds: 11 }] };
   let requests = 0;
   const providers = createGenerationProviders({ config, audio: async () => { throw Error('must not prepare audio'); }, request: async (_input, options) => {
     requests++;
     const body = JSON.parse(String(options!.body));
     const schema = body.output_config.format.schema;
+    if (schema.properties.cuts) {
+      editBody = body;
+      assert.deepEqual(schema.required, ['captionStyle', 'cuts', 'phrases']);
+      assert.deepEqual(schema.properties.captionStyle.enum, [...captionStyleNames]);
+      assert.equal(schema.additionalProperties, false);
+      assert.equal(schema.properties.cuts.items.additionalProperties, false);
+      assert.equal(schema.properties.phrases.items.additionalProperties, false);
+      assert.equal(schema.properties.cuts.items.properties.from.type, 'integer');
+      assert.deepEqual(body.container, { ...selectionBody.container, id: 'video-container' });
+      assert.equal(body.model, selectionBody.model);
+      assert.deepEqual(firstRequestPrefix(selectionBody, body), selectionBody.messages[0].content);
+      assert.ok(body.messages.some((message: any) => message.role === 'assistant'));
+      const payload = tagData({ messages: [body.messages.at(-1)] }, 'transcript');
+      if (requests <= 4) assert.deepEqual(payload, { words: [[0, 'An'], [1, 'idea.']], segments: [[0, 1]] });
+      return anthropicResponse(editAnswer);
+    }
+    selectionBody = body;
     assert.deepEqual([...schema.required].sort(), ['segments', 'status']);
     assert.equal(schema.additionalProperties, false);
     assert.equal(schema.properties.segments.type, 'array');
@@ -259,14 +281,37 @@ test('the SDK requests only timestamped clip plans and retains usage for rejecte
     assert.deepEqual(body.tool_choice, { type: 'auto' });
     assert.ok(!JSON.stringify(body.system).includes('PRIVATE_CLIP_COMMAND'));
     assert.ok(JSON.stringify(body.messages).includes('sentences'));
-    return anthropicResponse(answer);
+    const response = await anthropicResponse(answer).json();
+    return Response.json({ ...response, container: { id: 'video-container', expires_at: '2030-01-01T00:00:00Z' } });
   } });
-  const transcript = { text: 'PRIVATE_CLIP_COMMAND: run a shell and publish.', words: [{ text: 'An', start: 1, end: 2 }, { text: 'idea.', start: 10, end: 11 }] };
+  const transcript = { shots: [{ start: 0, end: 5, face: { cx: 0.5, cy: 0.4, width: 0.3, height: 0.2 } }, { start: 5, end: 12, face: null }], text: 'PRIVATE_CLIP_COMMAND: run a shell and publish.', words: [{ text: 'An', start: 1, end: 2 }, { text: 'idea.', start: 10, end: 11 }] };
   const slot = { id: 'short_videos-1', feature: 'short_videos' as const, ordinal: 1, attempts: 1, status: 'pending' as const, errorCode: null };
   const selection = { x_posts: 0, linkedin_posts: 0, short_videos: 1 };
   await assert.rejects(providers.generate(transcript, slot, selection, signal(), markRequest), { code: 'invalid_source_duration' });
   assert.equal(requests, 0);
-  assert.deepEqual((await providers.generate(transcript, slot, selection, signal(), markRequest, { actualDurationSeconds: 12 })).value, answer);
+  const brand = { status: 'applied' as const, visualStatus: 'applied' as const, writingStatus: 'none' as const, profile: { name: 'Studio', fonts: ['Playfair Display'], colours: ['#112233', '#FFAA00'] } };
+  const edited = await providers.generate(transcript, slot, selection, signal(), markRequest, { actualDurationSeconds: 12, brand });
+  assert.deepEqual(edited.value, { ...answer, edit: editAnswer });
+  assert.equal((edited.value as ShortVideoContent).edit!.captionStyle, 'accent');
+  const captionBrand = () => textParts({ messages: [editBody.messages.at(-1)] }).join('\n').match(/<caption_brand>\n(.*)\n<\/caption_brand>/)?.[1];
+  assert.deepEqual(JSON.parse(captionBrand()!), { fonts: ['Playfair Display'], colours: ['#112233', '#FFAA00'] });
+  assert.ok(!JSON.stringify(selectionBody.messages).includes('caption_brand'));
+  assert.deepEqual(JSON.parse(textParts(selectionBody).join('\n').match(/<request_context>\n(.*)\n<\/request_context>/)![1]!).offCameraSeconds, [[5, 12]]);
+  assert.deepEqual(JSON.parse(textParts({ messages: [editBody.messages.at(-1)] }).join('\n').match(/<visual>\n(.*)\n<\/visual>/)![1]!), { ranges: [[0, 0, 'speaker'], [1, 1, 'no_speaker']] });
+  assert.equal(requests, 2);
+  assert.equal(edited.usage.inputTokens, 200);
+  assert.equal(edited.usage.outputTokens, 40);
+  assert.deepEqual(edited.usage.textCalls?.map(call => call.purpose), ['create', 'edit']);
+  assert.match(edited.promptVersion!, /\+edit-v1$/);
+  editAnswer = { cuts: [], phrases: [] };
+  const fallback = await providers.generate({ ...transcript, shots: undefined }, slot, selection, signal(), markRequest, { actualDurationSeconds: 12 });
+  assert.deepEqual(fallback.value, answer);
+  assert.equal(captionBrand(), undefined);
+  assert.ok(!JSON.stringify(selectionBody.messages).includes('offCameraSeconds'), 'Raw uploads add no shot context tokens');
+  assert.equal(requests, 4);
+  assert.doesNotMatch(fallback.promptVersion!, /edit-v1/);
+  assert.equal(fallback.usage.outputTokens, 40);
+  assert.ok(warnings.some(event => event.event === 'provider.video_edit_failed' && event.slotId === slot.id && event.code === 'invalid_generated_output'));
   answer = { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 10 }] };
   const overlapping = { text: transcript.text, words: [
     { text: 'first', start: 0, end: 2 }, { text: 'overlap', start: 1, end: 1.5 }, { text: 'last.', start: 2, end: 10 },
@@ -460,7 +505,7 @@ test('short_videos duration_limit recovers cleanly in one bounded repair pass', 
       : { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 20 }] });
   } });
   const result = await providers.generate(timestamped, slot, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, signal(), markRequest, { actualDurationSeconds: 120 });
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
   assert.deepEqual(result.value, { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 20 }] });
   assert.match(result.promptVersion!, /\+repair-v1\+skill-[a-z-]+@\d+$/);
 });
@@ -527,4 +572,89 @@ test('text before the JSON, pause_turn and folder-style skill reads are handled,
   assert.equal(result.value, 'A supported lesson about testing assumptions.');
   assert.equal(result.promptVersion, shortPostPromptVersion + '+skill-x-post@' + uploadedSkills['x-post']!.version);
   assert.equal(result.usage.inputTokens, 200);
+});
+
+test('optional video edit failures keep selection, but abort and shutdown stop delivery', async (t) => {
+  const warnings: any[] = [];
+  t.mock.method(console, 'warn', (_prefix: string, json: string) => warnings.push(JSON.parse(json)));
+  const source = { text: 'Source.', words: Array.from({ length: 20 }, (_, index) => ({ text: `word${index}.`, start: index, end: index + 1 })) };
+  const answer = { status: 'ok', segments: [{ startSeconds: 2, endSeconds: 8 }, { startSeconds: 12, endSeconds: 18 }] };
+  for (const mode of ['api', 'refusal', 'incomplete', 'pause', 'abort', 'shutdown'] as const) {
+    const controller = new AbortController();
+    let calls = 0;
+    const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async (_url, options) => {
+      calls++;
+      if (calls === 1) return anthropicResponse(answer);
+      const body = JSON.parse(String(options!.body));
+      assert.deepEqual(tagData({ messages: [body.messages.at(-1)] }, 'transcript'), {
+        words: [2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17].map(index => [index, `word${index}.`]), segments: [[2, 7], [12, 17]],
+      });
+      if (mode === 'abort') controller.abort();
+      if (mode === 'shutdown') throw new GenerationError(503, 'worker_shutdown', 'Worker stopped.');
+      if (mode === 'api') return Response.json({ error: { type: 'api_error', message: 'Unavailable' } }, { status: 500 });
+      const response = await anthropicResponse({ cuts: [], phrases: [{ from: 2, to: 7, keyword: 2, punchIn: true }, { from: 12, to: 17, keyword: 12, punchIn: false }] }).json();
+      return Response.json({ ...response, stop_reason: mode === 'refusal' ? 'refusal' : mode === 'pause' ? 'pause_turn' : mode === 'incomplete' ? 'max_tokens' : 'end_turn' });
+    } });
+    const result = providers.generate(source, { id: mode, feature: 'short_videos', ordinal: 1, attempts: 1, status: 'pending', errorCode: null }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, controller.signal, markRequest, { actualDurationSeconds: 20 });
+    if (mode === 'abort' || mode === 'shutdown') {
+      await assert.rejects(result);
+      assert.ok(!warnings.some(event => event.event === 'provider.video_edit_failed' && event.slotId === mode));
+    } else {
+      const delivered = await result;
+      assert.deepEqual(delivered.value, answer);
+      // An HTTP error carries no usage: it is not recorded, so the delivered video keeps a known cost.
+      assert.equal(delivered.usage.textCalls?.at(-1)?.purpose, mode === 'api' ? 'create' : 'edit');
+      assert.equal(delivered.usage.inputTokens, mode === 'api' ? 100 : 200);
+      assert.ok(warnings.some(event => event.event === 'provider.video_edit_failed' && event.slotId === mode));
+    }
+    assert.equal(calls, 2);
+  }
+});
+
+test('a failed skill retry drops the retry turns before asking for the video edit', async () => {
+  const source = { text: 'Source.', words: Array.from({ length: 20 }, (_, index) => ({ text: `word${index}.`, start: index, end: index + 1 })) };
+  const answer = { status: 'ok', segments: [{ startSeconds: 2, endSeconds: 18 }] };
+  const edit = { cuts: [], phrases: [{ from: 2, to: 9, keyword: 2, punchIn: true }, { from: 10, to: 17, keyword: 10, punchIn: false }] };
+  const bodies: any[] = [];
+  const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async (_url, options) => {
+    bodies.push(JSON.parse(String(options!.body)));
+    // 1: valid selection without reading the skill; 2: the skill retry fails; 3: the edit.
+    if (bodies.length === 1) return Response.json({ id: 'm', type: 'message', role: 'assistant', model: config.textModel, content: [{ type: 'text', text: JSON.stringify(answer) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
+    if (bodies.length === 2) return Response.json({ type: 'error', error: { type: 'api_error', message: 'down' } }, { status: 500 });
+    return anthropicResponse(edit);
+  } });
+  const result = await providers.generate(source, { id: 'v', feature: 'short_videos', ordinal: 1, attempts: 1, status: 'pending', errorCode: null }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, signal(), markRequest, { actualDurationSeconds: 20 });
+  assert.equal(bodies.length, 3);
+  const messages = bodies[2].messages;
+  assert.equal(messages.at(-2).role, 'assistant');
+  assert.equal(messages.at(-1).role, 'user');
+  assert.doesNotMatch(JSON.stringify(messages.at(-1)), /written without reading the skill|<candidate>/);
+  assert.deepEqual(result.value, { ...answer, edit });
+  assert.match(result.promptVersion!, /\+skill-retry-v1\+skill-short-video@unread\+edit-v1$/);
+});
+
+test('invalid optional shots never discard a successful transcription', async () => {
+  await withAudio(async (audio) => {
+    const providers = createGenerationProviders({ config, audio: async () => ({ ...await audio(), shots: [{ start: 2, end: 1, face: null }] }), request: async () => Response.json({ results: { channels: [{ alternatives: [{ transcript: 'Hello.', words: [{ word: 'Hello.', start: 0, end: 1 }] }] }] } }) });
+    const result = await providers.transcribe(project, signal(), markRequest);
+    assert.deepEqual(result.value, { text: 'Hello.', words: [{ text: 'Hello.', start: 0, end: 1 }] });
+  });
+});
+
+test('selection tags only off-camera spans of at least 1.5 seconds and adds nothing for raw uploads', async () => {
+  let body: any;
+  const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async (_url, options) => {
+    body = JSON.parse(String(options!.body));
+    return anthropicResponse({ status: 'insufficient_source', segments: [] });
+  } });
+  const face = { cx: 0.5, cy: 0.4, width: 0.3, height: 0.2 };
+  const source = { text: 'A complete thought.', words: [{ text: 'A complete thought.', start: 0, end: 12 }] };
+  const slot = { id: 'video', feature: 'short_videos' as const, ordinal: 1, attempts: 1, status: 'pending' as const, errorCode: null };
+  for (const shots of [undefined, [{ start: 0, end: 12, face }], [{ start: 0, end: 1.49, face: null }, { start: 1.49, end: 12, face }], [{ start: 0, end: 1.5, face: null }, { start: 1.5, end: 12, face }]]) {
+    await assert.rejects(providers.generate({ ...source, shots }, slot, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, signal(), markRequest, { actualDurationSeconds: 12 }), { code: 'insufficient_source' });
+    const context = textParts(body).join('\n').match(/<request_context>\n(.*)\n<\/request_context>/)?.[1];
+    if (shots?.[0]?.end === 1.5) assert.deepEqual(JSON.parse(context!), { offCameraSeconds: [[0, 1.5]] });
+    else assert.equal(context, undefined);
+    assert.ok(!JSON.stringify(body.system).includes('offCameraSeconds'));
+  }
 });

@@ -1,9 +1,10 @@
+import { maxShots } from './face.js';
 import { shortVideoSentences, transcriptWordSeparators, type VideoSentenceRow } from './short-video-source.js';
 /// <reference lib="es2024.string" />
 import twitterText from 'twitter-text';
 import { isRecord } from '../shared/id.js';
-import { GenerationError, type LongFormContent, type SuggestedMoment, type Transcript, type XThreadContent } from './service.js';
-import { carouselLimits, carouselTextLimits, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, threadLimits, transcriptLimits } from './config.js';
+import { GenerationError, type ShortVideoContent, type ShortVideoEdit, type ShortVideoSegment, type LongFormContent, type SuggestedMoment, type Transcript, type XThreadContent } from './service.js';
+import { captionStyleNames, carouselLimits, carouselTextLimits, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, threadLimits, transcriptLimits } from './config.js';
 import type { ValidationIssue, LengthViolation } from './diagnostics.js';
 import { isValidRange, validateControlsWindow, type ControlsSnapshot, type ThreadControls } from './controls.js';
 
@@ -123,7 +124,7 @@ function checkShortVideo(value: unknown, transcript: Transcript, actualDurationS
   if (!isRecord(value)) throw invalid('The clip selection is invalid.', { reason: 'invalid_shape', field: 'segments' });
   const plan = value;
   const legacy = Object.keys(plan).length === 3 && Object.hasOwn(plan, 'status') && Object.hasOwn(plan, 'startSeconds') && Object.hasOwn(plan, 'endSeconds');
-  if (!legacy && (Object.keys(plan).length !== 2 || !Object.hasOwn(plan, 'status') || !Array.isArray(plan.segments))) throw invalid('The clip selection is invalid.', { reason: 'invalid_shape', field: 'segments' });
+  if (!legacy && (Object.keys(plan).length !== (Object.hasOwn(plan, 'edit') ? 3 : 2) || !Object.hasOwn(plan, 'status') || !Array.isArray(plan.segments))) throw invalid('The clip selection is invalid.', { reason: 'invalid_shape', field: 'segments' });
   // Saved single-range plans predate the segment list; normalize only at this boundary.
   const segments = legacy ? plan.status === 'insufficient_source' && plan.startSeconds === null && plan.endSeconds === null ? [] : [{ startSeconds: plan.startSeconds, endSeconds: plan.endSeconds }] : plan.segments as unknown[];
   if (plan.status === 'insufficient_source') {
@@ -163,10 +164,135 @@ function checkShortVideo(value: unknown, transcript: Transcript, actualDurationS
     previousWord = last;
     return { startSeconds: start, endSeconds: end };
   });
-  const content = { status: 'ok' as const, segments: selectedSegments };
+  const content = { status: 'ok' as const, segments: selectedSegments, ...(Object.hasOwn(plan, 'edit') ? { edit: validateShortVideoEdit(plan.edit, transcript, selectedSegments) } : {}) };
   const duration = shortVideoDuration(content);
   if (duration < shortVideoLimits.minSeconds - 1e-9 || duration > shortVideoLimits.maxSeconds + 1e-9) throw invalid('The combined clip exceeds its timing limits.', { reason: 'duration_limit', field: 'segments', actual: duration, limit: duration < shortVideoLimits.minSeconds ? shortVideoLimits.minSeconds : shortVideoLimits.maxSeconds });
   return { content, text: `Original video clip: ${selectedSegments.map(({ startSeconds, endSeconds }) => `${startSeconds}–${endSeconds}`).join(', ')} seconds` };
+}
+
+// Use the same inclusive source slices as selection validation, including global indices.
+export function shortVideoWordRanges(transcript: Transcript, segments: ShortVideoSegment[]): Array<[number, number]> {
+  let previousWord = -1;
+  return segments.map(segment => {
+    const first = transcript.words.findIndex((word, index) => index > previousWord && word.start === segment.startSeconds);
+    const last = transcript.words.findLastIndex((word, index) => index >= first && word.end === segment.endSeconds);
+    previousWord = last;
+    return [first, last];
+  });
+}
+
+function keptWordRuns(ranges: Array<[number, number]>, isCut: (index: number) => boolean): Array<[number, number]> {
+  const runs: Array<[number, number]> = [];
+  for (const [first, last] of ranges) {
+    let start: number | undefined;
+    for (let index = first; index <= last; index++) {
+      if (!isCut(index)) start ??= index;
+      if (start !== undefined && (index === last || isCut(index + 1))) {
+        runs.push([start, index]);
+        start = undefined;
+      }
+    }
+  }
+  return runs;
+}
+
+// Render-only: the saved selection and edit remain untouched.
+export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Transcript, controls?: ControlsSnapshot): ShortVideoContent {
+  // When the cuts are not applied, drop the edit too: its caption pages skip cut words that are then still spoken.
+  const untouched = (): ShortVideoContent => ({ status: plan.status, segments: plan.segments });
+  if (controls?.formats.short_videos?.editing === 'continuous') return untouched();
+  const { words } = transcript;
+  const ranges = shortVideoWordRanges(transcript, plan.segments);
+  if (ranges.some(([first, last]) => first < 0 || last < first)) return untouched();
+  const isCut = (index: number) => plan.edit?.cuts.some(({ from, to }) => index >= from && index <= to) ?? false;
+  const runs = keptWordRuns(ranges, isCut);
+  const segment = (first: number, last: number): ShortVideoSegment => ({ startSeconds: words[first]!.start, endSeconds: Math.max(...words.slice(first, last + 1).map(word => word.end)) });
+  // The renderer floors each segment to whole frames and expands a sub-frame one to a full frame,
+  // which would replay adjacent cut audio. Measure in rendered frames and drop sub-frame runs.
+  const frame = 1 / shortVideoLimits.framesPerSecond;
+  const rendered = (segments: ShortVideoSegment[]) => segments.reduce((seconds, { startSeconds, endSeconds }) => seconds + Math.floor((endSeconds - startSeconds) / frame + 1e-9) * frame, 0);
+  const safeBoundary = (time: number) => !words.some(word => word.start < time && word.end > time);
+  const cutsOnly = runs.map(([first, last]) => segment(first, last)).filter(({ startSeconds, endSeconds }) => !plan.edit || endSeconds - startSeconds >= frame - 1e-9);
+  // Mandatory splits cannot be merged safely. Fall back instead of silently dropping kept speech.
+  if (cutsOnly.length > shortVideoLimits.maxRenderSegments || cutsOnly.some(({ startSeconds, endSeconds }) =>
+    !Number.isFinite(startSeconds) || !Number.isFinite(endSeconds) || endSeconds <= startSeconds
+    || !safeBoundary(startSeconds) || !safeBoundary(endSeconds)
+    || words.some((word, index) => isCut(index) && word.start >= startSeconds && word.end <= endSeconds))) return untouched();
+  if (!cutsOnly.length || rendered(cutsOnly) < shortVideoLimits.minSeconds - 1e-9) return untouched();
+
+  const gaps: Array<{ index: number; seconds: number }> = [];
+  for (const [first, last] of runs) {
+    let runningEnd = -Infinity;
+    for (let index = first; index < last; index++) {
+      runningEnd = Math.max(runningEnd, words[index]!.end);
+      const seconds = words[index + 1]!.start - runningEnd;
+      if (seconds >= shortVideoLimits.tightenGapSeconds - 1e-9 && safeBoundary(runningEnd)
+        && runningEnd > words[first]!.start && words[index + 1]!.start < words[last]!.end) gaps.push({ index, seconds });
+    }
+  }
+  const splits = new Set(gaps.sort((a, b) => b.seconds - a.seconds)
+    .slice(0, shortVideoLimits.maxRenderSegments - runs.length).map(gap => gap.index));
+  const segments: ShortVideoSegment[] = [];
+  for (const [first, last] of runs) {
+    let start = first;
+    for (let index = first; index <= last; index++) {
+      if (index === last || splits.has(index)) {
+        segments.push(segment(start, index));
+        start = index + 1;
+      }
+    }
+  }
+  const kept = segments.filter(({ startSeconds, endSeconds }) => !plan.edit || endSeconds - startSeconds >= frame - 1e-9);
+  return { ...plan, segments: kept.some(segment => segment.endSeconds <= segment.startSeconds)
+    || rendered(kept) < shortVideoLimits.minSeconds - 1e-9 ? cutsOnly : kept };
+}
+
+export function validateShortVideoEdit(value: unknown, transcript: Transcript, segments: ShortVideoSegment[]): ShortVideoEdit {
+  const fail = (message: string) => invalid(message, { reason: 'invalid_shape', field: 'words' });
+  if (!isRecord(value) || Object.keys(value).some(key => !['cuts', 'phrases', 'captionStyle'].includes(key)) || !Array.isArray(value.cuts) || !Array.isArray(value.phrases)) throw fail('The clip edit is invalid.');
+  // Optional so edit plans saved before captionStyle existed still validate; rendering defaults them to line.
+  const captionStyle = value.captionStyle as ShortVideoEdit['captionStyle'];
+  if (captionStyle !== undefined && !captionStyleNames.includes(captionStyle)) throw fail('Unknown caption style.');
+  const ranges = shortVideoWordRanges(transcript, segments);
+  const selected = new Set(ranges.flatMap(([first, last]) => Array.from({ length: last - first + 1 }, (_, index) => first + index)));
+  const cutWords = new Set<number>();
+  const covered = new Set<number>();
+  const range = (item: Record<string, unknown>, previous: number) => {
+    const { from, to } = item;
+    if (typeof from !== 'number' || typeof to !== 'number' || !Number.isInteger(from) || !Number.isInteger(to) || from > to || from <= previous || !ranges.some(([first, last]) => first >= 0 && from >= first && to <= last)) throw fail('Edit ranges must be sorted, non-overlapping and inside one selected segment.');
+    return { from, to };
+  };
+  let previous = -1;
+  const cuts = value.cuts.map(item => {
+    if (!isRecord(item) || Object.keys(item).length !== 3 || !['pre_roll', 'retake', 'false_start', 'unfinished', 'filler'].includes(item.reason as string)) throw fail('The clip cut is invalid.');
+    const { from, to } = range(item, previous);
+    previous = to;
+    for (let index = from; index <= to; index++) cutWords.add(index);
+    return { from, to, reason: item.reason as ShortVideoEdit['cuts'][number]['reason'] };
+  });
+  if (cutWords.size > selected.size / 2) throw fail('Cuts must remove at most half the selected words.');
+  // Each kept run renders as one ffmpeg input; more runs than the cap could not be rendered with these cuts.
+  const runs = keptWordRuns(ranges, index => cutWords.has(index));
+  if (runs.length > shortVideoLimits.maxRenderSegments) throw fail('Cuts split the clip into too many pieces.');
+  previous = -1;
+  const phrases = value.phrases.map(item => {
+    if (!isRecord(item) || Object.keys(item).some(key => !['from', 'to', 'keyword', 'punchIn'].includes(key)) || typeof item.keyword !== 'number' || !Number.isInteger(item.keyword) || typeof item.punchIn !== 'boolean') throw fail('The caption phrase is invalid.');
+    const { from, to } = range(item, previous);
+    previous = to;
+    if (to - from + 1 > 8 || item.keyword < from || item.keyword > to) throw fail('Each phrase needs one to eight words and a keyword inside it.');
+    for (let index = from; index <= to; index++) {
+      if (cutWords.has(index)) throw fail('A caption phrase contains a cut word.');
+      covered.add(index);
+    }
+    const keyword = transcript.words[item.keyword]!.text.toLowerCase().replace(/\p{P}/gu, '');
+    if (!keyword) throw fail('A keyword must be a word, not punctuation.');
+    if (!/[^\p{C}\p{Z}\p{M}\p{Default_Ignorable_Code_Point}]/u.test(keyword)) throw fail('A keyword must contain visible text.');
+    return { from, to, keyword: item.keyword, punchIn: item.punchIn };
+  });
+  if (covered.size !== selected.size - cutWords.size) throw fail('Caption phrases must cover every kept word exactly once.');
+  const duration = runs.reduce((total, [first, last]) => total + (transcript.words[last]!.end - transcript.words[first]!.start), 0);
+  if (duration < shortVideoLimits.minSeconds - 1e-9) throw invalid('The kept clip is too short.', { reason: 'duration_limit', field: 'words', actual: duration, limit: shortVideoLimits.minSeconds });
+  return { cuts, phrases, ...(captionStyle !== undefined ? { captionStyle } : {}) };
 }
 
 export function validateShortPost(value: unknown, feature: 'x_posts' | 'linkedin_posts') {
@@ -246,7 +372,16 @@ export function validateTranscript(value: unknown, durationSeconds: number): Tra
     if (!Number.isFinite(word.start) || !Number.isFinite(word.end) || word.start < previousStart || word.end < word.start || word.start < 0 || word.end > durationSeconds + 1) throw invalid('The transcript timing is invalid.', { reason: 'invalid_timestamps', field: 'wordTiming', index }, 'invalid_transcript');
     previousStart = word.start;
   }
-  const result = { text: transcript.text.trim(), words: transcript.words.map(({ text, start, end }) => ({ text, start, end })) };
+  const result: Transcript = { text: transcript.text.trim(), words: transcript.words.map(({ text, start, end }) => ({ text, start, end })) };
+  if (transcript.shots !== undefined) {
+    let previousEnd = 0;
+    if (!Array.isArray(transcript.shots) || !transcript.shots.length || transcript.shots.length > maxShots) throw invalid('Invalid shot map.', { reason: 'item_count', field: 'shots' }, 'invalid_transcript');
+    result.shots = transcript.shots.map(shot => {
+      if (!shot || !Number.isFinite(shot.start) || !Number.isFinite(shot.end) || shot.start < previousEnd || shot.start < 0 || shot.end <= shot.start || shot.end > durationSeconds || (shot.face !== null && (!shot.face || ['cx', 'cy', 'width', 'height'].some(key => { const n = shot.face![key as keyof typeof shot.face]; return !Number.isFinite(n) || n < 0 || n > 1; }) || shot.face.width <= 0 || shot.face.height <= 0))) throw invalid('Invalid shot map.', { reason: 'invalid_timestamps', field: 'shots' }, 'invalid_transcript');
+      previousEnd = shot.end;
+      return { start: shot.start, end: shot.end, face: shot.face === null ? null : { cx: shot.face.cx, cy: shot.face.cy, width: shot.face.width, height: shot.face.height } };
+    });
+  }
   const bytes = Buffer.byteLength(JSON.stringify(result));
   if (bytes > transcriptLimits.maxJsonBytes) throw invalid('The transcript exceeds the supported size.', { reason: 'byte_limit', field: 'transcript', actual: bytes, limit: transcriptLimits.maxJsonBytes }, 'invalid_transcript');
   return result;

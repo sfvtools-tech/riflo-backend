@@ -1,3 +1,5 @@
+import { faceCrop, fallbackFace, sampleFace, renderShots } from './face.js';
+import { punchSchedule } from './effects.js';
 import { decodedMediaLimitsFromEnvironment, type DecodedMediaLimits } from '../projects/adapters.js';
 import { allowedSourceFormats, runMediaTool } from '../shared/media-tool.js';
 import { rethrowScratchMediaError, stageSourceScratch } from './audio.js';
@@ -7,7 +9,7 @@ import { readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { shortVideoLimits } from './config.js';
-import { shortVideoDuration, validateShortVideo } from './validation.js';
+import { shortVideoDuration, tightenShortVideoPlan, validateShortVideo } from './validation.js';
 import { GenerationError, type GenerationClaim, type LegacyShortVideoContent, type OutputAsset, type ShortVideoContent, type Transcript } from './service.js';
 import { isPreconditionFailed } from '../storage/thread.js';
 import { safeWorkerCode, workerEvent } from '../worker-health.js';
@@ -16,8 +18,21 @@ import { traceWorkerAwait, workerTrace } from '../worker-trace.js';
 const waveformSampleRate = 8000;
 const edgeFadeSeconds = 1 / shortVideoLimits.framesPerSecond;
 const loudnormTarget = 'loudnorm=I=-14:TP=-1.0:LRA=11';
+// The grain after the vignette dithers its gradient, so the vignette's own (costly) dither is off.
+const finishFilters = 'eq=contrast=1.05:saturation=1.08,vignette=angle=PI/10:dither=0,noise=alls=2:allf=t+u';
 
 export type VideoStorage = { uploadFile: (path: string, localPath: string, signal: AbortSignal) => Promise<void>; remove: (path: string) => Promise<void> };
+
+/** Final output frames: picture joins include J/L offsets; captions follow audio. */
+export type VideoTimeline = {
+  fps: number;
+  durationFrames: number;
+  firstFrame: 0;
+  cuts: Array<{ frame: number; segmentIndex: number; zoom: number; change: 'punch-in' | 'zoom-out' | 'cut' }>;
+  visualEvents: Array<{ type: 'zoom_in' | 'zoom_out'; frame: number; segmentIndex: number }>;
+  captionPages: Array<{ startFrame: number; lines: string[]; keywords: Array<{ wordIndex: number; startFrame: number }> }>;
+  audioSegments: Array<{ startFrame: number; endFrame: number; sourceStartSeconds: number }>;
+};
 
 export type ResolvedCutSegment = RenderSegment & {
   tailCrossfadeHeadroom: number;
@@ -164,12 +179,34 @@ export async function resolveCutSegments(
   return resolved;
 }
 
+// Positive = J (picture changes late), negative = L (picture changes early).
+// Moving both endpoints preserves source-time lip sync away from the displaced join.
+export function jlCutOffsets(segments: RenderSegment[], sourceStart: number, sourceEnd: number, shots?: Transcript['shots']): number[] {
+  const fps = shortVideoLimits.framesPerSecond;
+  const offset = Math.round(shortVideoLimits.jlCutSeconds * fps);
+  const frames = segments.map(segmentFrameCount);
+  let direction = 1;
+  return segments.slice(0, -1).map((segment, index) => {
+    const next = segments[index + 1]!;
+    if (!shots?.some(shot => !shot.face && ((segment.endSeconds > shot.start && segment.endSeconds <= shot.end)
+      || (next.startSeconds >= shot.start && next.startSeconds < shot.end)))) return 0;
+    if (frames[index]! < 3 * offset || frames[index + 1]! < 3 * offset) return 0;
+    const seconds = offset / fps;
+    if (direction > 0 ? segment.startSeconds + frames[index]! / fps + seconds > sourceEnd + 1e-9
+      : next.startSeconds - seconds < sourceStart - 1e-9) return 0;
+    const result = direction * offset;
+    direction *= -1;
+    return result;
+  });
+}
+
 function buildAudioGraph(
   segments: ResolvedCutSegment[],
   frameDurations: number[],
   crossfadeJoins: boolean[],
   audioLeads: number[],
   audioTrails: number[],
+  audioStarts: number[],
   loudnormFilter?: string,
 ) {
   const filters: string[] = [];
@@ -178,7 +215,7 @@ function buildAudioGraph(
 
   for (let index = 0; index < segments.length; index++) {
     const duration = frameDurations[index]! + audioLeads[index]! + audioTrails[index]!;
-    const chain = [`atrim=start=0:duration=${duration.toFixed(6)}`, 'asetpts=PTS-STARTPTS'];
+    const chain = [`atrim=start=${audioStarts[index]!.toFixed(6)}:duration=${duration.toFixed(6)}`, 'asetpts=PTS-STARTPTS'];
     // If an adjacent join has no crossfade headroom, apply a 1-frame micro-fade so it never clicks.
     if (index > 0 && !crossfadeJoins[index - 1] && duration > edgeFadeSeconds * 2) {
       chain.push(`afade=t=in:st=0:d=${edgeFadeSeconds.toFixed(6)}:curve=qsin`);
@@ -216,14 +253,16 @@ function buildAudioGraph(
   return filters;
 }
 
-export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePath, decodedMediaLimits = decodedMediaLimitsFromEnvironment() }: {
+export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePath, onTimeline, decodedMediaLimits = decodedMediaLimitsFromEnvironment() }: {
   storage: VideoStorage; readSource: (path: string) => Readable | Promise<Readable>; ffmpegPath: string; ffprobePath: string;
   decodedMediaLimits?: Pick<DecodedMediaLimits, 'maxPixels'>;
+  onTimeline?: (timeline: VideoTimeline) => void;
 }) {
   const { maxPixels } = decodedMediaLimits;
   return async (value: ShortVideoContent | LegacyShortVideoContent, claim: GenerationClaim, transcript: Transcript, signal: AbortSignal): Promise<OutputAsset[]> => {
     const actualDurationSeconds = claim.project.source.durationSeconds!;
-    const plan = validateShortVideo(value, transcript, actualDurationSeconds, claim.batch?.controls).content;
+    const original = validateShortVideo(value, transcript, actualDurationSeconds, claim.batch?.controls).content;
+    const plan = tightenShortVideoPlan(original, transcript, claim.batch?.controls);
     if (!claim.project.storagePath) throw new GenerationError(409, 'source_not_ready', 'The original video is no longer available.');
     let uploadStarted = false;
     let path: string | undefined;
@@ -279,10 +318,27 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
       const audioLeads = renderSegments.map((_, index) => (index > 0 && crossfadeJoins[index - 1] ? halfCrossfade : 0));
       const audioTrails = renderSegments.map((_, index) => (index + 1 < renderSegments.length && crossfadeJoins[index] ? halfCrossfade : 0));
 
+      const window = claim.batch?.controls?.sourceWindow;
+      // Include the possible J/L handles before deciding which joins may move.
+      const handle = Math.round(shortVideoLimits.jlCutSeconds * fps) / fps;
+      const shotSegments = renderSegments.map(s => ({ startSeconds: Math.max(window?.startSeconds ?? 0, s.startSeconds - handle),
+        endSeconds: Math.min(actualDurationSeconds, window?.endSeconds ?? actualDurationSeconds, s.startSeconds + segmentFrameCount(s) / fps + handle) })).reduce<RenderSegment[]>((merged, segment) => {
+          const previous = merged.at(-1);
+          if (previous && segment.startSeconds <= previous.endSeconds) previous.endSeconds = Math.max(previous.endSeconds, segment.endSeconds);
+          else merged.push(segment);
+          return merged;
+        }, []);
+      const shots = await traceWorkerAwait('video.render-shots', () => renderShots(source, shotSegments, directory, ffmpegPath, maxPixels, signal), trace);
+      const offsets = [0, ...jlCutOffsets(renderSegments, window?.startSeconds ?? 0,
+        Math.min(actualDurationSeconds, window?.endSeconds ?? actualDurationSeconds), shots), 0];
+      const videoFrames = frameCounts.map((frames, index) => frames + offsets[index + 1]! - offsets[index]!);
+      const inputLeads = audioLeads.map((lead, index) => Math.max(lead, -offsets[index]! / fps));
+      const audioStarts = inputLeads.map((lead, index) => lead - audioLeads[index]!);
+
       // Seek each excerpt so a short clip does not require decoding the entire source.
       const segmentInputs = renderSegments.flatMap((segment, index) => {
-        const seekStart = Math.max(0, segment.startSeconds - audioLeads[index]!);
-        const seekDuration = frameDurations[index]! + audioLeads[index]! + audioTrails[index]!;
+        const seekStart = Math.max(0, segment.startSeconds - inputLeads[index]!);
+        const seekDuration = frameDurations[index]! + inputLeads[index]! + Math.max(audioTrails[index]!, offsets[index + 1]! / fps);
         return ['-protocol_whitelist', 'file,pipe', '-format_whitelist', allowedSourceFormats, '-max_pixels', String(maxPixels), '-ss', seekStart.toFixed(6), '-t', seekDuration.toFixed(6), '-i', source];
       });
 
@@ -295,6 +351,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
           crossfadeJoins,
           audioLeads,
           audioTrails,
+          audioStarts,
           `${loudnormTarget}:print_format=json`,
         );
         const { stderr } = await traceWorkerAwait('video.loudnorm-measure', () => runMediaTool(ffmpegPath, [
@@ -317,32 +374,83 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         ? await traceWorkerAwait('video.captions', () => prepareCaptions(plan, transcript, directory, signal, renderSegments, claim.batch?.brand?.profile), trace, false, captionLimits.preparationMilliseconds)
         : undefined;
 
+      const framing = await sampleFace(source, renderSegments, directory, ffmpegPath, ffprobePath, maxPixels, signal, Boolean(shots));
+      const stretches = punchSchedule({ ...plan, segments: original.segments }, { ...transcript, shots }, renderSegments, offsets, framing);
       const inputs = [...segmentInputs];
       if (captions) inputs.push('-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '0', '-i', captions.path);
-
-      const videoFilters = renderSegments.map((_, index) => {
-        const lead = audioLeads[index]!;
-        const frames = frameCounts[index]!;
-        const trimLead = lead > 0 ? `trim=start=${lead.toFixed(6)},setpts=PTS-STARTPTS,` : '';
-        return `[${index}:V:0]setpts=PTS-STARTPTS,${trimLead}fps=${fps},trim=end_frame=${frames},setpts=PTS-STARTPTS[v${index}]`;
+      const videoFilters = renderSegments.flatMap((segment, index) => {
+        const lead = inputLeads[index]! + offsets[index]! / fps;
+        const frames = videoFrames[index]!;
+        // Keep seek-relative PTS so picture and shot boundaries share the same frame clock.
+        const chain = `[${index}:V:0]trim=start=${lead.toFixed(6)},setpts=PTS-${lead.toFixed(6)}/TB,fps=${fps}:start_time=0,trim=end_frame=${frames},setpts=PTS-STARTPTS`;
+        const points = [...new Set([0, frames, ...stretches[index]!.flatMap(p => [p.startFrame, p.endFrame]),
+          ...(shots ?? []).flatMap(s => [s.start, s.end]).map(t => Math.round((t - segment.startSeconds) * fps) - offsets[index]!).filter(f => f > 0 && f < frames)])].sort((a, b) => a - b);
+        const ranges = points.slice(0, -1).map((start, i) => ({ start, end: points[i + 1]! }));
+        const parts = [`${chain},split=${ranges.length}${ranges.map((_, i) => `[part${index}_${i}]`).join('')}`];
+        ranges.forEach((range, i) => {
+          const id = `${index}_${i}`;
+          const time = segment.startSeconds + (range.start + offsets[index]!) / fps;
+          const shot = shots?.find(s => range.start >= Math.round((s.start - segment.startSeconds) * fps) - offsets[index]! && range.start < Math.round((s.end - segment.startSeconds) * fps) - offsets[index]!);
+          // Never letterbox: a no-speaker shot (card, screen) keeps the portrait crop of the nearest speaker shot.
+          const near = shot?.face ? shot : shots?.filter(s => s.face).sort((a, b) => Math.abs(a.start - time) - Math.abs(b.start - time))[0];
+          const anchor = shots ? (near?.face ? { ...near.face, found: true } : fallbackFace) : framing.face;
+          const localCrop = faceCrop(framing.width, framing.height, anchor);
+          const face = { ...anchor, cx: (anchor.cx * framing.width - localCrop.x) / localCrop.width };
+          const level = stretches[index]!.find(p => range.start >= p.startFrame && range.start < p.endFrame)?.level ?? 1;
+          let filter = `[part${id}]trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS,crop=${localCrop.width}:${localCrop.height}:${localCrop.x}:0`;
+          if (level > 1) {
+            const tightWidth = localCrop.width / level, tightHeight = localCrop.height / level;
+            const eyeY = face.found ? face.cy - face.height * 0.15 : face.cy;
+            const x = Math.max(0, Math.min(localCrop.width - tightWidth, face.cx * localCrop.width - tightWidth * (face.cx < 0.5 ? 0.56 : 0.44)));
+            const y = Math.max(0, Math.min(localCrop.height - tightHeight, eyeY * localCrop.height - 0.40 * tightHeight));
+            filter += `,crop=iw/${level.toFixed(8)}:ih/${level.toFixed(8)}:${x.toFixed(3)}:${y.toFixed(3)}`;
+          }
+          // Every static camera piece has identical dimensions and SAR.
+          parts.push(`${filter},scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1[piece${id}]`);
+        });
+        // Restore the frame clock after concat, including single-frame pieces.
+        parts.push(`${ranges.map((_, i) => `[piece${index}_${i}]`).join('')}concat=n=${ranges.length}:v=1:a=0,settb=1/${fps},setpts=N[v${index}]`);
+        return parts;
       });
-      const audioFilters = buildAudioGraph(renderSegments, frameDurations, crossfadeJoins, audioLeads, audioTrails, loudnormFilter);
+      const audioFilters = buildAudioGraph(renderSegments, frameDurations, crossfadeJoins, audioLeads, audioTrails, audioStarts, loudnormFilter);
       const selectedVideo = renderSegments.map((_, index) => `[v${index}]`).join('');
       const filters = [
         ...videoFilters,
         ...audioFilters,
         `${selectedVideo}concat=n=${renderSegments.length}:v=1:a=0[video]`,
-        `[video]scale=${shortVideoLimits.width}:${shortVideoLimits.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${shortVideoLimits.width}:${shortVideoLimits.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}[${captions ? 'scaled' : 'out'}]`,
+        // Finish the scaled picture before adding black bars or captions.
+        `[video]scale=${shortVideoLimits.width}:${shortVideoLimits.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,${finishFilters},pad=${shortVideoLimits.width}:${shortVideoLimits.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}[${captions ? 'scaled' : 'out'}]`,
       ];
       if (captions) {
         filters.push(`[${renderSegments.length}:v]fps=${fps}[cap]`, `[scaled][cap]overlay=x=${captionLayout.x}:y=${captionLayout.y}:eof_action=pass:repeatlast=0[out]`);
+      }
+
+      if (onTimeline) {
+        let pictureFrame = 0, audioFrame = 0;
+        const cuts: VideoTimeline['cuts'] = [];
+        const visualEvents: VideoTimeline['visualEvents'] = [];
+        const audioSegments = renderSegments.map((segment, index) => {
+          if (index > 0) cuts.push({ frame: pictureFrame, segmentIndex: index, zoom: 1, change: 'cut' });
+          for (const stretch of stretches[index]!) {
+            if (stretch.startFrame > 0 || !stretches[index - 1]?.some(p => p.endFrame === videoFrames[index - 1]))
+              visualEvents.push({ type: 'zoom_in', frame: pictureFrame + stretch.startFrame, segmentIndex: index });
+            if (stretch.endFrame < videoFrames[index]! || !stretches[index + 1]?.some(p => p.startFrame === 0))
+              visualEvents.push({ type: 'zoom_out', frame: pictureFrame + stretch.endFrame, segmentIndex: index });
+          }
+          pictureFrame += videoFrames[index]!;
+          const startFrame = audioFrame;
+          audioFrame += frameCounts[index]!;
+          return { startFrame, endFrame: audioFrame, sourceStartSeconds: segment.startSeconds };
+        });
+        visualEvents.sort((a, b) => a.frame - b.frame);
+        onTimeline({ fps, durationFrames: audioFrame, firstFrame: 0, cuts, visualEvents, captionPages: captions?.pages ?? [], audioSegments });
       }
 
       await traceWorkerAwait('video.encode', () => runMediaTool(ffmpegPath, [
         '-nostdin', '-v', 'error', ...inputs,
         '-filter_complex', filters.join(';'), '-map', '[out]', '-map', '[audio]',
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-maxrate', '8M', '-bufsize', '16M',
-        '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-map_metadata', '-1', '-map_chapters', '-1', '-fs', String(shortVideoLimits.maxBytes), output,
+        '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-movflags', '+faststart', '-map_metadata', '-1', '-map_chapters', '-1', '-fs', String(shortVideoLimits.maxBytes), output,
       ], { signal, timeout: 180_000 }), trace, false, 190_000);
 
       const { stdout } = await runMediaTool(ffprobePath, ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-show_entries', 'format=duration,format_name:stream=codec_type,codec_name,width,height', '-of', 'json', output], { signal, timeout: 30_000 });

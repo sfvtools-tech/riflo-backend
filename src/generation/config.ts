@@ -110,10 +110,17 @@ export const carouselTextLimits = (density?: 'auto' | 'standard' | 'light') => d
 export const focusMaxCharacters = 500;
 const videoFps = 30;
 const videoDurations = [15, 30, 45, 60, 90] as const;
+// Caption styles Claude may pick for a short video. Add a name here, its spec in captions.ts
+// (the compiler requires one) and its section in skills/short-video/effects/captions.md.
+export const captionStyleNames = ['line', 'accent', 'box'] as const;
+export type CaptionStyleName = (typeof captionStyleNames)[number];
+
 export const shortVideoLimits = {
   minSeconds: 10,
   maxSeconds: videoDurations[videoDurations.length - 1] as number,
   maxSegments: 3,
+  tightenGapSeconds: 0.5,
+  maxRenderSegments: 24,
   durationChoices: ['auto', ...videoDurations] as const,
   width: 1080,
   height: 1920,
@@ -122,6 +129,9 @@ export const shortVideoLimits = {
   minCutPaddingSeconds: 2 / videoFps,
   maxCutPaddingSeconds: 4 / videoFps,
   crossfadeSeconds: 2 / videoFps,
+  // ponytail: calibration-knob: chosen because the user liked it on the Riverside test, not a research constant.
+  punchInScale: 1.20,
+  jlCutSeconds: 5 / videoFps,
 } as const;
 
 export const suggestedMomentLimits = {

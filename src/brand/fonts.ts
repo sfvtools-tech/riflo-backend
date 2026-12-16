@@ -1,8 +1,21 @@
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createId } from '../shared/id.js';
 import { safeWorkerCode, workerEvent } from '../worker-health.js';
+
+// macOS Pango defaults to CoreText, which ignores libvips' Fontconfig fontfile registration.
+// Select Fontconfig before the first text render so downloaded brand fonts actually apply.
+if (process.platform === 'darwin') {
+  process.env.PANGOCAIRO_BACKEND ??= 'fontconfig';
+  // Prebuilt libvips looks under /usr/local even on Apple Silicon Homebrew.
+  const config = ['/opt/homebrew/etc/fonts/fonts.conf', '/usr/local/etc/fonts/fonts.conf'].find(existsSync);
+  if (config && !process.env.FONTCONFIG_FILE) {
+    process.env.FONTCONFIG_FILE = config;
+    process.env.FONTCONFIG_PATH ??= dirname(config);
+  }
+}
 
 export const brandFonts = [
   'Noto Sans',

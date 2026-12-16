@@ -32,13 +32,18 @@ export function resolveBrandPalette(colours?: readonly string[]) {
   };
 }
 
-// Speech captions render on a transparent canvas with a dark shadow over arbitrary footage.
-// Use brand accent/secondary only when it has strong contrast against dark shadow; otherwise stay white.
-export function resolveCaptionColour(brand?: BrandProfile): string {
+// Text needs contrast against the shadow; a filled box supplies its own contrasting ink.
+export function resolveCaptionColour(brand?: BrandProfile, background = false): string {
   const palette = resolveBrandPalette(brand?.colours);
-  if (palette.accent && contrastRatio(palette.accent, '#000000') >= 5.5) return palette.accent;
-  if (palette.secondary && contrastRatio(palette.secondary, '#000000') >= 5.5) return palette.secondary;
-  return '#ffffff';
+  const chromatic = (colour: string) => {
+    const channels = [1, 3, 5].map(offset => parseInt(colour.slice(offset, offset + 2), 16) / 255);
+    const high = Math.max(...channels), low = Math.min(...channels);
+    const saturation = high === low ? 0 : (high - low) / (1 - Math.abs(high + low - 1));
+    return saturation >= 0.25 && low <= 0.8;
+  };
+  const accent = [palette.accent, palette.secondary, ...(brand?.colours ?? [])]
+    .find((colour): colour is string => !!colour && hexColourPattern.test(colour) && chromatic(colour));
+  return accent && (background || contrastRatio(accent, '#000000') >= 4.5) ? accent : '#FFD400';
 }
 
 export function resolveCarouselTheme(

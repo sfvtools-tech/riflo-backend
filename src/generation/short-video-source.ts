@@ -1,19 +1,25 @@
 import type { Transcript } from './service.js';
 
+const unspacedScript = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
+export function captionWordSeparator(previous: string, current: string, separator: string): string {
+  return unspacedScript.test([...previous].at(-1) ?? '') && unspacedScript.test([...current][0] ?? '') ? '' : separator;
+}
+
 // Use provider spacing only when every timed token matches, without skipping source text.
 export function transcriptWordSeparators(transcript: Transcript): string[] {
   const source = transcript.text.replace(/\s+/gu, ' ').trim();
   const separators: string[] = [];
+  const normalize = (values: string[]) => values.map((separator, index) => captionWordSeparator(transcript.words[index - 1]?.text.trim() ?? '', transcript.words[index]!.text.trim(), separator));
   let offset = 0;
   for (const word of transcript.words) {
     const text = word.text.replace(/\s+/gu, ' ').trim();
     const separator = source[offset] === ' ' ? ' ' : '';
     offset += separator.length;
-    if (!text || !source.startsWith(text, offset)) return transcript.words.map(() => ' ');
+    if (!text || !source.startsWith(text, offset)) return normalize(transcript.words.map(() => ' '));
     separators.push(separator);
     offset += text.length;
   }
-  return offset === source.length ? separators : transcript.words.map(() => ' ');
+  return normalize(offset === source.length ? separators : transcript.words.map(() => ' '));
 }
 
 export const sentenceEndPattern = /[.!?。！？؟।॥]["'”’»」』】\])}]*$/u;

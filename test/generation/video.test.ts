@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createReadStream, watch } from 'node:fs';
+import { createReadStream, watchFile, unwatchFile } from 'node:fs';
 import { Readable } from 'node:stream';
 import { mkdtemp, readFile, writeFile, access, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,14 +10,39 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { createSourcePreparer } from '../../src/projects/adapters.js';
 import { allowedSourceFormats } from '../../src/shared/media-tool.js';
-import { createVideoRenderer, findQuietestOffset, parseLoudnormStats, resolveCutSegments } from '../../src/generation/video.js';
-import type { GenerationClaim } from '../../src/generation/service.js';
+import { createVideoRenderer, findQuietestOffset, parseLoudnormStats, resolveCutSegments, jlCutOffsets } from '../../src/generation/video.js';
+import type { GenerationClaim, ShortVideoContent } from '../../src/generation/service.js';
 import { shortVideoLimits } from '../../src/generation/config.js';
+import { segmentFrameCount } from '../../src/generation/captions.js';
 import { resolveGenerationControls } from '../../src/generation/controls.js';
 
 const execute = promisify(execFile);
 const transcript = { text: 'A useful source idea.', words: [{ text: 'A', start: 1, end: 2 }, { text: 'useful', start: 2, end: 3 }, { text: 'idea', start: 10, end: 11 }] };
 const plan = { status: 'ok' as const, startSeconds: 1, endSeconds: 11 };
+
+test('J/L offsets alternate in whole frames, conserve frames, and skip short or source-limited joins', () => {
+  const shots = [{ start: 0, end: 8, face: null }];
+  const segments = [0, 2, 4, 6].map(startSeconds => ({ startSeconds, endSeconds: startSeconds + 1 }));
+  assert.deepEqual(jlCutOffsets(segments, 0, 8, shots), [5, -5, 5]);
+  const boundaries = [0, ...jlCutOffsets(segments, 0, 8, shots), 0];
+  const frames = segments.map(segmentFrameCount);
+  const adjusted = frames.map((count, index) => count + boundaries[index + 1]! - boundaries[index]!);
+  assert.deepEqual(adjusted, [35, 20, 40, 25]);
+  assert.equal(adjusted.reduce((a, b) => a + b, 0), frames.reduce((a, b) => a + b, 0));
+  assert.deepEqual(jlCutOffsets([segments[0]!], 0, 8, shots), []);
+  assert.deepEqual(jlCutOffsets([{ startSeconds: 0, endSeconds: 0.49 }, ...segments.slice(1)], 0, 8, shots), [0, 5, -5]);
+  assert.deepEqual(jlCutOffsets(segments.slice(0, 2), 0, 1.1, shots), [0]);
+  assert.deepEqual(jlCutOffsets(segments, 3.9, 8, shots), [5, 0, -5]);
+  assert.deepEqual(jlCutOffsets([{ startSeconds: 0, endSeconds: 0.5 }, segments[1]!], 0, 8, shots), [5]);
+});
+
+test('visible speaker joins and missing shot maps keep picture and audio aligned', () => {
+  const segments = [{ startSeconds: 0, endSeconds: 1 }, { startSeconds: 2, endSeconds: 3 }];
+  const face = { cx: 0.5, cy: 0.4, width: 0.3, height: 0.2 };
+  assert.deepEqual(jlCutOffsets(segments, 0, 4), [0]);
+  assert.deepEqual(jlCutOffsets(segments, 0, 4, [{ start: 0, end: 2, face }, { start: 2, end: 4, face }]), [0]);
+  assert.deepEqual(jlCutOffsets(segments, 0, 4, [{ start: 0, end: 2, face }, { start: 2, end: 4, face: null }]), [5]);
+});
 
 test('cancelled rendering waits for an encoder that ignores SIGTERM to exit before removing scratch', { timeout: 10_000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'riflo-video-abort-'));
@@ -25,12 +50,11 @@ test('cancelled rendering waits for an encoder that ignores SIGTERM to exit befo
   const encoder = join(directory, 'encoder');
   const controller = new AbortController();
   let pid: number | undefined;
-  let watcher: ReturnType<typeof watch> | undefined;
   let rendering: Promise<unknown> | undefined;
   try {
     await writeFile(encoder, `#!${process.execPath}\nconst fs = require('node:fs');\nprocess.on('SIGTERM', () => {});\nsetInterval(() => {}, 1000);\nfs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ pid: process.pid, output: process.argv.at(-1) }));\n`, { mode: 0o700 });
     const ready = new Promise<{ pid: number; output: string }>((resolve, reject) => {
-      watcher = watch(directory, () => {
+      const watcher = watchFile(marker, { interval: 20 }, () => {
         void readFile(marker, 'utf8').then(text => {
           try { resolve(JSON.parse(text)); } catch { /* The write may still be in progress. */ }
         }).catch(() => undefined);
@@ -41,7 +65,7 @@ test('cancelled rendering waits for an encoder that ignores SIGTERM to exit befo
       ffmpegPath: encoder, ffprobePath: encoder, readSource: () => Readable.from(['source']),
       storage: { uploadFile: async () => assert.fail('Cancelled encoder cannot upload'), remove: async () => assert.fail('No upload started') },
     });
-    rendering = render(plan, { project: { uid: 'alice', id: 'abort', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim, transcript, controller.signal);
+    rendering = render(plan, { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 20_000_000 }, uid: 'alice', id: 'abort', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim, transcript, controller.signal);
     const rejected = assert.rejects(rendering, { code: 'generation_interrupted', retryable: true });
     const started = await ready;
     pid = started.pid;
@@ -50,7 +74,7 @@ test('cancelled rendering waits for an encoder that ignores SIGTERM to exit befo
     assert.throws(() => process.kill(pid!, 0), { code: 'ESRCH' });
     await assert.rejects(access(dirname(started.output)), { code: 'ENOENT' });
   } finally {
-    watcher?.close();
+    unwatchFile(marker);
     controller.abort();
     if (pid) { try { process.kill(pid, 'SIGKILL'); } catch { /* Already exited. */ } }
     await rendering?.catch(() => undefined);
@@ -58,7 +82,7 @@ test('cancelled rendering waits for an encoder that ignores SIGTERM to exit befo
   }
 });
 
-test('the real renderer makes a private portrait H264/AAC clip with fit padding and removes temporary files', {
+test('the real renderer makes a private portrait H264/AAC clip that fills the frame and removes temporary files', {
   skip: !process.env.FFMPEG_PATH || !process.env.FFPROBE_PATH,
   timeout: 120_000,
 }, async () => {
@@ -73,7 +97,7 @@ test('the real renderer makes a private portrait H264/AAC clip with fit padding 
   const temporaryPaths: string[] = [];
   let failUpload = false;
   const controls = resolveGenerationControls({ formats: { short_videos: { editing: 'continuous', duration: 15 } }, sourceWindow: { startSeconds: 1, endSeconds: 11 } }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, { status: 'resolved', defaults: {} });
-  const claim = { batch: { controls }, project: { uid: 'alice', id: 'project-id', storagePath: 'private-source.mp4', source: { durationSeconds: 12 } }, slot: { id: 'short_videos-1' }, attempt: 1 } as GenerationClaim;
+  const claim = { batch: { controls }, project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 20_000_000 }, uid: 'alice', id: 'project-id', storagePath: 'private-source.mp4', source: { durationSeconds: 12 } }, slot: { id: 'short_videos-1' }, attempt: 1 } as GenerationClaim;
   const render = createVideoRenderer({
     ffmpegPath: process.env.FFMPEG_PATH!, ffprobePath: process.env.FFPROBE_PATH!,
     readSource: async (path) => { assert.equal(path, 'private-source.mp4'); return createReadStream(source); },
@@ -122,7 +146,7 @@ test('the real renderer makes a private portrait H264/AAC clip with fit padding 
     await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-ss', '1', '-i', clip, '-frames:v', '1', frame]);
     const top = await sharp(frame).extract({ left: 360, top: 50, width: 1, height: 1 }).removeAlpha().raw().toBuffer();
     const center = await sharp(frame).extract({ left: 360, top: 640, width: 1, height: 1 }).removeAlpha().raw().toBuffer();
-    assert.ok(top.every((channel) => channel < 20));
+    assert.ok(top[0]! > 200 && top[1]! < 30, 'landscape source fills the portrait frame: no letterbox');
     assert.ok(center[0]! > 200 && center[1]! < 30 && center[2]! < 30);
     await assert.rejects(access(dirname(temporaryPaths[0]!)));
     const original = uploaded.get(assets[0]!.storagePath)!;
@@ -171,7 +195,7 @@ test('stitched clips preserve selected picture and audio order while excluding t
     { text: 'Start', start: segment.startSeconds, end: segment.startSeconds + 1 },
     { text: 'end.', start: segment.endSeconds - 1, end: segment.endSeconds },
   ]);
-  const claim = { project: { uid: 'alice', id: 'stitched', storagePath: 'source', source: { durationSeconds: 16 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim;
+  const claim = { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 20_000_000 }, uid: 'alice', id: 'stitched', storagePath: 'source', source: { durationSeconds: 16 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim;
   const render = createVideoRenderer({
     ffmpegPath: process.env.FFMPEG_PATH!, ffprobePath: process.env.FFPROBE_PATH!,
     readSource: () => createReadStream(source),
@@ -207,6 +231,40 @@ test('stitched clips preserve selected picture and audio order while excluding t
     const probe = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-show_entries', 'stream=codec_type,duration', '-of', 'json', output]);
     const streams = JSON.parse(probe.stdout).streams;
     assert.ok(Math.abs(Number(streams[0].duration) - Number(streams[1].duration)) <= 0.1, 'Audio and video stay synced across crossfaded joins');
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('rare hard-cut punch-ins preserve every video frame and stay within one frame of audio through real ffmpeg', {
+  skip: !process.env.FFMPEG_PATH || !process.env.FFPROBE_PATH,
+  timeout: 180_000,
+}, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'riflo-punch-test-'));
+  const source = join(directory, 'source.mp4');
+  const output = join(directory, 'output.mp4');
+  try {
+    // Full-resolution source so the quality cap allows the punch-in.
+    await execute(process.env.FFMPEG_PATH!, ['-v', 'error', '-loop', '1', '-framerate', '30', '-i', new URL('./fixtures/speaker.png', import.meta.url).pathname,
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=12', '-vf', 'scale=1440:2560', '-t', '12', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-shortest', source]);
+    let events: { type: string }[] = [];
+    const render = createVideoRenderer({
+      ffmpegPath: process.env.FFMPEG_PATH!, ffprobePath: process.env.FFPROBE_PATH!, readSource: () => createReadStream(source),
+      onTimeline: (timeline) => { events = timeline.visualEvents; },
+      storage: { uploadFile: async (_path, local) => { await writeFile(output, await readFile(local)); }, remove: async () => {} },
+    });
+    // Back-to-back words keep one segment; alternating phrases request three punches; only two survive spacing.
+    const words = Array.from({ length: 6 }, (_, i) => ({ text: `Word${i}.`, start: i * 2, end: i * 2 + 2 }));
+    await render({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }],
+      edit: { cuts: [], phrases: words.map((_, i) => ({ from: i, to: i, keyword: i, punchIn: i % 2 === 1 })) } },
+      { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 50_000_000 }, uid: 'alice', id: 'punch', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim,
+      { text: words.map(word => word.text).join(' '), words, shots: [{ start: 0, end: 6, face: { cx: 0.45, cy: 0.4, width: 0.3, height: 0.2 } }, { start: 6, end: 8, face: null }, { start: 8, end: 12, face: { cx: 0.55, cy: 0.4, width: 0.3, height: 0.2 } }] }, new AbortController().signal);
+    assert.equal(events.filter(event => event.type === 'zoom_in').length, 2, 'Exactly two punch-ins must actually render.');
+    const { stdout } = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-show_entries', 'stream=codec_type,duration,nb_frames', '-of', 'json', output]);
+    const { streams } = JSON.parse(stdout) as { streams: Array<{ codec_type: string; duration: string; nb_frames: string }> };
+    const video = streams.find(stream => stream.codec_type === 'video')!;
+    const audio = streams.find(stream => stream.codec_type === 'audio')!;
+    assert.ok(Math.abs(Number(video.duration) - Number(audio.duration)) <= 1 / shortVideoLimits.framesPerSecond,
+      `Video ${video.duration}s and audio ${audio.duration}s must stay within one frame.`);
+    assert.equal(Number(video.nb_frames), 12 * shortVideoLimits.framesPerSecond, 'Punch pieces must preserve every source frame.');
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -271,7 +329,7 @@ test('a killed media process fails the render without retrying generation', asyn
     readSource: () => { throw Object.assign(Error('Media process timed out.'), { killed: true }); },
     storage: { uploadFile: async () => assert.fail('Killed render cannot upload'), remove: async () => assert.fail('No upload started') },
   });
-  const claim = { project: { uid: 'alice', id: 'killed', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim;
+  const claim = { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 20_000_000 }, uid: 'alice', id: 'killed', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim;
   await assert.rejects(render(plan, claim, transcript, new AbortController().signal), { code: 'video_render_failed', retryable: false });
 });
 
@@ -280,6 +338,7 @@ test('video renderer passes -format_whitelist and injected decodedMediaLimits on
   const fakeFfmpeg = join(directory, 'fake-ffmpeg');
   const fakeFfprobe = join(directory, 'fake-ffprobe');
   const callsFile = join(directory, 'ffmpeg-calls.jsonl');
+  let timeline: import('../../src/generation/video.js').VideoTimeline | undefined;
   await writeFile(fakeFfmpeg, `#!${process.execPath}
 const fs = require('node:fs');
 const args = process.argv.slice(2);
@@ -289,24 +348,27 @@ if (out.endsWith('.pcm')) fs.writeFileSync(out, Buffer.alloc(1600));
 else if (out.endsWith('.mp4')) fs.writeFileSync(out, Buffer.from('mp4-bytes'));
 `, { mode: 0o755 });
   await writeFile(fakeFfprobe, `#!${process.execPath}
+const duration = [...JSON.parse(require('node:fs').readFileSync(${JSON.stringify(callsFile)}, 'utf8').trim().split('\\n').at(-1)).join(';').matchAll(/trim=end_frame=(\\d+)/g)].reduce((sum, match) => sum + Number(match[1]), 0) / ${shortVideoLimits.framesPerSecond};
 process.stdout.write(JSON.stringify({
-  format: { duration: '10.1', format_name: 'mov,mp4,m4a,3gp,3g2,mj2' },
+  format: { duration: String(duration), format_name: 'mov,mp4,m4a,3gp,3g2,mj2' },
   streams: [
-    { codec_type: 'video', codec_name: 'h264', width: ${shortVideoLimits.width}, height: ${shortVideoLimits.height} },
+    { codec_type: 'video', codec_name: 'h264', width: process.argv.includes('-select_streams') ? 1440 : ${shortVideoLimits.width}, height: process.argv.includes('-select_streams') ? 2560 : ${shortVideoLimits.height} },
     { codec_type: 'audio', codec_name: 'aac' },
   ],
 }));
 `, { mode: 0o755 });
   try {
     const render = createVideoRenderer({
+      onTimeline: value => { timeline = value; },
       ffmpegPath: fakeFfmpeg,
       ffprobePath: fakeFfprobe,
       readSource: () => Readable.from(Buffer.from('source-bytes')),
       storage: { uploadFile: async () => {}, remove: async () => {} },
-      decodedMediaLimits: { maxPixels: 123456 },
+      decodedMediaLimits: { maxPixels: 4000000 },
     });
-    const claim = { project: { uid: 'alice', id: 'whitelist', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim;
-    await render(plan, claim, transcript, new AbortController().signal);
+    const claim = { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 20_000_000 }, uid: 'alice', id: 'whitelist', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim;
+    await render({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 11 }] }, claim,
+      { text: 'Two words.', words: [{ text: 'Two', start: 0, end: 5 }, { text: 'words.', start: 6, end: 11 }] }, new AbortController().signal);
     const invocations = (await readFile(callsFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as string[]);
     // readPcm (head + tail), loudnorm-measure, and encode
     assert.ok(invocations.length >= 4, `Expected >= 4 ffmpeg calls, got ${invocations.length}`);
@@ -317,8 +379,137 @@ process.stdout.write(JSON.stringify({
       assert.equal(args[formatIndex + 1], allowedSourceFormats);
     }
     const encodeArgs = invocations.at(-1)!;
-    assert.equal(encodeArgs[encodeArgs.indexOf('-max_pixels') + 1], '123456');
+    assert.equal(encodeArgs.filter(arg => arg === '-i').length, 2, 'Long pause splits the render into two inputs');
+    assert.equal(invocations.filter(args => args.at(-1)!.endsWith('.mp4')).length, 1, 'One video encode');
+    assert.equal(encodeArgs[encodeArgs.indexOf('-max_pixels') + 1], '4000000');
+    const graph = encodeArgs[encodeArgs.indexOf('-filter_complex') + 1]!;
+    const finishedPicture = '[video]scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,eq=contrast=1.05:saturation=1.08,vignette=angle=PI/10:dither=0,noise=alls=2:allf=t+u,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30';
+    assert.ok(graph.includes(`${finishedPicture}[out]`), 'Finish follows concat/scale and precedes padding without captions');
+    assert.ok(!graph.includes('overlay='), 'No text overlay without captions');
+    assert.deepEqual(timeline!.visualEvents, []);
+    assert.ok(!graph.includes('[zoom0]crop'));
+    assert.ok(!graph.includes('scale2ref'), 'Bare joins do not punch in');
+    const baseline = await resolveCutSegments({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 5 }, { startSeconds: 6, endSeconds: 11 }] },
+      { text: 'Two words.', words: [{ text: 'Two', start: 0, end: 5 }, { text: 'words.', start: 6, end: 11 }] }, 12, async () => new Int16Array(800));
+    const baselineFrames = baseline.map(segmentFrameCount);
+    const actualFrames = [...graph.matchAll(/trim=end_frame=(\d+)/g)].map(match => Number(match[1]));
+    assert.deepEqual(actualFrames, baselineFrames);
+    assert.equal(actualFrames.reduce((a, b) => a + b, 0), baselineFrames.reduce((a, b) => a + b, 0));
+    assert.ok(graph.includes('atrim=start=0.000000:duration='), 'Audio still begins at its original input offset');
+
+    const words = [{ text: 'One', start: 0, end: 3 }, { text: 'two', start: 4, end: 7 }, { text: 'three', start: 8, end: 12 }];
+    const controls = resolveGenerationControls({ formats: { short_videos: { captions: true } } }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, { status: 'resolved', defaults: {} });
+    await render({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }],
+      edit: { cuts: [], phrases: words.map((_, index) => ({ from: index, to: index, keyword: index, punchIn: false })) } }, { ...claim, batch: { controls } } as GenerationClaim,
+      { text: 'Three words.', words }, new AbortController().signal);
+    const threeArgs = JSON.parse((await readFile(callsFile, 'utf8')).trim().split('\n').at(-1)!) as string[];
+    const threeGraph = threeArgs[threeArgs.indexOf('-filter_complex') + 1]!;
+    assert.equal(threeArgs.filter(arg => arg === '-i').length, 4, 'Three source inputs plus captions only');
+    assert.equal(threeGraph.split('overlay=').length - 1, 1, 'Captions are the only text overlay');
+    assert.ok(threeGraph.includes(`${finishedPicture}[scaled]`));
+    assert.ok(threeGraph.indexOf('[scaled][cap]overlay=') > threeGraph.indexOf(`${finishedPicture}[scaled]`), 'Captions overlay the finished, padded picture');
+    for (const filter of ['eq=', 'vignette=', 'noise=']) assert.equal(threeGraph.split(filter).length - 1, 1, 'Finish runs once after concatenation');
+    const resolved = await resolveCutSegments({ status: 'ok', segments: words.map(word => ({ startSeconds: word.start, endSeconds: word.end })) },
+      { text: 'Three words.', words }, 12, async () => new Int16Array(800));
+    const counts = resolved.map(segmentFrameCount);
+    assert.deepEqual([...threeGraph.matchAll(/trim=end_frame=(\d+)/g)].map(match => Number(match[1])),
+      counts);
+    const seeks = threeArgs.flatMap((arg, index) => arg === '-ss' ? [Number(threeArgs[index + 1])] : []);
+    const trims = [...threeGraph.matchAll(/atrim=start=([\d.]+):duration=([\d.]+)/g)];
+    for (let index = 0; index < resolved.length; index++) {
+      const lead = index > 0 ? shortVideoLimits.crossfadeSeconds / 2 : 0;
+      const trail = index < 2 ? shortVideoLimits.crossfadeSeconds / 2 : 0;
+      assert.ok(Math.abs(seeks[index]! + Number(trims[index]![1]) - (resolved[index]!.startSeconds - lead)) < 0.000002,
+        'Earlier picture seeks preserve the original audio start');
+      assert.ok(Math.abs(Number(trims[index]![2]) - (counts[index]! / shortVideoLimits.framesPerSecond + lead + trail)) < 0.000001,
+        'Audio samples and crossfade durations retain their original ranges');
+    }
+    assert.equal(threeGraph.match(/acrossfade=/g)?.length, 2);
+    assert.ok(timeline);
+    assert.equal(timeline.firstFrame, 0);
+    assert.equal(timeline.durationFrames, counts.reduce((a, b) => a + b, 0));
+    assert.deepEqual(timeline.cuts.map(cut => [cut.frame, cut.change]),
+      [[counts[0]!, 'cut'], [counts[0]! + counts[1]!, 'cut']]);
+    assert.equal(timeline.audioSegments[1]!.startFrame, counts[0]);
+    assert.equal(timeline.captionPages.length, 3);
+    assert.deepEqual(timeline.captionPages.flatMap(page => page.keywords.map(keyword => keyword.wordIndex)), [0, 1, 2]);
+    assert.ok(timeline.captionPages.every(page => page.keywords[0]!.startFrame === page.startFrame));
+    assert.ok(timeline.captionPages.every(page => page.startFrame < timeline!.durationFrames));
+
+    const continuousWords = Array.from({ length: 6 }, (_, i) => ({ text: `Word${i}.`, start: i * 2, end: i * 2 + 2 }));
+    const continuous: ShortVideoContent = { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }],
+      edit: { cuts: [], phrases: continuousWords.map((_, i) => ({ from: i, to: i, keyword: i, punchIn: false })) } };
+    const continuousTranscript = { text: 'Words', words: continuousWords };
+    await render(continuous, { ...claim, batch: { controls } } as GenerationClaim, continuousTranscript, new AbortController().signal);
+    const baselineTimeline = structuredClone(timeline!);
+    const beforeArgs = JSON.parse((await readFile(callsFile, 'utf8')).trim().split('\n').at(-1)!) as string[];
+    continuous.edit!.phrases[1]!.punchIn = true;
+    await render(continuous, { ...claim, batch: { controls } } as GenerationClaim, continuousTranscript, new AbortController().signal);
+    const afterArgs = JSON.parse((await readFile(callsFile, 'utf8')).trim().split('\n').at(-1)!) as string[];
+    const beforeGraph = beforeArgs[beforeArgs.indexOf('-filter_complex') + 1]!;
+    const afterGraph = afterArgs[afterArgs.indexOf('-filter_complex') + 1]!;
+    assert.equal(afterArgs.filter(arg => arg === '-ss').length, 1);
+    assert.ok(!afterGraph.includes('crop=iw/1.20000000:ih/1.20000000'), 'Failed render shot pass disables punches');
+    assert.deepEqual(afterGraph.match(/trim=end_frame=\d+/g), beforeGraph.match(/trim=end_frame=\d+/g));
+    const audio = (graph: string) => graph.split(';').filter(filter => /\[0:a:0\]|\[a0\]/.test(filter));
+    assert.deepEqual(audio(afterGraph), audio(beforeGraph));
+    assert.deepEqual(timeline!.audioSegments, baselineTimeline.audioSegments);
+    assert.deepEqual(timeline!.captionPages, baselineTimeline.captionPages);
+    assert.equal(timeline!.durationFrames, baselineTimeline.durationFrames);
+    assert.deepEqual(timeline!.cuts, []);
+    assert.deepEqual(timeline!.visualEvents, []);
+    await render(continuous, { ...claim, batch: { controls } } as GenerationClaim, { ...continuousTranscript, shots: [{ start: 0, end: 12, face: null }] }, new AbortController().signal);
+    assert.deepEqual(timeline!.visualEvents, [], 'Renderer must reject requested punches on a card');
+    assert.equal(timeline!.durationFrames, baselineTimeline.durationFrames);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('render shots catch non-keyframe cuts and change crop on the first new camera frame at fractional fps', {
+  skip: !process.env.FFMPEG_PATH || !process.env.FFPROBE_PATH, timeout: 180_000,
+}, async () => {
+  const { renderShots } = await import('../../src/generation/face.js');
+  const directory = await mkdtemp(join(tmpdir(), 'riflo-exact-shots-'));
+  try {
+    const speaker = await sharp(new URL('./fixtures/speaker.png', import.meta.url).pathname).toBuffer();
+    for (const [name, left, background, color] of [['a', 20, 'black', 'red'], ['b', 440, 'white', 'blue']] as const) {
+      const marker = await sharp({ create: { width: 180, height: 40, channels: 3, background: color } }).png().toBuffer();
+      await sharp({ create: { width: 640, height: 360, channels: 3, background } })
+        .composite([{ input: speaker, left, top: 0 }, { input: marker, left, top: 320 }]).png().toFile(join(directory, `${name}.png`));
+    }
+    for (const rate of ['30000/1001', '24000/1001']) {
+      const source = join(directory, 'source.mp4'), output = join(directory, 'output.mp4');
+      const sourceFps = rate === '30000/1001' ? 30000 / 1001 : 24000 / 1001;
+      const startSeconds = rate === '30000/1001' ? 0 : 0.2;
+      const cut = 40 / sourceFps, boundary = Math.round((cut - startSeconds) * 30);
+      await execute(process.env.FFMPEG_PATH!, ['-v', 'error', '-y', '-loop', '1', '-framerate', rate, '-i', join(directory, 'a.png'),
+        '-loop', '1', '-framerate', rate, '-i', join(directory, 'b.png'), '-f', 'lavfi', '-i', 'sine=duration=12',
+        '-filter_complex', '[0:v]trim=end_frame=40,setpts=PTS-STARTPTS[a];[1:v]trim=duration=12,setpts=PTS-STARTPTS[b];[a][b]concat=n=2:v=1:a=0[v]',
+        '-map', '[v]', '-map', '2:a', '-t', '12', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '300', '-sc_threshold', '0', '-c:a', 'aac', source]);
+      const probe = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-select_streams', 'v', '-show_frames', '-show_entries', 'frame=key_frame,best_effort_timestamp_time', '-of', 'json', source]);
+      const sourceFrames = JSON.parse(probe.stdout).frames;
+      assert.equal(sourceFrames[40].key_frame, 0, 'The hard cut is not a keyframe');
+      assert.ok(Math.abs(Number(sourceFrames[40].best_effort_timestamp_time) - cut) < 0.00001);
+      const shots = await renderShots(source, [{ startSeconds: 0.2, endSeconds: 12 }], directory, process.env.FFMPEG_PATH!, 4000000, new AbortController().signal);
+      assert.equal(shots?.length, 2);
+      assert.ok(Math.abs(shots![1]!.start - cut) < 1 / sourceFps, 'Seek-relative times become source seconds');
+      assert.ok(shots![0]!.face!.cx < 0.3 && shots![1]!.face!.cx > 0.7);
+      const words = Array.from({ length: 6 }, (_, i) => ({ text: 'Words.', start: i === 0 ? startSeconds : i * 2, end: i * 2 + 2 }));
+      const controls = resolveGenerationControls({ sourceWindow: { startSeconds, endSeconds: 12 } }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, { status: 'resolved', defaults: {} });
+      const render = createVideoRenderer({ ffmpegPath: process.env.FFMPEG_PATH!, ffprobePath: process.env.FFPROBE_PATH!,
+        readSource: () => createReadStream(source), storage: { uploadFile: async (_, local) => { await writeFile(output, await readFile(local)); }, remove: async () => {} } });
+      await render({ status: 'ok', segments: [{ startSeconds, endSeconds: 12 }] },
+        { batch: { controls }, project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 50000000 }, uid: 'alice', id: 'fractional', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim,
+        { text: '', words, shots: [{ start: 0, end: 12, face: { cx: 0.1, cy: 0.4, width: 0.1, height: 0.2 } }] }, new AbortController().signal);
+      const raw = await execute(process.env.FFMPEG_PATH!, ['-v', 'error', '-i', output, '-vf', `select='between(n,${boundary - 1},${boundary + 1})',crop=2:2:540:1800`, '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], { encoding: 'buffer' });
+      assert.equal(raw.stdout.length, 36);
+      for (let i = 0; i < 3; i++) {
+        const pixel = raw.stdout.subarray(i * 12, i * 12 + 3), channel = i === 0 ? 0 : 2;
+        assert.ok(pixel[channel]! > 100 && pixel[(channel + 1) % 3]! < 50, `${rate} frame ${boundary - 1 + i}: ${pixel.toString('hex')}`);
+      }
+    }
+    assert.equal(await renderShots('missing', [{ startSeconds: 0, endSeconds: 1 }], directory, process.env.FFMPEG_PATH!, 4000000, new AbortController().signal), undefined);
+    await assert.rejects(renderShots('missing', [{ startSeconds: 0, endSeconds: 1 }], directory, process.env.FFMPEG_PATH!, 4000000, AbortSignal.abort()));
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });
