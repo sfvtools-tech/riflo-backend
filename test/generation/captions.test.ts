@@ -463,7 +463,7 @@ async function sampleCaption(tokens: string[], captionStyle: typeof captionStyle
 }
 
 test('oversized words stay whole on their own page in every style', async () => {
-  for (const style of captionStyleNames) for (const token of ['antidisestablishmentarianism', 'https://example.com/abcdefghijklmnopqrstuvwxyz']) {
+  for (const style of captionStyleNames) for (const token of ['pneumonoultramicroscopicsilicovolcanoconiosis', 'https://example.com/abcdefghijklmnopqrstuvwxyz']) {
     await sampleCaption(['go', token], style, async ({ pages, cues }) => {
       assert.deepEqual(pages.map(page => page.lines), [['go'], [token]]);
       assert.equal(cues.filter(cue => cue.parts.some(part => part.text === token)).length, 1);
@@ -582,20 +582,22 @@ test('14: box reserves only keyword-adjacent gaps with stable glyph positions', 
 });
 
 test('15: two-line pages balance real line widths', async () => {
-  for (const style of ['line', 'box'] as const) await sampleCaption('Nobody tells you how hard it is'.split(' '), style, async ({ pages }) => {
+  for (const style of ['line', 'box'] as const) await sampleCaption('Nobody ever really tells you just how hard it is'.split(' '), style, async ({ pages }) => {
     assert.equal(pages.length, 1);
     assert.equal(pages[0]!.lines.length, 2);
     assert.ok(pages[0]!.lines.every(line => line.split(' ').length > 1));
   });
 });
 
+// Inputs are chosen to wrap the same way in Noto Sans (CI, production) and macOS fallbacks.
+// Two frames of slack: a word swapped onto a page break keeps a minimum hold before the next page.
 for (const outOfOrder of [false, true]) test(`${outOfOrder ? 17 : 16}: ASR starts remain timely across pages`, async () => {
   await withDirectory(async directory => {
     const words = 'We tried everything and nothing worked until we changed one small thing today'.split(' ').map((text, i) => ({ text, start: 0.5 + i * 0.45, end: 0.5 + i * 0.45 + 0.7 }));
     if (outOfOrder) for (const i of [3, 9]) { const a = words[i]!, b = words[i + 1]!; [a.start, b.start] = [b.start, a.start]; [a.end, b.end] = [b.end, a.end]; }
     const { cues } = await prepareCaptions({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 8 }], edit: { captionStyle: 'line', cuts: [], phrases: [{ from: 0, to: words.length - 1, keyword: words.length - 1, punchIn: false }] } }, { text: '', words }, directory, new AbortController().signal);
     let start = 0;
-    for (const [i, word] of words.entries()) { start = Math.max(start, word.start); const cue = cues.find(cue => cue.parts.some(part => part.wordIndex === i) && cue.spokenWordIndex >= i)!; assert.ok(Math.abs(cue.startFrame - Math.floor(start * 30 + 1e-9)) <= 1); }
+    for (const [i, word] of words.entries()) { start = Math.max(start, word.start); const cue = cues.find(cue => cue.parts.some(part => part.wordIndex === i) && cue.spokenWordIndex >= i)!; assert.ok(Math.abs(cue.startFrame - Math.floor(start * 30 + 1e-9)) <= 2); }
   });
 });
 
