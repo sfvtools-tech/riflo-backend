@@ -380,9 +380,11 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         : undefined;
 
       const framing = await sampleFace(source, renderSegments, directory, ffmpegPath, ffprobePath, maxPixels, signal, Boolean(shots));
-      // HLG (iPhone default) and PQ sources look washed out unless mapped to SDR bt709. ffmpeg 8+ swscale tonemaps without zimg.
+      // HLG (iPhone default) and PQ sources look washed out unless mapped to SDR bt709. ffmpeg 8+ swscale converts without zimg but clips above reference white (no highlight roll-off).
       const toSdr = ['arib-std-b67', 'smpte2084'].includes(framing.colorTransfer as string) ? ':out_transfer=bt709:out_primaries=bt709:out_color_matrix=bt709' : '';
       const stretches = punchSchedule({ ...plan, segments: original.segments }, { ...transcript, shots }, renderSegments, offsets, framing);
+      const inputs = [...segmentInputs];
+      if (captions) inputs.push('-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '0', '-i', captions.path);
       const videoFilters = renderSegments.flatMap((segment, index) => {
         const lead = inputLeads[index]! + offsets[index]! / fps;
         const frames = videoFrames[index]!;
@@ -423,9 +425,12 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         ...videoFilters,
         ...audioFilters,
         `${selectedVideo}concat=n=${renderSegments.length}:v=1:a=0[video]`,
+        // Finish the scaled picture before adding black bars or captions.
+        `[video]scale=${shortVideoLimits.width}:${shortVideoLimits.height}:force_original_aspect_ratio=decrease:force_divisible_by=2${toSdr},${finishFilters},pad=${shortVideoLimits.width}:${shortVideoLimits.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}[${captions ? 'scaled' : 'out'}]`,
       ];
-      // Finish the scaled picture before adding black bars or captions.
-      const finished = `[video]scale=${shortVideoLimits.width}:${shortVideoLimits.height}:force_original_aspect_ratio=decrease:force_divisible_by=2${toSdr},${finishFilters},pad=${shortVideoLimits.width}:${shortVideoLimits.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}`;
+      if (captions) {
+        filters.push(`[${renderSegments.length}:v]fps=${fps}[cap]`, `[scaled][cap]overlay=x=${captionLayout.x}:y=${captionLayout.y}:eof_action=pass:repeatlast=0[out]`);
+      }
 
       if (onTimeline) {
         let pictureFrame = 0, audioFrame = 0;
@@ -449,11 +454,8 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
       }
 
       await traceWorkerAwait('video.encode', () => runMediaTool(ffmpegPath, [
-        '-nostdin', '-v', 'error', ...segmentInputs,
-        ...(captions ? ['-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '0', '-i', captions.path] : []),
-        '-filter_complex', [...filters, ...(captions
-          ? [`${finished}[scaled]`, `[${renderSegments.length}:v]fps=${fps}[cap]`, `[scaled][cap]overlay=x=${captionLayout.x}:y=${captionLayout.y}:eof_action=pass:repeatlast=0[out]`]
-          : [`${finished}[out]`])].join(';'), '-map', '[out]', '-map', '[audio]',
+        '-nostdin', '-v', 'error', ...inputs,
+        '-filter_complex', filters.join(';'), '-map', '[out]', '-map', '[audio]',
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-maxrate', '8M', '-bufsize', '16M',
         '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-movflags', '+faststart', '-map_metadata', '-1', '-map_chapters', '-1', '-fs', String(shortVideoLimits.maxBytes), output,
       ], { signal, timeout: 180_000 }), trace, false, 190_000);

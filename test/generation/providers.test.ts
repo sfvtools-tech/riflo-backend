@@ -616,18 +616,34 @@ test('a video edit aborted mid-flight by the edit timeout still ships the select
   const answer = { status: 'ok', segments: [{ startSeconds: 2, endSeconds: 8 }, { startSeconds: 12, endSeconds: 18 }] };
   const warnings: any[] = [];
   t.mock.method(console, 'warn', (_prefix: string, json: string) => warnings.push(JSON.parse(json)));
+  // The edit timeout is shortened to 20 ms so it fires while the edit request waits.
+  const timeouts: number[] = [];
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (milliseconds: number) => {
+    timeouts.push(milliseconds);
+    return timeout(20);
+  });
   const worker = new AbortController();
   let calls = 0;
-  const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async (_url, options) => {
+  let editSignal: AbortSignal | undefined;
+  const providers = createGenerationProviders({ config, now: () => 0, audio: async () => assert.fail(), request: async (_url, options) => {
     calls++;
     if (calls === 1) return anthropicResponse(answer);
-    // fetch rejects with the timeout signal's reason when the edit timeout fires during the request.
-    assert.equal(options!.signal!.aborted, false);
-    throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    // Waits for the abort like fetch; without an edit timeout it gives up after 2 s with a plain error.
+    editSignal = options!.signal!;
+    return new Promise((_resolve, reject) => {
+      const fallback = setTimeout(() => reject(Error('edit was never aborted')), 2_000);
+      editSignal!.addEventListener('abort', () => {
+        clearTimeout(fallback);
+        reject(editSignal!.reason);
+      });
+    });
   } });
-  const result = await providers.generate(source, { id: 'edit-timeout', feature: 'short_videos', ordinal: 1, attempts: 1, status: 'pending', errorCode: null }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, worker.signal, markRequest, { actualDurationSeconds: 20, deadline: Date.now() + 180_000 });
+  const result = await providers.generate(source, { id: 'edit-timeout', feature: 'short_videos', ordinal: 1, attempts: 1, status: 'pending', errorCode: null }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, worker.signal, markRequest, { actualDurationSeconds: 20, deadline: 50_000 });
   assert.deepEqual(result.value, answer);
   assert.equal(calls, 2);
+  assert.deepEqual(timeouts, [45_000]);
+  assert.equal(editSignal?.aborted, true);
   assert.equal(worker.signal.aborted, false);
   assert.ok(warnings.some(event => event.event === 'provider.video_edit_failed' && event.slotId === 'edit-timeout'));
 });
@@ -646,7 +662,7 @@ test('a video edit without enough time before the worker deadline is skipped and
   assert.deepEqual(result.value, answer);
   assert.equal(calls, 1);
   assert.equal(result.usage.inputTokens, 100);
-  assert.ok(warnings.some(event => event.event === 'provider.video_edit_failed' && event.slotId === 'late-edit'));
+  assert.ok(warnings.some(event => event.event === 'provider.video_edit_skipped' && event.slotId === 'late-edit'));
 });
 
 test('a failed skill retry drops the retry turns before asking for the video edit', async () => {

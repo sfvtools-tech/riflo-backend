@@ -23,7 +23,7 @@ export function punchSchedule(plan: ShortVideoContent, transcript: Transcript, s
       if (!phrase.punchIn || count >= 2 || word.start < segment.startSeconds || end.end > segment.endSeconds) continue;
       const shot = transcript.shots?.find(s => s.face && word.start >= s.start && end.end <= s.end);
       if (!shot) continue;
-      const level = punchLevel(crop, shot.face ?? (crop.face?.found ? crop.face : undefined));
+      const level = punchLevel(crop, shot.face);
       if (!level) continue;
       // Cut in on the phrase Claude chose; hold to the end of its sentence.
       let last = phrase.to;
