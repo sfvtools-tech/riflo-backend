@@ -27,7 +27,7 @@ function harness(answers: Array<object | (() => Response)>) {
   } });
   return { requests, generate: (feature: GenerationFeature = 'newsletters', signal = new AbortController().signal, guard: (metadata: ProviderRequest) => Promise<void> = noRequestGuard) => providers.generate(
     transcript, { id: `${feature}-1`, feature, ordinal: 1, attempts: 1, status: 'pending', errorCode: null },
-    { x_posts: 0, linkedin_posts: 0, [feature]: 1 }, signal, guard,
+    { x_posts: 0, linkedin_posts: 0, [feature]: 1 }, signal, guard, { deadline: Date.now() + 180_000 },
   ) };
 }
 test('newsletter body targets and historical overshoots pass with exactly one provider call', async () => {

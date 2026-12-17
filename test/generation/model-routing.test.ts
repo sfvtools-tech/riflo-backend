@@ -44,12 +44,12 @@ test('production SDK routes video to adaptive Opus and writing corrections to So
   } });
   const slot = { id: 'fixture', ordinal: 1, status: 'pending' as const, attempts: 1, errorCode: null };
   const mark = async (value: ProviderRequest) => { marks.push(value); };
-  const video = await providers.generate(source, { ...slot, feature: 'short_videos' }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, new AbortController().signal, mark, { actualDurationSeconds: 10 });
+  const video = await providers.generate(source, { ...slot, feature: 'short_videos' }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, new AbortController().signal, mark, { deadline: Date.now() + 180_000, actualDurationSeconds: 10 });
   assert.equal(video.model, config.videoModel);
   assert.equal(video.rates!.model, config.videoModel);
   assert.equal(video.usage.textCalls![0]!.model, config.videoModel);
   assert.equal(estimateCost(video.usage, video.rates, 'generate').amountMicros, 1600);
-  const writing = await providers.generate(source, { ...slot, feature: 'x_posts' }, { x_posts: 1, linkedin_posts: 0 }, new AbortController().signal, mark);
+  const writing = await providers.generate(source, { ...slot, feature: 'x_posts' }, { x_posts: 1, linkedin_posts: 0 }, new AbortController().signal, mark, { deadline: Date.now() + 180_000 });
   assert.equal(sent.length, 4);
   assert.equal(writing.usage.textCalls!.length, 2);
   assert.ok(writing.usage.textCalls!.every(call => call.model === config.textModel));
@@ -69,7 +69,7 @@ test('explicit video override and failed responses retain selected model usage a
     assert.equal(body.model, 'custom-video');
     return response(body.model, { status: 'insufficient_source', segments: [] });
   } });
-  await assert.rejects(providers.generate(source, { id: 'video', feature: 'short_videos', ordinal: 1, status: 'pending', attempts: 1, errorCode: null }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, new AbortController().signal, async value => { mark = value; }, { actualDurationSeconds: 10 }), (error: any) => error.code === 'insufficient_source' && error.model === 'custom-video' && error.usage.textCalls[0].model === 'custom-video');
+  await assert.rejects(providers.generate(source, { id: 'video', feature: 'short_videos', ordinal: 1, status: 'pending', attempts: 1, errorCode: null }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, new AbortController().signal, async value => { mark = value; }, { deadline: Date.now() + 180_000, actualDurationSeconds: 10 }), (error: any) => error.code === 'insufficient_source' && error.model === 'custom-video' && error.usage.textCalls[0].model === 'custom-video');
   assert.equal(mark!.model, 'custom-video');
   assert.equal(mark!.rates!.model, 'custom-video');
   assert.equal(mark!.rates!.inputMicrosPerMillion, 123);
@@ -111,7 +111,7 @@ test('newsletter creation and correction use their selected model while blogs re
     } });
     const slot = { id: 'fixture', ordinal: 1, status: 'pending' as const, attempts: 1, errorCode: null };
     const mark = async (value: ProviderRequest) => { marks.push(value); };
-    const newsletter = await providers.generate(source, { ...slot, feature: 'newsletters' }, { x_posts: 0, linkedin_posts: 0, newsletters: 1 }, new AbortController().signal, mark);
+    const newsletter = await providers.generate(source, { ...slot, feature: 'newsletters' }, { x_posts: 0, linkedin_posts: 0, newsletters: 1 }, new AbortController().signal, mark, { deadline: Date.now() + 180_000 });
     assert.equal(newsletterCalls, 2);
     assert.equal(newsletter.model, config.newsletterModel);
     assert.equal(newsletter.rates!.model, config.newsletterModel);
@@ -119,7 +119,7 @@ test('newsletter creation and correction use their selected model while blogs re
     assert.deepEqual(marks.map(value => value.model), [config.newsletterModel, config.newsletterModel]);
     assert.ok(marks[1]!.lengthCorrection);
     assert.equal(estimateCost(newsletter.usage, newsletter.rates, 'generate').amountMicros, override ? null : 1600);
-    const blog = await providers.generate(source, { ...slot, feature: 'blogs' }, { x_posts: 0, linkedin_posts: 0, blogs: 1 }, new AbortController().signal, mark);
+    const blog = await providers.generate(source, { ...slot, feature: 'blogs' }, { x_posts: 0, linkedin_posts: 0, blogs: 1 }, new AbortController().signal, mark, { deadline: Date.now() + 180_000 });
     assert.equal(blog.model, config.textModel);
     assert.equal(blog.rates!.model, config.textModel);
     assert.equal(blog.rates!.inputMicrosPerMillion, 2_000_000);

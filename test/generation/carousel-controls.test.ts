@@ -39,7 +39,7 @@ test('Light provider bounds reject oversized model copy after one correction whi
     calls++; sent = JSON.parse(String(options!.body));
     return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture', content: [readsSkill, { type: 'text', text: JSON.stringify(value) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
   } });
-  await assert.rejects(providers.generate({ text: 'Source explanation.', words: [] }, { id: 'slides', feature: 'carousels', ordinal: 1, status: 'pending', attempts: 1, errorCode: null }, selection, new AbortController().signal, async () => {}, { controls: controls('light') }), (error: any) => error.code === 'invalid_generated_output' && error.validation.limit === 160 && error.usage.inputTokens === 200);
+  await assert.rejects(providers.generate({ text: 'Source explanation.', words: [] }, { id: 'slides', feature: 'carousels', ordinal: 1, status: 'pending', attempts: 1, errorCode: null }, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls: controls('light') }), (error: any) => error.code === 'invalid_generated_output' && error.validation.limit === 160 && error.usage.inputTokens === 200);
   assert.equal(calls, 2);
   const slides = sent.output_config.format.schema.properties.slides;
   assert.equal(slides.maxItems, undefined);
@@ -68,7 +68,7 @@ test('malformed UTF-16 is rejected through validation and the SDK escaped-JSON p
     assert.ok(encoded.includes('\\ud800'));
     return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture', content: [readsSkill, { type: 'text', text: encoded }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
   } });
-  await assert.rejects(providers.generate({ text: 'Source explanation.', words: [] }, { id: 'slides', feature: 'carousels', ordinal: 1, status: 'pending', attempts: 1, errorCode: null }, selection, new AbortController().signal, async () => {}, { controls: controls('light') }), (error: any) => error.code === 'invalid_generated_output' && error.validation.reason === 'invalid_characters' && error.usage.inputTokens === 100);
+  await assert.rejects(providers.generate({ text: 'Source explanation.', words: [] }, { id: 'slides', feature: 'carousels', ordinal: 1, status: 'pending', attempts: 1, errorCode: null }, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls: controls('light') }), (error: any) => error.code === 'invalid_generated_output' && error.validation.reason === 'invalid_characters' && error.usage.inputTokens === 100);
   assert.equal(calls, 1);
   let uploads = 0;
   const renderer = createCarouselRenderer({ storage: { uploadBytes: async () => { uploads++; }, remove: async () => {} } });

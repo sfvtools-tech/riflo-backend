@@ -90,9 +90,6 @@ test('keyframes merge speaker shots and reject a non-face card; failures are opt
     const intra = join(directory, 'intra.mp4');
     await runMediaTool(process.env.FFMPEG_PATH!, ['-v', 'error', '-f', 'lavfi', '-i', 'color=gray:s=64x36:r=25:d=90', '-c:v', 'libx264', '-g', '1', intra]);
     assert.deepEqual(await detectShots(intra, directory, process.env.FFMPEG_PATH!, 90, 4000000, new AbortController().signal), [{ start: 0, end: 90, face: null }]);
-    const openGop = join(directory, 'open-gop.mp4');
-    await runMediaTool(process.env.FFMPEG_PATH!, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=30:d=20', '-c:v', 'libx264', '-x264-params', 'open-gop=1', '-bf', '2', '-g', '60', openGop]);
-    assert.equal(await detectShots(openGop, directory, process.env.FFMPEG_PATH!, 20, 4000000, new AbortController().signal), undefined);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 

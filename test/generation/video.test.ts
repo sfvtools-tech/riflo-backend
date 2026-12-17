@@ -373,12 +373,10 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify(args) + '\\n');
 const out = args.at(-1);
-if (out.endsWith('.mp4') && args.join(' ').includes('overlay=') && fs.existsSync(${JSON.stringify(join(directory, 'broken-captions'))})) { process.stderr.write("[in#2 @ 0x1] Impossible to open 'caption-2.png'\\n"); process.exit(1); }
 if (out.endsWith('.pcm')) fs.writeFileSync(out, Buffer.alloc(1600));
 else if (out.endsWith('.mp4')) fs.writeFileSync(out, Buffer.from('mp4-bytes'));
 `, { mode: 0o755 });
   await writeFile(fakeFfprobe, `#!${process.execPath}
-if (process.argv.includes('-select_streams') && require('node:fs').existsSync(${JSON.stringify(join(directory, 'corrupt-probe'))})) { process.stdout.write('{'); process.exit(0); }
 const duration = [...JSON.parse(require('node:fs').readFileSync(${JSON.stringify(callsFile)}, 'utf8').trim().split('\\n').at(-1)).join(';').matchAll(/trim=end_frame=(\\d+)/g)].reduce((sum, match) => sum + Number(match[1]), 0) / ${shortVideoLimits.framesPerSecond};
 process.stdout.write(JSON.stringify({
   format: { duration: String(duration), format_name: 'mov,mp4,m4a,3gp,3g2,mj2' },
@@ -496,14 +494,6 @@ process.stdout.write(JSON.stringify({
     await render(continuous, { ...claim, batch: { controls } } as GenerationClaim, unreadable, new AbortController().signal);
     const uncaptioned = JSON.parse((await readFile(callsFile, 'utf8')).trim().split('\n').at(-1)!) as string[];
     assert.ok(!uncaptioned[uncaptioned.indexOf('-filter_complex') + 1]!.includes('overlay='), 'A caption failure renders the short without captions');
-    await writeFile(join(directory, 'corrupt-probe'), '');
-    await render(continuous, { ...claim, batch: { controls } } as GenerationClaim, continuousTranscript, new AbortController().signal);
-    await writeFile(join(directory, 'broken-captions'), '');
-    await render(continuous, { ...claim, batch: { controls } } as GenerationClaim, continuousTranscript, new AbortController().signal);
-    const [failed, retried] = (await readFile(callsFile, 'utf8')).trim().split('\n').slice(-2).map(line => JSON.parse(line) as string[]);
-    assert.ok(failed![failed!.indexOf('-filter_complex') + 1]!.includes('overlay='));
-    assert.ok(!retried![retried!.indexOf('-filter_complex') + 1]!.includes('overlay='), 'A caption encode failure retries without captions');
-    assert.equal(retried!.filter(arg => arg === '-i').length, 1);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

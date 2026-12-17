@@ -64,6 +64,9 @@ function sumUsage(calls: NonNullable<GenerationUsage['textCalls']>): GenerationU
 // A lost lease or shutdown must stop the slot, even when a first draft exists.
 const keepsFirstDraft = (error: unknown, signal: AbortSignal) => !signal.aborted && !(error instanceof Error && error.name === 'AbortError') && !(error instanceof GenerationError && (error.code === 'stale_generation' || error.code === 'worker_shutdown'));
 const maxResumes = 3;
+// ponytail: calibration-knob: measured edit calls take 9-36 s, so skip the optional edit when less than 40 s remain,
+// and time it out 5 s early so a timed-out edit still returns before the worker aborts.
+const editMinimumMilliseconds = 40_000;
 const editReserveMilliseconds = 5_000;
 const containerId = (result: { providerMetadata?: unknown }) => (result.providerMetadata as { anthropic?: { container?: { id?: string } | null } } | undefined)?.anthropic?.container?.id;
 
@@ -198,7 +201,11 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
           const results = isRecord(body.results) ? body.results : undefined;
           const firstChannel = Array.isArray(results?.channels) && isRecord(results.channels[0]) ? results.channels[0] : undefined;
           const alternative = Array.isArray(firstChannel?.alternatives) && isRecord(firstChannel.alternatives[0]) ? firstChannel.alternatives[0] : undefined;
-          let transcript = validateTranscript({ text: alternative?.transcript, words: Array.isArray(alternative?.words) ? alternative.words.filter((word: unknown) => !isRecord(word) || (word.punctuated_word ?? word.word) !== '').map((word: unknown) => isRecord(word) ? { text: word.punctuated_word ?? word.word, start: word.start, end: word.end } : null) : null }, project.source.durationSeconds!);
+          let transcript = validateTranscript({ text: alternative?.transcript, words: Array.isArray(alternative?.words) ? alternative.words.flatMap((word: unknown) => {
+            if (!isRecord(word)) return [null];
+            const text = word.punctuated_word || word.word;
+            return text === '' ? [] : [{ text, start: word.start, end: word.end }];
+          }) : null }, project.source.durationSeconds!);
           if (file.shots) {
             try { transcript = validateTranscript({ ...transcript, shots: file.shots }, project.source.durationSeconds!); }
             catch (error) { workerEvent('transcription.shots_skipped', { code: safeWorkerCode(error) }, 'warn'); }
@@ -322,8 +329,7 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
         throw failure;
       }
     },
-    async generate(transcript, slot, selection, signal, onRequest, { actualDurationSeconds, brand, previousOutputs = [], controls, deadline } = {}) {
-      const editDeadline = (deadline ?? now() + config.stageTimeoutMilliseconds) - editReserveMilliseconds;
+    async generate(transcript, slot, selection, signal, onRequest, { actualDurationSeconds, brand, previousOutputs = [], controls, deadline }) {
       const feature = slot.feature;
       const isVideo = feature === 'short_videos';
       if (isVideo && (!Number.isFinite(actualDurationSeconds) || actualDurationSeconds! <= 0)) throw new GenerationError(502, 'invalid_source_duration', 'The original video duration is unavailable.');
@@ -506,12 +512,11 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
           calls.push({ purpose: 'edit', model, promptVersion: version + '+edit-v1', elapsedMilliseconds: Math.max(0, now() - startedAt), usage: textUsage(measured) });
           recorded = true;
         };
-        // The edit is optional, so it stops before the stage deadline and the selection still ships.
-        if (editDeadline - now() < 5_000) {
+        const remaining = deadline - now();
+        if (remaining < editMinimumMilliseconds) {
           workerEvent('provider.video_edit_failed', { slotId: slot.id, code: 'edit_time_exhausted' }, 'warn');
           return { value, version };
         }
-        const editTimeout = AbortSignal.timeout(editDeadline - now());
         try {
           signal.throwIfAborted();
           const segments = shortVideoWordRanges(transcript, value.segments);
@@ -529,7 +534,7 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
             model: anthropic(selectedModel), system: systemMessage, messages,
             tools: { code_execution: codeExecution }, toolChoice: 'auto', output: lastTextObject(editSchema),
             providerOptions: { anthropic: { structuredOutputMode: 'outputFormat', ...(knownModel ? { thinking: knownModel.thinking, effort: knownModel.effort } : {}), ...skillContainer(skills, container) } },
-            maxOutputTokens, maxRetries: 0, abortSignal: AbortSignal.any([signal, editTimeout]),
+            maxOutputTokens, maxRetries: 0, abortSignal: AbortSignal.any([signal, AbortSignal.timeout(remaining - editReserveMilliseconds)]),
           }), { slotId: slot.id }, false, stageWatchdog);
           recordEdit(editResult.usage, editResult.response.modelId ?? selectedModel);
           container = containerId(editResult) ?? container;
@@ -541,7 +546,7 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
           // An HTTP error response is not billed, so it is not recorded (unknown usage would erase the video's known cost).
           // A request that may have been processed (no response: transport failure) is recorded as unknown.
           if (!recorded && ((error as { usage?: unknown } | null)?.usage || !APICallError.isInstance(error))) recordEdit((error as { usage?: unknown } | null)?.usage, NoObjectGeneratedError.isInstance(error) ? error.response?.modelId ?? selectedModel : selectedModel);
-          if (!keepsFirstDraft(error, signal) && (signal.aborted || !editTimeout.aborted)) throw error;
+          if (!keepsFirstDraft(error, signal)) throw error;
           workerEvent('provider.video_edit_failed', { slotId: slot.id, code: safeWorkerCode(error) }, 'warn');
           return { value, version };
         }

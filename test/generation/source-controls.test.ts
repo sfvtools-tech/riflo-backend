@@ -48,7 +48,7 @@ test('every provider format keeps focus and correction context untrusted and val
         sent = JSON.parse(String(options!.body));
         return response({ status: failure, ...content });
       } });
-      await assert.rejects(providers.generate(feature === 'short_videos' ? { ...source, words: source.words.filter(word => word.text !== 'crossing') } : source, { ...slot, feature }, { ...selection, [feature]: 1 }, new AbortController().signal, async () => {}, { controls, actualDurationSeconds: 30 }), (error: any) => {
+      await assert.rejects(providers.generate(feature === 'short_videos' ? { ...source, words: source.words.filter(word => word.text !== 'crossing') } : source, { ...slot, feature }, { ...selection, [feature]: 1 }, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls, actualDurationSeconds: 30 }), (error: any) => {
       assert.equal(error.code, failure);
       assert.equal(error.retryable, false);
       assert.equal(error.usage.inputTokens, 100);
@@ -84,9 +84,9 @@ test('every provider format keeps focus and correction context untrusted and val
 test('empty windows never call the provider and malformed source-failure content cannot pass as unsupported', async () => {
   let calls = 0;
   const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async () => { calls++; return response({ status: 'unsupported_focus', text: 'Invented output' }); } });
-  await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => assert.fail('No provider admission'), { controls: { ...controls, sourceWindow: { startSeconds: 11, endSeconds: 19 } }, actualDurationSeconds: 30 }), { code: 'source_window_empty' });
+  await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => assert.fail('No provider admission'), { deadline: Date.now() + 180_000, controls: { ...controls, sourceWindow: { startSeconds: 11, endSeconds: 19 } }, actualDurationSeconds: 30 }), { code: 'source_window_empty' });
   assert.equal(calls, 0);
-  await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls, actualDurationSeconds: 30 }), (error: any) => {
+  await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls, actualDurationSeconds: 30 }), (error: any) => {
     assert.equal(error.code, 'invalid_generated_output');
     assert.equal(error.validation.reason, 'insufficient_source_has_content');
     assert.equal(error.usage.outputTokens, 20);
@@ -103,7 +103,7 @@ test('video window checks cover initial plans and overlapping outside words usin
   assert.deepEqual(prepareShortVideoSelection(plan, valid, 30, controls).content, plan);
   let calls = 0;
   const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async () => { calls++; return response(plan); } });
-  await assert.rejects(providers.generate(source, { ...slot, feature: 'short_videos' }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, new AbortController().signal, async () => {}, { controls, actualDurationSeconds: 30 }), (error: any) => error.code === 'source_window_conflict' && error.usage.inputTokens === null);
+  await assert.rejects(providers.generate(source, { ...slot, feature: 'short_videos' }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls, actualDurationSeconds: 30 }), (error: any) => error.code === 'source_window_conflict' && error.usage.inputTokens === null);
   assert.equal(calls, 0);
 });
 
@@ -128,7 +128,7 @@ test('named length targets stay soft and newsletter overrides replace its Auto t
   assert.doesNotMatch(buildLongFormPrompt({ transcript: common.transcript, feature: 'newsletters', length: 'short' }).instructions, /1000-1200 body words/);
   let calls = 0;
   const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async () => { calls++; return response({ status: 'ok', text: 'A useful lesson.' }); } });
-  const result = await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls: resolveGenerationControls({ formats: { x_posts: { length: 'standard' } } }, selection, { status: 'resolved', defaults: {} }) });
+  const result = await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls: resolveGenerationControls({ formats: { x_posts: { length: 'standard' } } }, selection, { status: 'resolved', defaults: {} }) });
   assert.equal(result.value, 'A useful lesson.');
   assert.equal(calls, 1);
 });

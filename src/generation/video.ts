@@ -262,14 +262,12 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
   return async (value: ShortVideoContent | LegacyShortVideoContent, claim: GenerationClaim, transcript: Transcript, signal: AbortSignal): Promise<OutputAsset[]> => {
     const actualDurationSeconds = claim.project.source.durationSeconds!;
     const original = validateShortVideo(value, transcript, actualDurationSeconds, claim.batch?.controls).content;
-    const plan = tightenShortVideoPlan(original, transcript, claim.batch?.controls);
+    const trace = { projectId: claim.project.id, slotId: claim.slot?.id, attempt: claim.attempt };
+    const plan = tightenShortVideoPlan(original, transcript, claim.batch?.controls, trace);
     if (!claim.project.storagePath) throw new GenerationError(409, 'source_not_ready', 'The original video is no longer available.');
     let uploadStarted = false;
     let path: string | undefined;
     let scratch: Awaited<ReturnType<typeof stageSourceScratch>> | undefined;
-    const trace = { projectId: claim.project.id, slotId: claim.slot?.id, attempt: claim.attempt };
-    // Tightening falls back to the uncut selection when its cuts cannot be applied safely.
-    if (original.edit?.cuts.length && !plan.edit && claim.batch?.controls?.formats.short_videos?.editing !== 'continuous') workerEvent('video.cuts_skipped', trace, 'warn');
     try {
       scratch = await stageSourceScratch(claim.project, readSource, shortVideoLimits.maxBytes, signal, 'video.source-read', trace);
       path = videoPath(claim.project.uid, claim.project.id, claim.slot!.id, claim.attempt);
@@ -372,7 +370,6 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         workerEvent('video.loudnorm_skipped', { ...trace, code: safeWorkerCode(error) }, 'warn');
       }
 
-      // Captions are a cosmetic layer: a caption failure renders the short without them.
       const captions = claim.batch?.controls?.formats.short_videos?.captions === true
         ? await traceWorkerAwait('video.captions', () => prepareCaptions(plan, transcript, directory, signal, renderSegments, claim.batch?.brand?.profile), trace, false, captionLimits.preparationMilliseconds)
           .catch(error => {
@@ -383,9 +380,8 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         : undefined;
 
       const framing = await sampleFace(source, renderSegments, directory, ffmpegPath, ffprobePath, maxPixels, signal, Boolean(shots));
-      const transfer = framing.colorTransfer;
       // HLG (iPhone default) and PQ sources look washed out unless mapped to SDR bt709. ffmpeg 8+ swscale tonemaps without zimg.
-      const toSdr = transfer === 'arib-std-b67' || transfer === 'smpte2084' ? ':out_transfer=bt709:out_primaries=bt709:out_color_matrix=bt709' : '';
+      const toSdr = ['arib-std-b67', 'smpte2084'].includes(framing.colorTransfer as string) ? ':out_transfer=bt709:out_primaries=bt709:out_color_matrix=bt709' : '';
       const stretches = punchSchedule({ ...plan, segments: original.segments }, { ...transcript, shots }, renderSegments, offsets, framing);
       const videoFilters = renderSegments.flatMap((segment, index) => {
         const lead = inputLeads[index]! + offsets[index]! / fps;
@@ -452,20 +448,15 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         onTimeline({ fps, durationFrames: audioFrame, firstFrame: 0, cuts, visualEvents, captionPages: captions?.pages ?? [], audioSegments });
       }
 
-      const encode = (overlay: typeof captions) => traceWorkerAwait('video.encode', () => runMediaTool(ffmpegPath, [
-        '-nostdin', '-v', 'error', '-y', ...segmentInputs,
-        ...(overlay ? ['-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '0', '-i', overlay.path] : []),
-        '-filter_complex', [...filters, ...(overlay
+      await traceWorkerAwait('video.encode', () => runMediaTool(ffmpegPath, [
+        '-nostdin', '-v', 'error', ...segmentInputs,
+        ...(captions ? ['-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '0', '-i', captions.path] : []),
+        '-filter_complex', [...filters, ...(captions
           ? [`${finished}[scaled]`, `[${renderSegments.length}:v]fps=${fps}[cap]`, `[scaled][cap]overlay=x=${captionLayout.x}:y=${captionLayout.y}:eof_action=pass:repeatlast=0[out]`]
           : [`${finished}[out]`])].join(';'), '-map', '[out]', '-map', '[audio]',
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-maxrate', '8M', '-bufsize', '16M',
         '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-movflags', '+faststart', '-map_metadata', '-1', '-map_chapters', '-1', '-fs', String(shortVideoLimits.maxBytes), output,
       ], { signal, timeout: 180_000 }), trace, false, 190_000);
-      await encode(captions).catch(async error => {
-        if (signal.aborted || !captions || !/caption|overlay|\[cap\]/i.test(String((error as { stderr?: unknown }).stderr))) throw error;
-        workerEvent('video.captions_skipped', { ...trace, code: 'caption_encode_failed' }, 'warn');
-        await encode(undefined);
-      });
 
       const { stdout } = await runMediaTool(ffprobePath, ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-show_entries', 'format=duration,format_name:stream=codec_type,codec_name,width,height', '-of', 'json', output], { signal, timeout: 30_000 });
       const metadata = JSON.parse(stdout) as { format?: { duration?: string; format_name?: string }; streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number }> };

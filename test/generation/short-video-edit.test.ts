@@ -17,9 +17,11 @@ test('edit normalizes global ranges across segments with cuts and every kept wor
   assert.notEqual(normalized, input);
 });
 
-test('a punctuation-only keyword is rejected', () => {
+test('a punctuation-only keyword takes the longest visible word, and a phrase without one is rejected', () => {
   const words = transcript.words.map((word, index) => index === 6 ? { ...word, text: '—' } : word);
-  assert.throws(() => validateShortVideoEdit(edit(), { ...transcript, words }, segments), /keyword must be a word/);
+  assert.deepEqual(validateShortVideoEdit(edit(), { ...transcript, words }, segments).phrases[0], { from: 4, to: 11, keyword: 10, punchIn: true });
+  const silent = transcript.words.map((word, index) => index === 20 || index === 21 ? { ...word, text: '-' } : word);
+  assert.throws(() => validateShortVideoEdit(edit(), { ...transcript, words: silent }, segments), /keyword must be a visible word/);
 });
 
 test('an over-long phrase splits into even chunks and a keyword outside its phrase is replaced', () => {
