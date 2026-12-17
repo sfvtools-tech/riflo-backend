@@ -22,6 +22,16 @@ test('a punctuation-only keyword is rejected', () => {
   assert.throws(() => validateShortVideoEdit(edit(), { ...transcript, words }, segments), /keyword must be a word/);
 });
 
+test('an over-long phrase splits into even chunks and a keyword outside its phrase is replaced', () => {
+  const long = edit();
+  long.cuts[0]!.to = 2;
+  long.phrases[0]!.from = 3;
+  assert.deepEqual(validateShortVideoEdit(long, transcript, segments).phrases.slice(0, 2), [{ from: 3, to: 6, keyword: 6, punchIn: true }, { from: 7, to: 11, keyword: 10, punchIn: false }]);
+  const outside = edit();
+  outside.phrases[0]!.keyword = 20;
+  assert.deepEqual(validateShortVideoEdit(outside, transcript, segments).phrases[0], { from: 4, to: 11, keyword: 10, punchIn: false });
+});
+
 const failures: Array<[string, (value: any) => void]> = [
   ['extra root key', value => { value.extra = true; }],
   ['missing cuts', value => { delete value.cuts; }],
@@ -47,8 +57,6 @@ const failures: Array<[string, (value: any) => void]> = [
   ['overlapping phrases', value => { value.phrases.splice(1, 0, { from: 11, to: 11, keyword: 11, punchIn: false }); }],
   ['phrase containing cut word', value => { value.phrases[2].from = 22; }],
   ['missing kept word', value => { value.phrases[0].from = 5; }],
-  ['nine-word phrase', value => { value.cuts[0].to = 2; value.phrases[0].from = 3; }],
-  ['keyword outside phrase', value => { value.phrases[0].keyword = 20; }],
   ['cuts over half the words', value => { value.cuts = [{ from: 2, to: 11, reason: 'retake' }, { from: 20, to: 20, reason: 'unfinished' }]; value.phrases = [{ from: 21, to: 28, keyword: 21, punchIn: false }, { from: 29, to: 29, keyword: 29, punchIn: false }]; }],
 ];
 for (const [rule, mutate] of failures) test(`edit rejects ${rule}`, () => {

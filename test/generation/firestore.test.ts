@@ -47,7 +47,7 @@ test('enabled service resolves durable defaults, preserves legacy replay and exp
     const availability = await service.availability(uid, id);
     assert.equal(availability.controls.available, true);
     assert.equal(availability.controls.threadAvailable, false);
-    assert.equal(availability.controls.builtins.short_videos!.captions, false);
+    assert.equal(availability.controls.builtins.short_videos!.captions, true);
     await assert.rejects(service.start(uid, id, { outputs: { x_posts: 1 } }, 'saved-legacy-thread'), { code: 'generation_threads_unavailable' });
     await settings.replace(uid, { x_posts: { length: 'short' } });
     const accepted = await service.start(uid, id, { outputs: { x_posts: 1 }, brand: { mode: 'none' } }, 'enabled-saved-defaults');
@@ -61,7 +61,7 @@ test('enabled service resolves durable defaults, preserves legacy replay and exp
     await store.fail(next, { code: 'fixture_failure', retryable: false, usage: unknownUsage(), provider: 'fixture', model: 'fixture', rates: null }, now + 6);
     const fallback = await service.start(uid, id, { outputs: { short_videos: 1 } }, 'enabled-fallback-video');
     assert.equal(fallback.controls!.status, 'unavailable');
-    assert.equal(fallback.controls!.formats.short_videos!.captions, false);
+    assert.equal(fallback.controls!.formats.short_videos!.captions, true);
     assert.equal(fallback.controls!.origins.short_videos!.captions, 'builtin');
   });
 });

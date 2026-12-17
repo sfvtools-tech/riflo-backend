@@ -36,6 +36,7 @@ test('worker requests complete feature history, retaining standalone and thread 
   const providers = {
     generate: async (_transcript, _slot, _selection, _signal, _onRequest, options) => {
       received = options!.previousOutputs;
+      assert.equal(options!.deadline, 10000);
       return { value: 'New output', usage: unknownUsage(), provider: 'fixture', model: 'fixture', promptVersion: null, rates: null };
     },
   } as GenerationProviders;

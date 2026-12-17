@@ -39,7 +39,7 @@ export const builtinControls: GenerationDefaults = {
   x_posts: { length: 'auto', mode: 'single' }, linkedin_posts: { length: 'auto' },
   blogs: { length: 'auto' }, newsletters: { length: 'auto' },
   carousels: { density: 'auto', theme: 'auto' },
-  short_videos: { duration: 'auto', editing: 'auto', captions: false },
+  short_videos: { duration: 'auto', editing: 'auto', captions: true },
 };
 export type ThreadControls = {
   mode: 'thread';

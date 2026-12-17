@@ -275,19 +275,30 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
   const runs = keptWordRuns(ranges, index => cutWords.has(index));
   if (runs.length > shortVideoLimits.maxRenderSegments) throw fail('Cuts split the clip into too many pieces.');
   previous = -1;
-  const phrases = value.phrases.map(item => {
+  const keywordText = (index: number) => transcript.words[index]!.text.toLowerCase().replace(/\p{P}/gu, '');
+  const visible = (text: string) => /[^\p{C}\p{Z}\p{M}\p{Default_Ignorable_Code_Point}]/u.test(text);
+  const phrases = value.phrases.flatMap(item => {
     if (!isRecord(item) || Object.keys(item).some(key => !['from', 'to', 'keyword', 'punchIn'].includes(key)) || typeof item.keyword !== 'number' || !Number.isInteger(item.keyword) || typeof item.punchIn !== 'boolean') throw fail('The caption phrase is invalid.');
+    const { keyword: chosen, punchIn } = item;
     const { from, to } = range(item, previous);
     previous = to;
-    if (to - from + 1 > 8 || item.keyword < from || item.keyword > to) throw fail('Each phrase needs one to eight words and a keyword inside it.');
     for (let index = from; index <= to; index++) {
       if (cutWords.has(index)) throw fail('A caption phrase contains a cut word.');
       covered.add(index);
     }
-    const keyword = transcript.words[item.keyword]!.text.toLowerCase().replace(/\p{P}/gu, '');
-    if (!keyword) throw fail('A keyword must be a word, not punctuation.');
-    if (!/[^\p{C}\p{Z}\p{M}\p{Default_Ignorable_Code_Point}]/u.test(keyword)) throw fail('A keyword must contain visible text.');
-    return { from, to, keyword: item.keyword, punchIn: item.punchIn };
+    // A phrase over eight words or with its keyword outside it is split into even chunks instead of discarding the whole edit.
+    const length = to - from + 1;
+    const count = Math.ceil(length / 8);
+    return Array.from({ length: count }, (_, chunk) => {
+      const start = from + Math.floor(chunk * length / count);
+      const end = from + Math.floor((chunk + 1) * length / count) - 1;
+      const own = chosen >= start && chosen <= end;
+      // A chunk without the chosen keyword takes its longest visible word.
+      const keyword = own ? chosen : Array.from({ length: end - start + 1 }, (_, offset) => start + offset).filter(index => visible(keywordText(index))).sort((a, b) => keywordText(b).length - keywordText(a).length)[0];
+      if (keyword === undefined || !keywordText(keyword)) throw fail('A keyword must be a word, not punctuation.');
+      if (!visible(keywordText(keyword))) throw fail('A keyword must contain visible text.');
+      return { from: start, to: end, keyword, punchIn: own && punchIn };
+    });
   });
   if (covered.size !== selected.size - cutWords.size) throw fail('Caption phrases must cover every kept word exactly once.');
   const duration = runs.reduce((total, [first, last]) => total + (transcript.words[last]!.end - transcript.words[first]!.start), 0);

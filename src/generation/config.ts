@@ -74,7 +74,7 @@ export const anthropicDefaults = {
   textModel: 'claude-sonnet-5-5',
   longFormModel: 'claude-opus-5-5',
   textMaxTokens: 2400,
-  videoMaxTokens: 3200,
+  videoMaxTokens: 16_000,
   longFormMaxTokens: 6144,
   maxTokensLimit: 16_384,
   stageTimeoutMilliseconds: 180_000,

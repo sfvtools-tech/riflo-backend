@@ -95,7 +95,7 @@ test('transcription sends private audio bytes to a fixed endpoint and preserves 
       assert.equal(options!.redirect, 'error');
       assert.equal(new Headers(options!.headers).get('authorization'), 'Token private-deepgram-key');
       assert.equal(await new Response(options!.body).text(), 'private-audio-bytes');
-      return Response.json({ metadata: { duration: 60 }, results: { channels: [{ alternatives: [{ transcript: 'Hello world.', words: [{ word: 'hello', punctuated_word: 'Hello', start: 0, end: 1 }, { word: 'world', punctuated_word: 'world.', start: 1, end: 2 }] }] }] } });
+      return Response.json({ metadata: { duration: 60 }, results: { channels: [{ alternatives: [{ transcript: 'Hello world.', words: [{ word: 'hello', punctuated_word: 'Hello', start: 0, end: 1 }, { word: '', punctuated_word: '', start: 1, end: 1 }, { word: 'world', punctuated_word: 'world.', start: 1, end: 2 }] }] }] } });
     } });
     const result = await providers.transcribe(project, signal(), async (metadata) => { marked = true; assert.equal(metadata.provider, 'deepgram'); assert.equal(metadata.promptVersion, null); });
     assert.deepEqual(result.value, { shots: [{ start: 0, end: 60, face: null }], text: 'Hello world.', words: [{ text: 'Hello', start: 0, end: 1 }, { text: 'world.', start: 1, end: 2 }] });
@@ -609,6 +609,23 @@ test('optional video edit failures keep selection, but abort and shutdown stop d
     }
     assert.equal(calls, 2);
   }
+});
+
+test('a video edit without enough time before the worker deadline is skipped and keeps the selection', async (t) => {
+  const source = { text: 'Source.', words: Array.from({ length: 20 }, (_, index) => ({ text: `word${index}.`, start: index, end: index + 1 })) };
+  const answer = { status: 'ok', segments: [{ startSeconds: 2, endSeconds: 8 }, { startSeconds: 12, endSeconds: 18 }] };
+  let calls = 0;
+  const warnings: any[] = [];
+  t.mock.method(console, 'warn', (_prefix: string, json: string) => warnings.push(JSON.parse(json)));
+  const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async () => {
+    calls++;
+    return anthropicResponse(answer);
+  } });
+  const result = await providers.generate(source, { id: 'late-edit', feature: 'short_videos', ordinal: 1, attempts: 1, status: 'pending', errorCode: null }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, signal(), markRequest, { actualDurationSeconds: 20, deadline: Date.now() + 8_000 });
+  assert.deepEqual(result.value, answer);
+  assert.equal(calls, 1);
+  assert.equal(result.usage.inputTokens, 100);
+  assert.ok(warnings.some(event => event.event === 'provider.video_edit_failed' && event.slotId === 'late-edit'));
 });
 
 test('a failed skill retry drops the retry turns before asking for the video edit', async () => {

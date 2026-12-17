@@ -136,7 +136,7 @@ export function createGenerationWorker({ store, providers, now = Date.now, worke
           if (!transcript) throw new GenerationError(502, 'transcript_unavailable', 'The saved transcript is unavailable.');
           const previousOutputs = await traceWorkerAwait('generation.read-previous-outputs', () => store.outputs(claim.project.uid, claim.project.id, now(), claim.slot!.feature, 50), trace);
           checkActive();
-          const result = await traceWorkerAwait('generation.provider', () => providers.generate(transcript, claim.slot!, claim.batch.selection, controller.signal, onRequest, { controls: claim.batch.controls, actualDurationSeconds: claim.project.source.durationSeconds ?? undefined, brand: claim.batch.brand, previousOutputs }), trace, false, stageWatchdog);
+          const result = await traceWorkerAwait('generation.provider', () => providers.generate(transcript, claim.slot!, claim.batch.selection, controller.signal, onRequest, { controls: claim.batch.controls, actualDurationSeconds: claim.project.source.durationSeconds ?? undefined, brand: claim.batch.brand, previousOutputs, deadline: effectiveDeadline() }), trace, false, stageWatchdog);
           completed = result;
           const feature = claim.slot!.feature;
           if (feature === 'carousels' || feature === 'short_videos') {

@@ -180,6 +180,35 @@ test('the real renderer makes a private portrait H264/AAC clip that fills the fr
   }
 });
 
+test('HLG sources are tonemapped to SDR bt709 instead of rendering washed out', {
+  skip: !process.env.FFMPEG_PATH || !process.env.FFPROBE_PATH,
+  timeout: 120_000,
+}, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'riflo-video-hlg-'));
+  const source = join(directory, 'source.mp4');
+  const clip = join(directory, 'clip.mp4');
+  try {
+    // 75% HLG grey is reference white: SDR shows it near white, an untonemapped render shows grey.
+    await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=0xBFBFBF:s=320x240:r=10:d=12', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=12',
+      '-vf', 'format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc', '-c:v', 'libx264', '-pix_fmt', 'yuv420p10le',
+      '-color_primaries', 'bt2020', '-color_trc', 'arib-std-b67', '-colorspace', 'bt2020nc', '-c:a', 'aac', '-shortest', source], { timeout: 60_000 });
+    const render = createVideoRenderer({
+      ffmpegPath: process.env.FFMPEG_PATH!, ffprobePath: process.env.FFPROBE_PATH!, readSource: () => createReadStream(source),
+      storage: { uploadFile: async (_path, localPath) => { await writeFile(clip, await readFile(localPath)); }, remove: async () => {} },
+    });
+    const claim = { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 20_000_000 }, uid: 'alice', id: 'hlg', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim;
+    await render(plan, claim, transcript, new AbortController().signal);
+    const { stdout } = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-select_streams', 'V:0', '-show_entries', 'stream=color_transfer', '-of', 'csv=p=0', clip]);
+    assert.equal(stdout.trim(), 'bt709');
+    const frame = join(directory, 'frame.png');
+    await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-ss', '1', '-i', clip, '-frames:v', '1', frame]);
+    const [grey] = await sharp(frame).extract({ left: 540, top: 960, width: 1, height: 1 }).removeAlpha().raw().toBuffer();
+    assert.ok(grey! > 230, `Expected near-white SDR, got ${grey}`);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('stitched clips preserve selected picture and audio order while excluding the gaps', {
   skip: !process.env.FFMPEG_PATH || !process.env.FFPROBE_PATH,
   timeout: 120_000,
@@ -344,10 +373,12 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify(args) + '\\n');
 const out = args.at(-1);
+if (out.endsWith('.mp4') && args.join(' ').includes('overlay=') && fs.existsSync(${JSON.stringify(join(directory, 'broken-captions'))})) { process.stderr.write("[in#2 @ 0x1] Impossible to open 'caption-2.png'\\n"); process.exit(1); }
 if (out.endsWith('.pcm')) fs.writeFileSync(out, Buffer.alloc(1600));
 else if (out.endsWith('.mp4')) fs.writeFileSync(out, Buffer.from('mp4-bytes'));
 `, { mode: 0o755 });
   await writeFile(fakeFfprobe, `#!${process.execPath}
+if (process.argv.includes('-select_streams') && require('node:fs').existsSync(${JSON.stringify(join(directory, 'corrupt-probe'))})) { process.stdout.write('{'); process.exit(0); }
 const duration = [...JSON.parse(require('node:fs').readFileSync(${JSON.stringify(callsFile)}, 'utf8').trim().split('\\n').at(-1)).join(';').matchAll(/trim=end_frame=(\\d+)/g)].reduce((sum, match) => sum + Number(match[1]), 0) / ${shortVideoLimits.framesPerSecond};
 process.stdout.write(JSON.stringify({
   format: { duration: String(duration), format_name: 'mov,mp4,m4a,3gp,3g2,mj2' },
@@ -461,6 +492,18 @@ process.stdout.write(JSON.stringify({
     await render(continuous, { ...claim, batch: { controls } } as GenerationClaim, { ...continuousTranscript, shots: [{ start: 0, end: 12, face: null }] }, new AbortController().signal);
     assert.deepEqual(timeline!.visualEvents, [], 'Renderer must reject requested punches on a card');
     assert.equal(timeline!.durationFrames, baselineTimeline.durationFrames);
+    const unreadable = { ...continuousTranscript, words: continuousWords.map((word, i) => i === 2 ? { ...word, text: 'x'.repeat(201) } : word) };
+    await render(continuous, { ...claim, batch: { controls } } as GenerationClaim, unreadable, new AbortController().signal);
+    const uncaptioned = JSON.parse((await readFile(callsFile, 'utf8')).trim().split('\n').at(-1)!) as string[];
+    assert.ok(!uncaptioned[uncaptioned.indexOf('-filter_complex') + 1]!.includes('overlay='), 'A caption failure renders the short without captions');
+    await writeFile(join(directory, 'corrupt-probe'), '');
+    await render(continuous, { ...claim, batch: { controls } } as GenerationClaim, continuousTranscript, new AbortController().signal);
+    await writeFile(join(directory, 'broken-captions'), '');
+    await render(continuous, { ...claim, batch: { controls } } as GenerationClaim, continuousTranscript, new AbortController().signal);
+    const [failed, retried] = (await readFile(callsFile, 'utf8')).trim().split('\n').slice(-2).map(line => JSON.parse(line) as string[]);
+    assert.ok(failed![failed!.indexOf('-filter_complex') + 1]!.includes('overlay='));
+    assert.ok(!retried![retried!.indexOf('-filter_complex') + 1]!.includes('overlay='), 'A caption encode failure retries without captions');
+    assert.equal(retried!.filter(arg => arg === '-i').length, 1);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -105,7 +105,7 @@ test('new requests without overrides accept saved defaults independently of bran
   failDefaults = true;
   await service.start('alice', 'project', { outputs: { short_videos: 1 } }, 'request-key');
   assert.equal(accepted[1].snapshot.status, 'unavailable');
-  assert.equal(accepted[1].snapshot.formats.short_videos.captions, false);
+  assert.equal(accepted[1].snapshot.formats.short_videos.captions, true);
   assert.equal(accepted[1].snapshot.origins.short_videos.captions, 'builtin');
 });
 
@@ -175,7 +175,7 @@ test('availability resolves defaults only after owned-project availability and r
   assert.equal(availability.controls.available, true);
   assert.equal(availability.controls.defaultsStatus, 'unavailable');
   assert.deepEqual(availability.controls.defaults, {});
-  assert.equal(availability.controls.builtins.short_videos!.captions, false);
+  assert.equal(availability.controls.builtins.short_videos!.captions, true);
   const denied = createGenerationService({ store: { availability: async () => { throw Error('not owned'); } } as unknown as GenerationStore, readDefaults: async () => assert.fail('Do not read settings before project access') });
   await assert.rejects(denied.availability('other', 'project'), /not owned/);
 });
@@ -206,7 +206,7 @@ test('defaults API uses verified ownership, strict replacement, active-write bou
 });
 
 
-test('new video captions default Off (false) while saved and explicit choices keep their precedence and lenient read drops retired values', async (context) => {
+test('new video captions default On (true) while saved and explicit choices keep their precedence and lenient read drops retired values', async (context) => {
   const warnings = context.mock.method(console, 'warn', () => {});
   const videos = { x_posts: 0, linkedin_posts: 0, short_videos: 1 };
   for (const savedCaption of [undefined, true, false] as const) {
@@ -217,7 +217,7 @@ test('new video captions default Off (false) while saved and explicit choices ke
       const request = parseGenerationControls(explicitCaption !== undefined
         ? { formats: { short_videos: { captions: explicitCaption } } } : undefined, videos);
       const resolved = resolveGenerationControls(request, videos, saved);
-      assert.equal(resolved.formats.short_videos!.captions, explicitCaption ?? savedCaption ?? false);
+      assert.equal(resolved.formats.short_videos!.captions, explicitCaption ?? savedCaption ?? true);
       assert.equal(resolved.origins.short_videos!.captions, explicitCaption !== undefined ? 'explicit' : savedCaption !== undefined ? 'saved' : 'builtin');
     }
   }

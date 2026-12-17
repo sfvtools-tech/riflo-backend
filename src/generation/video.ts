@@ -268,6 +268,8 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
     let path: string | undefined;
     let scratch: Awaited<ReturnType<typeof stageSourceScratch>> | undefined;
     const trace = { projectId: claim.project.id, slotId: claim.slot?.id, attempt: claim.attempt };
+    // Tightening falls back to the uncut selection when its cuts cannot be applied safely.
+    if (original.edit?.cuts.length && !plan.edit && claim.batch?.controls?.formats.short_videos?.editing !== 'continuous') workerEvent('video.cuts_skipped', trace, 'warn');
     try {
       scratch = await stageSourceScratch(claim.project, readSource, shortVideoLimits.maxBytes, signal, 'video.source-read', trace);
       path = videoPath(claim.project.uid, claim.project.id, claim.slot!.id, claim.attempt);
@@ -370,14 +372,21 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         workerEvent('video.loudnorm_skipped', { ...trace, code: safeWorkerCode(error) }, 'warn');
       }
 
+      // Captions are a cosmetic layer: a caption failure renders the short without them.
       const captions = claim.batch?.controls?.formats.short_videos?.captions === true
         ? await traceWorkerAwait('video.captions', () => prepareCaptions(plan, transcript, directory, signal, renderSegments, claim.batch?.brand?.profile), trace, false, captionLimits.preparationMilliseconds)
+          .catch(error => {
+            if (signal.aborted) throw error;
+            workerEvent('video.captions_skipped', { ...trace, code: safeWorkerCode(error) }, 'warn');
+            return undefined;
+          })
         : undefined;
 
       const framing = await sampleFace(source, renderSegments, directory, ffmpegPath, ffprobePath, maxPixels, signal, Boolean(shots));
+      const transfer = framing.colorTransfer;
+      // HLG (iPhone default) and PQ sources look washed out unless mapped to SDR bt709. ffmpeg 8+ swscale tonemaps without zimg.
+      const toSdr = transfer === 'arib-std-b67' || transfer === 'smpte2084' ? ':out_transfer=bt709:out_primaries=bt709:out_color_matrix=bt709' : '';
       const stretches = punchSchedule({ ...plan, segments: original.segments }, { ...transcript, shots }, renderSegments, offsets, framing);
-      const inputs = [...segmentInputs];
-      if (captions) inputs.push('-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '0', '-i', captions.path);
       const videoFilters = renderSegments.flatMap((segment, index) => {
         const lead = inputLeads[index]! + offsets[index]! / fps;
         const frames = videoFrames[index]!;
@@ -418,12 +427,9 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         ...videoFilters,
         ...audioFilters,
         `${selectedVideo}concat=n=${renderSegments.length}:v=1:a=0[video]`,
-        // Finish the scaled picture before adding black bars or captions.
-        `[video]scale=${shortVideoLimits.width}:${shortVideoLimits.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,${finishFilters},pad=${shortVideoLimits.width}:${shortVideoLimits.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}[${captions ? 'scaled' : 'out'}]`,
       ];
-      if (captions) {
-        filters.push(`[${renderSegments.length}:v]fps=${fps}[cap]`, `[scaled][cap]overlay=x=${captionLayout.x}:y=${captionLayout.y}:eof_action=pass:repeatlast=0[out]`);
-      }
+      // Finish the scaled picture before adding black bars or captions.
+      const finished = `[video]scale=${shortVideoLimits.width}:${shortVideoLimits.height}:force_original_aspect_ratio=decrease:force_divisible_by=2${toSdr},${finishFilters},pad=${shortVideoLimits.width}:${shortVideoLimits.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}`;
 
       if (onTimeline) {
         let pictureFrame = 0, audioFrame = 0;
@@ -446,12 +452,20 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         onTimeline({ fps, durationFrames: audioFrame, firstFrame: 0, cuts, visualEvents, captionPages: captions?.pages ?? [], audioSegments });
       }
 
-      await traceWorkerAwait('video.encode', () => runMediaTool(ffmpegPath, [
-        '-nostdin', '-v', 'error', ...inputs,
-        '-filter_complex', filters.join(';'), '-map', '[out]', '-map', '[audio]',
+      const encode = (overlay: typeof captions) => traceWorkerAwait('video.encode', () => runMediaTool(ffmpegPath, [
+        '-nostdin', '-v', 'error', '-y', ...segmentInputs,
+        ...(overlay ? ['-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '0', '-i', overlay.path] : []),
+        '-filter_complex', [...filters, ...(overlay
+          ? [`${finished}[scaled]`, `[${renderSegments.length}:v]fps=${fps}[cap]`, `[scaled][cap]overlay=x=${captionLayout.x}:y=${captionLayout.y}:eof_action=pass:repeatlast=0[out]`]
+          : [`${finished}[out]`])].join(';'), '-map', '[out]', '-map', '[audio]',
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-maxrate', '8M', '-bufsize', '16M',
         '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-movflags', '+faststart', '-map_metadata', '-1', '-map_chapters', '-1', '-fs', String(shortVideoLimits.maxBytes), output,
       ], { signal, timeout: 180_000 }), trace, false, 190_000);
+      await encode(captions).catch(async error => {
+        if (signal.aborted || !captions || !/caption|overlay|\[cap\]/i.test(String((error as { stderr?: unknown }).stderr))) throw error;
+        workerEvent('video.captions_skipped', { ...trace, code: 'caption_encode_failed' }, 'warn');
+        await encode(undefined);
+      });
 
       const { stdout } = await runMediaTool(ffprobePath, ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-show_entries', 'format=duration,format_name:stream=codec_type,codec_name,width,height', '-of', 'json', output], { signal, timeout: 30_000 });
       const metadata = JSON.parse(stdout) as { format?: { duration?: string; format_name?: string }; streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number }> };

@@ -5,15 +5,16 @@ import type { ShortVideoContent, Transcript } from './service.js';
 const fps = shortVideoLimits.framesPerSecond;
 export type Punch = { startFrame: number; endFrame: number; level: number };
 type SourceFraming = { width: number; height: number; face?: Face };
-function canPunch(source: SourceFraming, face?: NonNullable<Transcript['shots']>[number]['face']) {
+function punchLevel(source: SourceFraming, face?: NonNullable<Transcript['shots']>[number]['face']) {
   const framing = faceCrop(source.width, source.height, { ...(face ?? source.face ?? { cx: 0.5, cy: 0.4, width: 0, height: 0 }), found: true });
   // ponytail: calibration-knob: 0.6 face/crop width avoids cheek clipping; tune with portrait samples.
-  if (face && face.width * source.width / framing.width > 0.6) return false;
-  // ponytail: calibration-knob: at most 1.25x total upscale of source pixels; blocks 1080p landscape entirely.
-  return shortVideoLimits.punchInScale <= 1.25 / Math.max(1080 / framing.width, 1920 / framing.height);
+  if (face && face.width * source.width / framing.width > 0.6) return 0;
+  // ponytail: calibration-knob: at most 2x total upscale, so 1080p landscape (1.78x base crop) punches about 1.12x;
+  // under 1.1x extra the punch is not visible, so 720p landscape gets none.
+  const level = Math.min(shortVideoLimits.punchInScale, 2 / Math.max(1080 / framing.width, 1920 / framing.height));
+  return level >= 1.1 ? level : 0;
 }
 export function punchSchedule(plan: ShortVideoContent, transcript: Transcript, segments: RenderSegment[], offsets: number[], crop: SourceFraming): Punch[][] {
-  const level = shortVideoLimits.punchInScale;
   let base = 0, lastEnd = -Infinity, count = 0;
   return segments.map((segment, index) => {
     const frames = segmentFrameCount(segment) + offsets[index + 1]! - offsets[index]!, punches: Punch[] = [];
@@ -22,7 +23,8 @@ export function punchSchedule(plan: ShortVideoContent, transcript: Transcript, s
       if (!phrase.punchIn || count >= 2 || word.start < segment.startSeconds || end.end > segment.endSeconds) continue;
       const shot = transcript.shots?.find(s => s.face && word.start >= s.start && end.end <= s.end);
       if (!shot) continue;
-      if (!canPunch(crop, shot?.face ?? (crop.face?.found ? crop.face : undefined))) continue;
+      const level = punchLevel(crop, shot?.face ?? (crop.face?.found ? crop.face : undefined));
+      if (!level) continue;
       // Cut in on the phrase Claude chose; hold to the end of its sentence.
       let last = phrase.to;
       while (last < transcript.words.length - 1 && !/[.?!。！？]["'”’」』]*$/.test(transcript.words[last]!.text)) last++;
