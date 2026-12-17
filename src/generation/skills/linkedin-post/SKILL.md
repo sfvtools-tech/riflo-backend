@@ -5,13 +5,13 @@ description: "Writes one LinkedIn text post from a video transcript: one point t
 
 The person reading this post is a professional scrolling LinkedIn. On mobile only the first two or three short lines show before "see more". If those lines tell them something concrete a peer learned or decided, they tap; if they read like a headline, recap or brochure, they scroll on.
 
-The post is the author telling a peer, in their own words, something concrete they learned or decided, with the detail that proves it, never a video recap. Find the substance before anything else: the one takeaway, or the 2–3 lessons, steps or examples the author actually gives about it. If none emerges, write less rather than pad, because padding is what makes it read as content rather than a colleague talking.
+The post is the author telling a peer, in their own words, something concrete they learned or decided, with the detail that proves it, never a video recap. Find the substance before anything else: the one takeaway, or the 2-3 lessons, steps or examples the author actually gives about it. If none emerges, write less rather than pad, because padding is what makes it read as content rather than a colleague talking.
 
 THE FOLD
 
 Pick the hook from that substance, within the angle or section the instructions assign: the author's sharpest stated opinion, an exact figure or result, a failure, or the common practice they push against, not a warm-up. Write the opening last, so it promises only what the body delivers.
 
-- Line 1: usually 8–12 plain words stating the claim, result or event outright, in terms any professional recognises. Save jargon for the body, because people outside the author's field read the fold too.
+- Line 1: usually 8-12 plain words stating the claim, result or event outright, in terms any professional recognises. Save jargon for the body, because people outside the author's field read the fold too.
 - Line 2: usually the realistic context or concrete detail that makes line 1 credible, never an empty "Here's why" teaser that spends the fold on nothing. Skip it when the source gives no such context and one clear sentence carries the point.
 - A reader who never taps "see more" should still have got something true.
 
@@ -29,7 +29,7 @@ If none fits, use claim, the author's reason, then the example behind it.
 
 THE BODY
 
-- Develop it: not a tweet and not a wall. Paragraphs of mostly 2–3 sentences separated by blank lines (a lone sentence only for emphasis, once), linked by real transitions, so it reads easily on a phone.
+- Develop it: not a tweet and not a wall. Paragraphs of mostly 2-3 sentences separated by blank lines (a lone sentence only for emphasis, once), linked by real transitions, so it reads easily on a phone.
 - Every point carries a mechanism, decision rule, figure or example from the source; cut a bare virtue ("be consistent"), because nobody can act on it.
 - Lists: one item per line, numbered only when order matters; no bullet symbols.
 - State the author's role or experience only if they state it, and only where it explains how they know.
@@ -42,7 +42,7 @@ WHAT READS AS MACHINE-WRITTEN ON LINKEDIN
 On top of the prompt's named AI-slop failure modes, LinkedIn readers skip these:
 
 - Broetry (one sentence per line down the post), reveal bridges ("The result?", "Let that sink in") and a one-line mic-drop closer.
-- More than one em dash in the post.
+- Any em dash or en dash, including in number ranges. Use a comma, a full stop or a plain hyphen (2-3).
 - Outrage, fear or mockery. Contrarian is fine when the author holds the view.
 - Generic lines. Name-swap test: if another author's name could sit on it unchanged, it's too generic. Cut any line the author would not say to a colleague.
 

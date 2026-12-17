@@ -122,7 +122,7 @@ test('prose formats retain claim scope, exact quotes, time caveats and delivered
 
 test('thread drafting headroom includes numbering and weighted text without changing public targets', () => {
   for (const numbering of ['include', 'exclude'] as const) {
-    for (const [length, band] of [['short', '80–140'], ['standard', '180–260']] as const) {
+    for (const [length, band] of [['short', '80-140'], ['standard', '180-260']] as const) {
       const { instructions } = buildXThreadPrompt({ transcript: 'Source', maxPosts: 10, numbering, length });
       assert.ok(instructions.includes(band));
       assert.ok(instructions.includes(String(shortPostLimits.x_posts)));
@@ -135,24 +135,24 @@ test('thread drafting headroom includes numbering and weighted text without chan
 test('long-form and slide drafting aims leave headroom while preserving hard ceilings', () => {
   for (const feature of ['blogs', 'newsletters'] as const) {
     const { instructions } = buildLongFormPrompt({ transcript: 'Source', feature, length: 'long' });
-    assert.match(instructions, /1000–1200 body words/);
+    assert.match(instructions, /1000-1200 body words/);
     assert.match(instructions, /aim near 1000 body words/);
     assert.match(instructions, /soft target, not a minimum/);
     assert.match(instructions, feature === 'blogs' ? /at or below 1200 words/ : /at or below 1500 words/);
-    assert.doesNotMatch(buildLongFormPrompt({ transcript: 'Source', feature }).instructions, /1000–1200/);
+    assert.doesNotMatch(buildLongFormPrompt({ transcript: 'Source', feature }).instructions, /1000-1200/);
     assert.match(instructions, /whitespace-separated tokens, including headings, list markers and closing text/);
   }
   assert.match(buildLongFormPrompt({ transcript: 'Source', feature: 'blogs', length: 'auto' }).instructions, /1080 body words/);
   const light = buildCarouselPrompt({ transcript: 'Source', maxBodyWords: 28, maxBodyChars: 160, maxTitleWords: 9, maxTitleChars: 60 });
   assert.match(light.instructions, /160 characters and 28 words/);
-  assert.match(light.instructions, /cover title 4–9 words/);
+  assert.match(light.instructions, /cover title 4-9 words/);
   assert.match(light.instructions, /each point body at most 20 words/);
   assert.match(light.instructions, /every body at or below 120 characters/);
   assert.match(light.instructions, /every title and body separately against both hard limits/);
   assert.match(light.instructions, /whitespace-separated token/);
   const standard = buildCarouselPrompt({ transcript: 'Source' });
   assert.match(standard.instructions, /240 characters and 45 words/);
-  assert.match(standard.instructions, /cover title 4–12 words/);
+  assert.match(standard.instructions, /cover title 4-12 words/);
   assert.match(standard.instructions, /each point body at most 30 words/);
   assert.match(standard.instructions, /every body at or below 180 characters/);
 });

@@ -72,7 +72,7 @@ test('provider generates one coherent thread with member reuse, separate history
   assert.match(JSON.stringify(sent.system), /Individual historical posts and material may be reused/);
   assert.doesNotMatch(JSON.stringify(sent.system), /Use them only to avoid repeating their main lesson|text set to an empty string/);
   assert.match(JSON.stringify(sent.messages), /never an exact count|maximum, never an exact count/);
-  assert.match(result.promptVersion!, /^x-thread-v6\+controls-v1\+history-v1\+skill-[a-z-]+@\d+$/);
+  assert.match(result.promptVersion!, /^x-thread-v7\+controls-v1\+history-v1\+skill-[a-z-]+@\d+$/);
 });
 
 test('thread source failures and truncated responses retain costs without exposing a surviving remainder', async () => {
