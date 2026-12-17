@@ -180,6 +180,35 @@ test('the real renderer makes a private portrait H264/AAC clip that fills the fr
   }
 });
 
+test('HLG sources are tonemapped to SDR bt709 instead of rendering washed out', {
+  skip: !process.env.FFMPEG_PATH || !process.env.FFPROBE_PATH,
+  timeout: 120_000,
+}, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'riflo-video-hlg-'));
+  const source = join(directory, 'source.mp4');
+  const clip = join(directory, 'clip.mp4');
+  try {
+    // 75% HLG grey is reference white: SDR shows it near white, an untonemapped render shows grey.
+    await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=0xBFBFBF:s=320x240:r=10:d=12', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=12',
+      '-vf', 'format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc', '-c:v', 'libx264', '-pix_fmt', 'yuv420p10le',
+      '-color_primaries', 'bt2020', '-color_trc', 'arib-std-b67', '-colorspace', 'bt2020nc', '-c:a', 'aac', '-shortest', source], { timeout: 60_000 });
+    const render = createVideoRenderer({
+      ffmpegPath: process.env.FFMPEG_PATH!, ffprobePath: process.env.FFPROBE_PATH!, readSource: () => createReadStream(source),
+      storage: { uploadFile: async (_path, localPath) => { await writeFile(clip, await readFile(localPath)); }, remove: async () => {} },
+    });
+    const claim = { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 20_000_000 }, uid: 'alice', id: 'hlg', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim;
+    await render(plan, claim, transcript, new AbortController().signal);
+    const { stdout } = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-select_streams', 'V:0', '-show_entries', 'stream=color_transfer', '-of', 'csv=p=0', clip]);
+    assert.equal(stdout.trim(), 'bt709');
+    const frame = join(directory, 'frame.png');
+    await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-ss', '1', '-i', clip, '-frames:v', '1', frame]);
+    const [grey] = await sharp(frame).extract({ left: 540, top: 960, width: 1, height: 1 }).removeAlpha().raw().toBuffer();
+    assert.ok(grey! > 230, `Expected near-white SDR, got ${grey}`);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('stitched clips preserve selected picture and audio order while excluding the gaps', {
   skip: !process.env.FFMPEG_PATH || !process.env.FFPROBE_PATH,
   timeout: 120_000,
@@ -461,6 +490,10 @@ process.stdout.write(JSON.stringify({
     await render(continuous, { ...claim, batch: { controls } } as GenerationClaim, { ...continuousTranscript, shots: [{ start: 0, end: 12, face: null }] }, new AbortController().signal);
     assert.deepEqual(timeline!.visualEvents, [], 'Renderer must reject requested punches on a card');
     assert.equal(timeline!.durationFrames, baselineTimeline.durationFrames);
+    const unreadable = { ...continuousTranscript, words: continuousWords.map((word, i) => i === 2 ? { ...word, text: 'x'.repeat(201) } : word) };
+    await render(continuous, { ...claim, batch: { controls } } as GenerationClaim, unreadable, new AbortController().signal);
+    const uncaptioned = JSON.parse((await readFile(callsFile, 'utf8')).trim().split('\n').at(-1)!) as string[];
+    assert.ok(!uncaptioned[uncaptioned.indexOf('-filter_complex') + 1]!.includes('overlay='), 'A caption failure renders the short without captions');
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

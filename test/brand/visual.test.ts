@@ -194,7 +194,7 @@ test('short video selection receives only audience/description niche context and
     { x_posts: 0, linkedin_posts: 0, short_videos: 1 },
     new AbortController().signal,
     async () => {},
-    {
+    { deadline: Date.now() + 180_000,
       actualDurationSeconds: 12,
       brand: {
         audience: 'Indie SaaS founders',

@@ -64,6 +64,10 @@ function sumUsage(calls: NonNullable<GenerationUsage['textCalls']>): GenerationU
 // A lost lease or shutdown must stop the slot, even when a first draft exists.
 const keepsFirstDraft = (error: unknown, signal: AbortSignal) => !signal.aborted && !(error instanceof Error && error.name === 'AbortError') && !(error instanceof GenerationError && (error.code === 'stale_generation' || error.code === 'worker_shutdown'));
 const maxResumes = 3;
+// ponytail: calibration-knob: measured edit calls take 9-36 s, so skip the optional edit when less than 45 s remain
+// (at least 40 s for the call), and time it out 5 s early so a timed-out edit still returns before the worker aborts.
+const editMinimumMilliseconds = 45_000;
+const editReserveMilliseconds = 5_000;
 const containerId = (result: { providerMetadata?: unknown }) => (result.providerMetadata as { anthropic?: { container?: { id?: string } | null } } | undefined)?.anthropic?.container?.id;
 
 // Wraps app data in an XML tag for the user turn. Escaping '<' keeps the JSON valid and stops transcript text from closing the tag.
@@ -197,7 +201,11 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
           const results = isRecord(body.results) ? body.results : undefined;
           const firstChannel = Array.isArray(results?.channels) && isRecord(results.channels[0]) ? results.channels[0] : undefined;
           const alternative = Array.isArray(firstChannel?.alternatives) && isRecord(firstChannel.alternatives[0]) ? firstChannel.alternatives[0] : undefined;
-          let transcript = validateTranscript({ text: alternative?.transcript, words: Array.isArray(alternative?.words) ? alternative.words.map((word: unknown) => isRecord(word) ? { text: word.punctuated_word ?? word.word, start: word.start, end: word.end } : null) : null }, project.source.durationSeconds!);
+          let transcript = validateTranscript({ text: alternative?.transcript, words: Array.isArray(alternative?.words) ? alternative.words.flatMap((word: unknown) => {
+            if (!isRecord(word)) return [null];
+            const text = word.punctuated_word || word.word;
+            return text === '' ? [] : [{ text, start: word.start, end: word.end }];
+          }) : null }, project.source.durationSeconds!);
           if (file.shots) {
             try { transcript = validateTranscript({ ...transcript, shots: file.shots }, project.source.durationSeconds!); }
             catch (error) { workerEvent('transcription.shots_skipped', { code: safeWorkerCode(error) }, 'warn'); }
@@ -321,7 +329,7 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
         throw failure;
       }
     },
-    async generate(transcript, slot, selection, signal, onRequest, { actualDurationSeconds, brand, previousOutputs = [], controls } = {}) {
+    async generate(transcript, slot, selection, signal, onRequest, { actualDurationSeconds, brand, previousOutputs = [], controls, deadline }) {
       const feature = slot.feature;
       const isVideo = feature === 'short_videos';
       if (isVideo && (!Number.isFinite(actualDurationSeconds) || actualDurationSeconds! <= 0)) throw new GenerationError(502, 'invalid_source_duration', 'The original video duration is unavailable.');
@@ -498,14 +506,21 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
       const usage = (): GenerationUsage => ({ ...sumUsage(calls), ...(container ? { containers: 1 } : {}) });
       const attachEdit = async (value: GenerationValue, version: string, responseMessages: ModelMessage[] = []) => {
         if (!isVideo || typeof value === 'string' || !('segments' in value)) return { value, version };
+        // Continuous clips render without the edit (tightenShortVideoPlan drops it), so do not pay for one.
+        if (controls?.formats.short_videos?.editing === 'continuous') return { value, version };
         const startedAt = now();
         let recorded = false;
         const recordEdit = (measured: unknown, model: string) => {
           calls.push({ purpose: 'edit', model, promptVersion: version + '+edit-v1', elapsedMilliseconds: Math.max(0, now() - startedAt), usage: textUsage(measured) });
           recorded = true;
         };
+        signal.throwIfAborted();
+        const remaining = deadline - now();
+        if (!(remaining >= editMinimumMilliseconds)) {
+          workerEvent('provider.video_edit_skipped', { slotId: slot.id, code: 'edit_time_exhausted' }, 'warn');
+          return { value, version };
+        }
         try {
-          signal.throwIfAborted();
           const segments = shortVideoWordRanges(transcript, value.segments);
           const words = segments.flatMap(([first, last]) => transcript.words.slice(first, last + 1).map((word, index) => [first + index, word.text]));
           messages.push(...responseMessages, { role: 'user', content: `${tagged('transcript', { words, segments })}\n\n${captionBrand ? `${tagged('caption_brand', captionBrand)}\n\n` : ''}${transcript.shots ? `${tagged('visual', { ranges: buildVisualRanges(transcript, segments) })}\n\n` : ''}${buildShortVideoEditMessage(Boolean(captionBrand), Boolean(transcript.shots))}` });
@@ -521,7 +536,7 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
             model: anthropic(selectedModel), system: systemMessage, messages,
             tools: { code_execution: codeExecution }, toolChoice: 'auto', output: lastTextObject(editSchema),
             providerOptions: { anthropic: { structuredOutputMode: 'outputFormat', ...(knownModel ? { thinking: knownModel.thinking, effort: knownModel.effort } : {}), ...skillContainer(skills, container) } },
-            maxOutputTokens, maxRetries: 0, abortSignal: signal,
+            maxOutputTokens, maxRetries: 0, abortSignal: AbortSignal.any([signal, AbortSignal.timeout(remaining - editReserveMilliseconds)]),
           }), { slotId: slot.id }, false, stageWatchdog);
           recordEdit(editResult.usage, editResult.response.modelId ?? selectedModel);
           container = containerId(editResult) ?? container;

@@ -58,7 +58,7 @@ test('provider generates one coherent thread with member reuse, separate history
   let sent: any;
   const previousOutputs: GeneratedOutput[] = [{ id: 'single', feature: 'x_posts', text: 'A historical member.', createdAt: 1, expiresAt: 1000, model: 'fixture', promptVersion: 'fixture' }];
   const providers = createGenerationProviders({ config, now: () => 10, audio: async () => assert.fail(), request: async (_url, options) => { calls++; sent = JSON.parse(String(options!.body)); return response({ status: 'ok', posts: ['A historical member.', 'A new supported point.'] }); } });
-  const result = await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls, previousOutputs });
+  const result = await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls, previousOutputs });
   assert.equal(calls, 1);
   assert.deepEqual(result.value, { kind: 'thread', status: 'ok', posts: ['A historical member.', 'A new supported point.'], numbering: 'include' });
   assert.deepEqual(sent.output_config.format.schema.required, ['status', 'posts']);
@@ -83,7 +83,7 @@ test('thread source failures and truncated responses retain costs without exposi
   ]) {
     let calls = 0;
     const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async () => { calls++; return response(scenario.value, scenario.stop); } });
-    await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls: { ...controls, focus: 'Unsupported focus' } }), (error: any) => error.code === scenario.code && error.usage.inputTokens === 100 && !error.retryable);
+    await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls: { ...controls, focus: 'Unsupported focus' } }), (error: any) => error.code === scenario.code && error.usage.inputTokens === 100 && !error.retryable);
     assert.equal(calls, 1);
   }
 });
@@ -100,10 +100,10 @@ test('thread schema reserves numbering space without imposing raw length or bypa
       assert.match(items.description, new RegExp(`${budget} X weighted characters`));
       return response({ status: 'ok', posts });
     } });
-    const result = await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls: snapshot });
+    const result = await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls: snapshot });
     assert.deepEqual((result.value as { posts: string[] }).posts, posts);
     posts = ['界'.repeat(141)];
-    await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls: snapshot }), (error: any) => error.code === 'invalid_generated_output' && error.validation.reason === 'character_limit' && error.validation.actual === 282 + (numbering === 'include' ? 4 : 0) && error.usage.outputTokens === 40 && !error.retryable);
+    await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls: snapshot }), (error: any) => error.code === 'invalid_generated_output' && error.validation.reason === 'character_limit' && error.validation.actual === 282 + (numbering === 'include' ? 4 : 0) && error.usage.outputTokens === 40 && !error.retryable);
     assert.equal(calls, 3);
   }
 });
@@ -134,7 +134,7 @@ test('thread length failure cannot conceal a malformed later member while pre-nu
       calls++;
       return response({ status: 'ok', posts: ['x'.repeat(300), bad] });
     } });
-    await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls }), (error: any) => error.code === 'invalid_generated_output' && error.validation.reason !== 'character_limit');
+    await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls }), (error: any) => error.code === 'invalid_generated_output' && error.validation.reason !== 'character_limit');
     assert.equal(calls, 1);
   }
   let repairCalls = 0;
@@ -142,7 +142,7 @@ test('thread length failure cannot conceal a malformed later member while pre-nu
     repairCalls++;
     return response({ status: 'ok', posts: repairCalls === 1 ? ['1/2 Pre-numbered opener.', '2/2 Second point.'] : ['Clean unnumbered opener.', 'Second point.'] });
   } });
-  const repaired = await repairing.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls });
+  const repaired = await repairing.generate(source, slot, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls });
   assert.equal(repairCalls, 2);
   assert.deepEqual((repaired.value as { posts: string[] }).posts, ['Clean unnumbered opener.', 'Second point.']);
   assert.match(repaired.promptVersion!, /\+repair-v1\+skill-[a-z-]+@\d+$/);
@@ -156,7 +156,7 @@ test('thread correction preserves immutable source, window, focus, brand and his
     return response({ status: 'ok', posts: [requests.length === 1 ? 'x'.repeat(300) : 'A useful supported lesson.'] });
   } });
   const previous: GeneratedOutput = { id: 'old', feature: 'x_posts', text: 'Previous source lesson.', createdAt: 1, expiresAt: Date.now() + 100_000, model: 'fixture', promptVersion: 'fixture' };
-  const result = await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls: accepted, actualDurationSeconds: 10, brand: { voice: 'Calm' }, previousOutputs: [previous] });
+  const result = await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls: accepted, actualDurationSeconds: 10, brand: { voice: 'Calm' }, previousOutputs: [previous] });
   assert.equal(requests.length, 2);
   assert.deepEqual(requests[1].system, requests[0].system);
   assert.deepEqual(firstRequestPrefix(requests[0], requests[1]), requests[0].messages[0].content);

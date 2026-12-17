@@ -3,6 +3,7 @@ import { shortVideoSentences, transcriptWordSeparators, type VideoSentenceRow } 
 /// <reference lib="es2024.string" />
 import twitterText from 'twitter-text';
 import { isRecord } from '../shared/id.js';
+import { workerEvent, type WorkerFields } from '../worker-health.js';
 import { GenerationError, type ShortVideoContent, type ShortVideoEdit, type ShortVideoSegment, type LongFormContent, type SuggestedMoment, type Transcript, type XThreadContent } from './service.js';
 import { captionStyleNames, carouselLimits, carouselTextLimits, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, threadLimits, transcriptLimits } from './config.js';
 import type { ValidationIssue, LengthViolation } from './diagnostics.js';
@@ -197,10 +198,13 @@ function keptWordRuns(ranges: Array<[number, number]>, isCut: (index: number) =>
 }
 
 // Render-only: the saved selection and edit remain untouched.
-export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Transcript, controls?: ControlsSnapshot): ShortVideoContent {
+export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Transcript, controls?: ControlsSnapshot, trace: WorkerFields = {}): ShortVideoContent {
+  if (controls?.formats.short_videos?.editing === 'continuous') return { status: plan.status, segments: plan.segments };
   // When the cuts are not applied, drop the edit too: its caption pages skip cut words that are then still spoken.
-  const untouched = (): ShortVideoContent => ({ status: plan.status, segments: plan.segments });
-  if (controls?.formats.short_videos?.editing === 'continuous') return untouched();
+  const untouched = (): ShortVideoContent => {
+    if (plan.edit?.cuts.length) workerEvent('video.cuts_skipped', trace, 'warn');
+    return { status: plan.status, segments: plan.segments };
+  };
   const { words } = transcript;
   const ranges = shortVideoWordRanges(transcript, plan.segments);
   if (ranges.some(([first, last]) => first < 0 || last < first)) return untouched();
@@ -275,19 +279,35 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
   const runs = keptWordRuns(ranges, index => cutWords.has(index));
   if (runs.length > shortVideoLimits.maxRenderSegments) throw fail('Cuts split the clip into too many pieces.');
   previous = -1;
-  const phrases = value.phrases.map(item => {
+  const keywordText = (index: number) => transcript.words[index]!.text.toLowerCase().replace(/\p{P}/gu, '');
+  const visible = (text: string) => /[^\p{C}\p{Z}\p{M}\p{Default_Ignorable_Code_Point}]/u.test(text);
+  const longestVisibleWord = (start: number, end: number) => {
+    let best: number | undefined, size = 0;
+    for (let index = start; index <= end; index++) {
+      const text = keywordText(index);
+      if (text.length > size && visible(text)) { best = index; size = text.length; }
+    }
+    return best;
+  };
+  const phrases = value.phrases.flatMap(item => {
     if (!isRecord(item) || Object.keys(item).some(key => !['from', 'to', 'keyword', 'punchIn'].includes(key)) || typeof item.keyword !== 'number' || !Number.isInteger(item.keyword) || typeof item.punchIn !== 'boolean') throw fail('The caption phrase is invalid.');
+    const { keyword: chosen, punchIn } = item;
     const { from, to } = range(item, previous);
     previous = to;
-    if (to - from + 1 > 8 || item.keyword < from || item.keyword > to) throw fail('Each phrase needs one to eight words and a keyword inside it.');
     for (let index = from; index <= to; index++) {
       if (cutWords.has(index)) throw fail('A caption phrase contains a cut word.');
       covered.add(index);
     }
-    const keyword = transcript.words[item.keyword]!.text.toLowerCase().replace(/\p{P}/gu, '');
-    if (!keyword) throw fail('A keyword must be a word, not punctuation.');
-    if (!/[^\p{C}\p{Z}\p{M}\p{Default_Ignorable_Code_Point}]/u.test(keyword)) throw fail('A keyword must contain visible text.');
-    return { from, to, keyword: item.keyword, punchIn: item.punchIn };
+    const length = to - from + 1;
+    const count = Math.ceil(length / 8);
+    return Array.from({ length: count }, (_, chunk) => {
+      const start = from + Math.floor(chunk * length / count);
+      const end = from + Math.floor((chunk + 1) * length / count) - 1;
+      const own = chosen >= start && chosen <= end;
+      const keyword = own && visible(keywordText(chosen)) ? chosen : longestVisibleWord(start, end);
+      if (keyword === undefined) throw fail('A keyword must be a visible word, not punctuation.');
+      return { from: start, to: end, keyword, punchIn: own && punchIn };
+    });
   });
   if (covered.size !== selected.size - cutWords.size) throw fail('Caption phrases must cover every kept word exactly once.');
   const duration = runs.reduce((total, [first, last]) => total + (transcript.words[last]!.end - transcript.words[first]!.start), 0);

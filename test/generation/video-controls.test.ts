@@ -55,11 +55,12 @@ test('the provider enforces continuous mode after a single call and accepts comp
     return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture-model', content: [readsSkill, { type: 'text', text: JSON.stringify(output) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
   } });
   const slot = { id: 'clip', feature: 'short_videos' as const, ordinal: 1, status: 'pending' as const, attempts: 1, errorCode: null };
-  await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls, actualDurationSeconds: 100 }), (error: any) => error.code === 'invalid_generated_output' && error.validation.limit === 1 && error.usage.inputTokens === 100 && !error.retryable);
+  await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls, actualDurationSeconds: 100 }), (error: any) => error.code === 'invalid_generated_output' && error.validation.limit === 1 && error.usage.inputTokens === 100 && !error.retryable);
   assert.equal(calls, 1);
   output = single;
-  assert.deepEqual((await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls, actualDurationSeconds: 100 })).value, single);
-  assert.equal(calls, 3);
+  assert.deepEqual((await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls, actualDurationSeconds: 100 })).value, single);
+  // Continuous clips render without the edit, so no edit call is made.
+  assert.equal(calls, 2);
 });
 
 test('renderer revalidates continuous mode before reading or rendering the original video', async () => {
@@ -91,7 +92,7 @@ test('the transported video schema constrains exact non-crossing endpoints from 
     return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture-model', content: [readsSkill, { type: 'text', text: JSON.stringify({ status: 'insufficient_source', segments: [] }) }], stop_reason: 'end_turn', usage: { input_tokens: 100, output_tokens: 20 } });
   } });
   const slot = { id: 'clip', feature: 'short_videos' as const, ordinal: 1, status: 'pending' as const, attempts: 1, errorCode: null };
-  await assert.rejects(providers.generate(transcript, slot, selection, new AbortController().signal, async () => {}, { controls: windowed, actualDurationSeconds: 20 }), (error: any) => error.code === 'insufficient_source' && error.usage.inputTokens === 100);
+  await assert.rejects(providers.generate(transcript, slot, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls: windowed, actualDurationSeconds: 20 }), (error: any) => error.code === 'insufficient_source' && error.usage.inputTokens === 100);
   assert.equal(calls, 1);
 });
 
@@ -102,5 +103,5 @@ test('no usable endpoints inside a hard window fails before marking or calling t
   const config = readGenerationConfig({ ANTHROPIC_API_KEY: 'fixture', DEEPGRAM_API_KEY: 'fixture', FFMPEG_PATH: '/unused' })!;
   const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async () => assert.fail('No provider cost') });
   const slot = { id: 'clip', feature: 'short_videos' as const, ordinal: 1, status: 'pending' as const, attempts: 1, errorCode: null };
-  await assert.rejects(providers.generate(transcript, slot, selection, new AbortController().signal, async () => assert.fail('No request marked'), { controls: { ...controls, sourceWindow: { startSeconds: 1, endSeconds: 13 } }, actualDurationSeconds: 20 }), { code: 'source_window_conflict', retryable: false });
+  await assert.rejects(providers.generate(transcript, slot, selection, new AbortController().signal, async () => assert.fail('No request marked'), { deadline: Date.now() + 180_000, controls: { ...controls, sourceWindow: { startSeconds: 1, endSeconds: 13 } }, actualDurationSeconds: 20 }), { code: 'source_window_conflict', retryable: false });
 });

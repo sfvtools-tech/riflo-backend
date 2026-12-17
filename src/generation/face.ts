@@ -20,15 +20,15 @@ function medianFace(faces: NonNullable<Shot['face']>[]) {
 }
 let cascade: Promise<ReturnType<typeof unpackCascade>> | undefined;
 export async function sampleFace(source: string, segments: RenderSegment[], directory: string, ffmpeg: string, ffprobe: string, maxPixels: number, signal: AbortSignal, dimensionsOnly = false) {
-  let width = 1080, height = 1920;
+  let width = 1080, height = 1920, colorTransfer: unknown;
   try {
-    const { stdout } = await runMediaTool(ffprobe, ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-select_streams', 'V:0', '-show_entries', 'stream=width,height:stream_tags=rotate:stream_side_data=rotation', '-of', 'json', source], { signal, timeout: 15_000 });
+    const { stdout } = await runMediaTool(ffprobe, ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-select_streams', 'V:0', '-show_entries', 'stream=width,height,color_transfer:stream_tags=rotate:stream_side_data=rotation', '-of', 'json', source], { signal, timeout: 15_000 });
     const stream = JSON.parse(stdout).streams?.[0];
     if (!stream || !(stream.width > 0 && stream.height > 0) || stream.width * stream.height > maxPixels) throw Error('invalid source dimensions');
-    width = stream.width; height = stream.height;
+    width = stream.width; height = stream.height; colorTransfer = stream.color_transfer;
     const rotation = Number(stream.side_data_list?.find((s: { rotation?: number }) => s.rotation !== undefined)?.rotation ?? stream.tags?.rotate ?? 0);
     if (Math.abs(rotation) % 180 === 90) [width, height] = [height, width];
-    if (dimensionsOnly) return { width, height, face: fallbackFace };
+    if (dimensionsOnly) return { width, height, colorTransfer, face: fallbackFace };
     const classify = await (cascade ??= readFile(new URL('./face/facefinder', import.meta.url)).then(unpackCascade));
     const h = 360, w = Math.max(2, Math.round(width / height * h));
     const duration = segments.reduce((n, s) => n + s.endSeconds - s.startSeconds, 0), faces: Face[] = [];
@@ -44,10 +44,10 @@ export async function sampleFace(source: string, segments: RenderSegment[], dire
       if (best) faces.push({ found: true, cx: best[1] / w, cy: best[0] / h, width: best[2] / w, height: best[2] / h });
     }
     if (faces.length) {
-      return { width, height, face: { found: true, ...medianFace(faces) } };
+      return { width, height, colorTransfer, face: { found: true, ...medianFace(faces) } };
     }
   } catch (error) { if (signal.aborted) throw error; }
-  return { width, height, face: fallbackFace };
+  return { width, height, colorTransfer, face: fallbackFace };
 }
 
 export const maxShots = 512;
@@ -104,7 +104,9 @@ export async function detectShots(source: string, directory: string, ffmpeg: str
     const input = ['-protocol_whitelist', 'file,pipe', '-format_whitelist', allowedSourceFormats, '-max_pixels', String(maxPixels)];
     const scale = 'scale=320:320:force_original_aspect_ratio=decrease';
     const path = join(directory, 'shots.gray');
-    const keys = (await facesIn([...input, '-skip_frame', 'nokey', '-i', source, '-t', String(duration), '-vf', `${scale},showinfo`, '-fps_mode', 'passthrough'], path, ffmpeg, 2048, bounded)).filter(f => f.time < duration);
+    // Drop non-key packets before decode (the VP9 decoder ignores -skip_frame), then thin to at most 2048 evenly spread keyframes.
+    // Out-of-order frames pass the thinning so facesIn rejects them (open-GOP H.264 decodes keyframes backwards).
+    const keys = (await facesIn([...input, '-bsf:v', 'noise=drop=not(key)', '-i', source, '-t', String(duration), '-vf', `select='isnan(prev_selected_t)+lte(t,prev_selected_t)+gte(t-prev_selected_t,${duration / 2046})',${scale},showinfo`, '-fps_mode', 'passthrough'], path, ffmpeg, 2048, bounded)).filter(f => f.time < duration);
     const faced = keys.filter(f => f.face);
     const reference = faced.length ? faced[0]!.thumb.map((_, k) => faced.reduce((n, f) => n + f.thumb[k]!, 0) / faced.length) : undefined;
     const fill = (frame: Faced) => {

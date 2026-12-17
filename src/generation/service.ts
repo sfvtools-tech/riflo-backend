@@ -92,7 +92,7 @@ export type GenerationClaim = { importOwner?: ImportOwner; project: Project; bat
 export type GenerationProviders = {
   transcribe: (project: Project, signal: AbortSignal, onRequest: (metadata: ProviderRequest) => Promise<void>, localSource?: string) => Promise<AttemptResult<Transcript>>;
   extractMoments?: (transcript: Transcript, actualDurationSeconds: number, signal: AbortSignal, onRequest?: (metadata: ProviderRequest) => Promise<boolean> | boolean) => Promise<AttemptResult<SuggestedMoment[]> | null>;
-  generate: (transcript: Transcript, slot: Slot, selection: Selection, signal: AbortSignal, onRequest: (metadata: ProviderRequest) => Promise<void>, options?: { controls?: ControlsSnapshot; actualDurationSeconds?: number; brand?: GenerationBrand | BrandProfile; previousOutputs?: readonly GeneratedOutput[] }) => Promise<AttemptResult<GenerationValue>>;
+  generate: (transcript: Transcript, slot: Slot, selection: Selection, signal: AbortSignal, onRequest: (metadata: ProviderRequest) => Promise<void>, options: { controls?: ControlsSnapshot; actualDurationSeconds?: number; brand?: GenerationBrand | BrandProfile; previousOutputs?: readonly GeneratedOutput[]; deadline: number }) => Promise<AttemptResult<GenerationValue>>;
 };
 export type GenerationAvailability = {
   controls?: ControlsAvailability;

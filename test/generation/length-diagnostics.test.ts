@@ -76,7 +76,7 @@ test('the one correction request receives the complete indexed list as untrusted
     const candidate = requests.length === 1 ? counterexample : { status: 'ok', posts: ['A supported shorter point.'] };
     return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: config.textModel, content: [readsSkill, { type: 'text', text: JSON.stringify(candidate) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } });
   } });
-  await providers.generate({ text: 'A supported point.', words: [] }, { id: 'thread', feature: 'x_posts', ordinal: 1, attempts: 1, status: 'pending', errorCode: null }, selection, new AbortController().signal, async () => {}, { controls });
+  await providers.generate({ text: 'A supported point.', words: [] }, { id: 'thread', feature: 'x_posts', ordinal: 1, attempts: 1, status: 'pending', errorCode: null }, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls });
   assert.equal(requests.length, 2);
   const payload = tagData(requests[1], 'candidate');
   assert.deepEqual(payload.lengthViolations, violations(() => validateXThread(counterexample, settings)));

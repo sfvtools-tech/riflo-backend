@@ -262,12 +262,12 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
   return async (value: ShortVideoContent | LegacyShortVideoContent, claim: GenerationClaim, transcript: Transcript, signal: AbortSignal): Promise<OutputAsset[]> => {
     const actualDurationSeconds = claim.project.source.durationSeconds!;
     const original = validateShortVideo(value, transcript, actualDurationSeconds, claim.batch?.controls).content;
-    const plan = tightenShortVideoPlan(original, transcript, claim.batch?.controls);
+    const trace = { projectId: claim.project.id, slotId: claim.slot?.id, attempt: claim.attempt };
+    const plan = tightenShortVideoPlan(original, transcript, claim.batch?.controls, trace);
     if (!claim.project.storagePath) throw new GenerationError(409, 'source_not_ready', 'The original video is no longer available.');
     let uploadStarted = false;
     let path: string | undefined;
     let scratch: Awaited<ReturnType<typeof stageSourceScratch>> | undefined;
-    const trace = { projectId: claim.project.id, slotId: claim.slot?.id, attempt: claim.attempt };
     try {
       scratch = await stageSourceScratch(claim.project, readSource, shortVideoLimits.maxBytes, signal, 'video.source-read', trace);
       path = videoPath(claim.project.uid, claim.project.id, claim.slot!.id, claim.attempt);
@@ -372,9 +372,16 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
 
       const captions = claim.batch?.controls?.formats.short_videos?.captions === true
         ? await traceWorkerAwait('video.captions', () => prepareCaptions(plan, transcript, directory, signal, renderSegments, claim.batch?.brand?.profile), trace, false, captionLimits.preparationMilliseconds)
+          .catch(error => {
+            if (signal.aborted) throw error;
+            workerEvent('video.captions_skipped', { ...trace, code: safeWorkerCode(error) }, 'warn');
+            return undefined;
+          })
         : undefined;
 
       const framing = await sampleFace(source, renderSegments, directory, ffmpegPath, ffprobePath, maxPixels, signal, Boolean(shots));
+      // HLG (iPhone default) and PQ sources look washed out unless mapped to SDR bt709. ffmpeg 8+ swscale converts without zimg but clips above reference white (no highlight roll-off).
+      const toSdr = ['arib-std-b67', 'smpte2084'].includes(framing.colorTransfer as string) ? ':out_transfer=bt709:out_primaries=bt709:out_color_matrix=bt709' : '';
       const stretches = punchSchedule({ ...plan, segments: original.segments }, { ...transcript, shots }, renderSegments, offsets, framing);
       const inputs = [...segmentInputs];
       if (captions) inputs.push('-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '0', '-i', captions.path);
@@ -419,7 +426,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         ...audioFilters,
         `${selectedVideo}concat=n=${renderSegments.length}:v=1:a=0[video]`,
         // Finish the scaled picture before adding black bars or captions.
-        `[video]scale=${shortVideoLimits.width}:${shortVideoLimits.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,${finishFilters},pad=${shortVideoLimits.width}:${shortVideoLimits.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}[${captions ? 'scaled' : 'out'}]`,
+        `[video]scale=${shortVideoLimits.width}:${shortVideoLimits.height}:force_original_aspect_ratio=decrease:force_divisible_by=2${toSdr},${finishFilters},pad=${shortVideoLimits.width}:${shortVideoLimits.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}[${captions ? 'scaled' : 'out'}]`,
       ];
       if (captions) {
         filters.push(`[${renderSegments.length}:v]fps=${fps}[cap]`, `[scaled][cap]overlay=x=${captionLayout.x}:y=${captionLayout.y}:eof_action=pass:repeatlast=0[out]`);

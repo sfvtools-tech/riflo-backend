@@ -20,7 +20,12 @@ test('punches are static, at most two, spaced six seconds and resolution capped'
   assert.equal(punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 1080, height: 1920 })[0]!.length, 2);
   assert.deepEqual(punches[0], { startFrame: 120, endFrame: 237, level: 1.20 });
   assert.ok(punches[1]!.startFrame - punches[0]!.endFrame >= 180);
-  assert.deepEqual(punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 720, height: 1280 }), [[]]);
+  const wide = { ...transcript, shots: [{ start: 0, end: 80, face: { ...face, width: 0.1 } }] };
+  const landscape = punchSchedule(plan, wide, plan.segments, [0, 0], { width: 1920, height: 1080 })[0]!;
+  assert.equal(landscape.length, 2, '1080p landscape punches on top of its upscaled portrait crop');
+  assert.ok(landscape[0]!.level > 1.1 && landscape[0]!.level < 1.15);
+  assert.equal(punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 720, height: 1280 })[0]![0]!.level, 1.20);
+  assert.deepEqual(punchSchedule(plan, wide, plan.segments, [0, 0], { width: 1280, height: 720 }), [[]]);
 });
 test('sentence timing and shot visibility override requested punches', () => {
   const words = Array.from({ length: 12 }, (_, i) => ({ text: i % 3 === 2 ? 'end.' : 'word', start: i, end: i + 1 }));
@@ -82,6 +87,9 @@ test('keyframes merge speaker shots and reject a non-face card; failures are opt
     assert.equal(await detectShots('missing', directory, process.env.FFMPEG_PATH!, 4, 4000000, new AbortController().signal), undefined);
     const aborted = AbortSignal.abort();
     assert.equal(await detectShots(source, directory, process.env.FFMPEG_PATH!, 4, 4000000, aborted), undefined);
+    const intra = join(directory, 'intra.mp4');
+    await runMediaTool(process.env.FFMPEG_PATH!, ['-v', 'error', '-f', 'lavfi', '-i', 'color=gray:s=64x36:r=25:d=90', '-c:v', 'libx264', '-g', '1', intra]);
+    assert.deepEqual(await detectShots(intra, directory, process.env.FFMPEG_PATH!, 90, 4000000, new AbortController().signal), [{ start: 0, end: 90, face: null }]);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 

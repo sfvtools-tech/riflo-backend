@@ -70,7 +70,7 @@ export async function runEvaluation(options: EvaluationOptions, { env = process.
       const selection = { x_posts: 0, linkedin_posts: 0, [feature]: 1 };
       const controls = entry.controls ? resolveGenerationControls(entry.controls, selection, { status: 'resolved', defaults: {} }) : undefined;
       try {
-        const generated = await providers.generate(entry.transcript, { id: `${feature}-1`, feature, ordinal: 1, status: 'pending', attempts: 1, errorCode: null }, selection, AbortSignal.timeout(config.stageTimeoutMilliseconds), async value => { metadata = value; }, { actualDurationSeconds: entry.durationSeconds, controls, brand: entry.brand, previousOutputs: entry.previousOutputs });
+        const generated = await providers.generate(entry.transcript, { id: `${feature}-1`, feature, ordinal: 1, status: 'pending', attempts: 1, errorCode: null }, selection, AbortSignal.timeout(config.stageTimeoutMilliseconds), async value => { metadata = value; }, { deadline: Date.now() + config.stageTimeoutMilliseconds, actualDurationSeconds: entry.durationSeconds, controls, brand: entry.brand, previousOutputs: entry.previousOutputs });
         metadata = generated;
         usage = generated.usage;
         output = generated.value;
