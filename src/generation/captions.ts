@@ -54,7 +54,7 @@ export function segmentFrameCount(segment: RenderSegment) {
 // Production installs no emoji font (Noto text + CJK only), so emoji would render as empty boxes: drop them.
 // ©, ®, ™ stay (no emoji presentation unless followed by U+FE0F).
 const captionEmoji = /(?:\p{Emoji_Presentation}|\p{Regional_Indicator}|\p{Extended_Pictographic}\ufe0f)(?:\p{Emoji_Modifier}|\ufe0f|\u200d(?:\p{Extended_Pictographic}\ufe0f?|\p{Emoji_Presentation}))*|\ufe0f?\u20e3/gu;
-async function lineImage(text: string, style: CaptionStyle, encodePng = true): Promise<{ data: Buffer; info: { width: number; height: number } }> {
+async function lineImage(text: string, style: CaptionStyle, encodePng = true, align: 'centre' | 'left' = 'centre'): Promise<{ data: Buffer; info: { width: number; height: number } }> {
   try {
     const image = sharp({
       limitInputPixels: 4_000_000,
@@ -65,7 +65,7 @@ async function lineImage(text: string, style: CaptionStyle, encodePng = true): P
         dpi: 72,
         rgba: true,
         wrap: 'none',
-        align: 'centre',
+        align,
         spacing: 4,
       },
     }).timeout({ seconds: 2 });
@@ -86,11 +86,12 @@ type CaptionStyleSpec = {
   keywordBackground?: { padX: number; padY: number; wordGap: number };
   breakAfterKeyword: boolean;
   singleLineHeight: number;
+  align?: 'left';
 };
 const captionStyles = {
   line: { layout: 'line', keywordItalic: false, keywordSize: 48, breakAfterKeyword: false, singleLineHeight: 80 },
   accent: { layout: 'stack', keywordFont: 'Playfair Display', keywordItalic: true, keywordSize: 112, breakAfterKeyword: true, singleLineHeight: 160 },
-  box: { layout: 'line', keywordItalic: false, keywordSize: 48, keywordBackground: { padX: 12, padY: 8, wordGap: 8 * 1024 }, breakAfterKeyword: false, singleLineHeight: 160 },
+  box: { layout: 'line', keywordItalic: false, keywordSize: 48, keywordBackground: { padX: 12, padY: 8, wordGap: 8 * 1024 }, breakAfterKeyword: false, singleLineHeight: 160, align: 'left' },
 } satisfies Record<CaptionStyleName, CaptionStyleSpec>;
 const maxCaptionHeight = 160;
 const captionHeightLimit = (lines: string[], spec: CaptionStyleSpec) => lines.length === 1 ? spec.singleLineHeight : maxCaptionHeight;
@@ -119,7 +120,7 @@ const fitImage = async (rendered: Awaited<ReturnType<typeof lineImage>>, width: 
     : sharp(rendered.data).resize({ width, height, fit: 'inside', withoutEnlargement: true }).png().toBuffer({ resolveWithObject: true });
 
 async function wordRectangle(cue: StyledCue, style: RenderStyle) {
-  const mask = await lineImage(wordsMarkup(cue.parts, style, cue.spokenWordIndex, true), style.text, false);
+  const mask = await lineImage(wordsMarkup(cue.parts, style, cue.spokenWordIndex, true), style.text, false, style.spec.align);
   const { width, height } = mask.info;
   let minX = width, maxX = -1, minY = height;
   for (let i = 3; i < mask.data.length; i += 4) if (mask.data[i]! > 128) {
@@ -152,7 +153,7 @@ async function renderContent(cue: StyledCue, style: RenderStyle) {
       { input: keyImage.data, left: Math.floor((width - keyImage.info.width) / 2), top: height - keyImage.info.height },
     ]).png().toBuffer({ resolveWithObject: true });
   }
-  const text = await lineImage(wordsMarkup(cue.parts, style, cue.spokenWordIndex), style.text);
+  const text = await lineImage(wordsMarkup(cue.parts, style, cue.spokenWordIndex), style.text, true, style.spec.align);
   if (!keyword || !spec.keywordBackground) return text;
   const { padX: x, padY: y } = spec.keywordBackground;
   const rectangle = keyword.wordIndex <= cue.spokenWordIndex ? await wordRectangle(cue, style) : undefined;
