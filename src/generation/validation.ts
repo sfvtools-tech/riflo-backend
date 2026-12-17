@@ -295,6 +295,17 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
   return { cuts, phrases, ...(captionStyle !== undefined ? { captionStyle } : {}) };
 }
 
+// Typographic dashes, ellipses and curly quotes read as machine-written. Generated text keeps only what a
+// person types on a keyboard, applied before limits are measured so the counts match what is delivered.
+export function generatedText(raw: string) {
+  return raw.trim().normalize('NFC')
+    .replace(/(\d)\s*[\u2013\u2014]\s*(?=\d)/gu, '$1-')
+    .replace(/ ?[\u2014\u2015] ?/gu, ' - ').replace(/^ - /gmu, '- ')
+    .replace(/ \u2013 /gu, ' - ').replace(/\u2013/gu, '-')
+    .replace(/\u2026/gu, '...')
+    .replace(/[\u201C\u201D\u201E]/gu, '"').replace(/[\u2018\u2019\u201A]/gu, "'");
+}
+
 export function validateShortPost(value: unknown, feature: 'x_posts' | 'linkedin_posts') {
   if (!isRecord(value)) throw invalid('The generated post did not match the required format.', { reason: 'invalid_shape', field: 'post' });
   if (Object.keys(value).length !== 2 || !['ok', 'insufficient_source'].includes(value.status as string) || typeof value.text !== 'string') throw invalid('The generated post did not match the required format.', { reason: 'invalid_shape', field: 'post' });
@@ -312,7 +323,7 @@ export function validatePost(value: unknown, feature: 'x_posts' | 'linkedin_post
 
 function checkPost(raw: unknown, feature: 'x_posts' | 'linkedin_posts', lengths?: GenerationError[], checkStyle = false) {
   if (typeof raw !== 'string') throw invalid('The generated post did not match the required format.', { reason: 'invalid_shape', field: 'post' });
-  const text = raw.trim().normalize('NFC');
+  const text = generatedText(raw);
   if (!text) throw invalid('The generated post does not meet the platform limits.', { reason: 'empty_text', field: 'text' });
   if (text.includes('\u0000') || !text.isWellFormed() || (feature === 'x_posts' && twitterText.hasInvalidCharacters(text))) throw invalid('The generated post does not meet the platform limits.', { reason: 'invalid_characters', field: 'text' });
   if (forbiddenPostMarkup.test(text)) throw invalid('The generated post does not meet the platform limits.', { reason: 'unsupported_markup', field: 'text' });
@@ -396,7 +407,7 @@ export function validateLongForm(value: unknown, feature: 'blogs' | 'newsletters
     if (fields.some((key) => value[key] !== '')) throw invalid('An insufficient source response must not invent content.', { reason: 'insufficient_source_has_content', field: 'bodyMarkdown' });
     throw new GenerationError(422, 'insufficient_source', 'The source does not contain enough material for this format.');
   }
-  const normalized = Object.fromEntries(keys.map((key) => [key, (value[key] as string).trim().normalize('NFC')])) as Record<string, string>;
+  const normalized = Object.fromEntries(keys.map((key) => [key, generatedText(value[key] as string)])) as Record<string, string>;
   const body = normalized.bodyMarkdown!;
   const limits = longFormLimits[feature];
   const wordCount = body.split(/\s+/u).filter(Boolean).length;
@@ -435,8 +446,8 @@ export function validateCarousel(value: unknown, controls?: ControlsSnapshot) {
   let styleError: GenerationError | null = null;
   const slides = value.slides.map((slide, index) => {
     if (!isRecord(slide) || Object.keys(slide).length !== 2 || typeof slide.title !== 'string' || typeof slide.body !== 'string') throw invalid('The slide content is invalid.', { reason: 'invalid_shape', field: 'slides', index });
-    const title = slide.title.trim().normalize('NFC');
-    const body = slide.body.trim().normalize('NFC');
+    const title = generatedText(slide.title);
+    const body = generatedText(slide.body);
     for (const [field, text, characters, words] of [['slideTitle', title, limits.titleCharacters, limits.titleWords], ['slideBody', body, limits.bodyCharacters, limits.bodyWords]] as const) {
       if (!text.isWellFormed()) throw invalid('The slide text contains invalid characters.', { reason: 'invalid_characters', field, index });
       if (!text) throw invalid('The slide text exceeds the supported limits.', { reason: 'empty_text', field, index });
@@ -462,7 +473,7 @@ const momentTextFields = [
 
 function cleanMomentText(value: unknown, maxCharacters: number): string | null {
   if (typeof value !== 'string') return null;
-  const text = value.trim().normalize('NFC');
+  const text = generatedText(value);
   if (!text || text.length > maxCharacters || !text.isWellFormed() || text.includes('\n') || forbiddenMarkup.test(text) || forbiddenSlideMarkup.test(text)) return null;
   return text;
 }

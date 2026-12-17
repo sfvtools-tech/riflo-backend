@@ -2,7 +2,7 @@ import { suggestedMomentLimits } from '../config.js';
 import type { VideoSentenceRow } from '../short-video-source.js';
 import { sourceFidelityInstructions, untrustedTranscriptInstructions } from './source-fidelity.js';
 
-export const momentsPromptVersion = 'moments-v2';
+export const momentsPromptVersion = 'moments-v3';
 
 const system = `You identify the strongest standalone moments in a timestamped video transcript so a creator can repurpose them across formats.
 
@@ -15,8 +15,8 @@ ${sourceFidelityInstructions}
 
 <selection>
 Mechanics:
-- Pick up to ${suggestedMomentLimits.maxCount} distinct, non-overlapping moments (prefer 3–5 when the source supports them; return fewer or an empty list if the source is short or thin).
-- Copy startSeconds from an allowed non-null sentence start and endSeconds from an allowed non-null sentence end so each moment spans ${suggestedMomentLimits.minSeconds}–${suggestedMomentLimits.maxSeconds} seconds of complete speech.
+- Pick up to ${suggestedMomentLimits.maxCount} distinct, non-overlapping moments (prefer 3-5 when the source supports them; return fewer or an empty list if the source is short or thin).
+- Copy startSeconds from an allowed non-null sentence start and endSeconds from an allowed non-null sentence end so each moment spans ${suggestedMomentLimits.minSeconds}-${suggestedMomentLimits.maxSeconds} seconds of complete speech.
 - Concise single-line plain text only (no markdown, HTML, emojis, line breaks, or fabricated clickbait):
   - title: at most ${suggestedMomentLimits.titleCharacters} characters
   - hook: at most ${suggestedMomentLimits.hookCharacters} characters

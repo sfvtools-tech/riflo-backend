@@ -32,7 +32,7 @@ WHAT READS AS MACHINE-WRITTEN ON X
 
 On top of the prompt's named AI-slop failure modes, X readers recognise these patterns:
 
-- Em dashes (—), en dashes or double hyphens between clauses. Use a comma or full stop.
+- Any em dash or en dash, including in number ranges. Use a comma, a full stop or a plain hyphen (2-3). Double hyphens between clauses count too.
 - Reveal bridges: "Turns out", "The result?", "Here's what/how/why", "Stop X, start Y". They hold back the point the reader came for.
 - Announced candour: "let me be honest", "not gonna lie", "real talk", "unpopular opinion:". Honesty shows in the detail, not the label.
 - Staccato stacks ("No X. No Y. Just Z.", "Short. Punchy. Done.") or a one-word line for drama. Even rhythm is fine; chopping a sentence for punch is the tell.

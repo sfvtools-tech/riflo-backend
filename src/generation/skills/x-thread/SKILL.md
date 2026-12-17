@@ -34,7 +34,7 @@ WHAT READS AS MACHINE-WRITTEN ON X
 
 Check every post, on top of the prompt's named AI-slop failure modes:
 
-- More than one em dash (—) per post, or one the post reads fine without. Use a comma or full stop instead; en dashes and double hyphens between clauses count too.
+- Any em dash or en dash, including in number ranges. Use a comma, a full stop or a plain hyphen (2-3). Double hyphens between clauses count too.
 - "Turns out", "The result?" or "Here's what/how/why" bridges before the point.
 - Announced candour ("let me be honest", "not gonna lie"). Honesty shows in the detail, not the label.
 - Staccato stacks ("No X. No Y. Just Z."), one-word posts or lines for drama, and ALL CAPS. Let the detail carry it.
@@ -49,7 +49,7 @@ Bad: "I changed how I train for marathons. Here are the 4 things I learned:"
 Good: "My marathon time didn't stall because I ran too little. It stalled because every run was the same pace."
 
 Best point buried at the end
-Bad: Posts 2–5 give background; Post 6 finally names the one change that fixed it.
+Bad: Posts 2-5 give background; Post 6 finally names the one change that fixed it.
 Good: Post 2 names the change; later posts show the evidence and the edge case.
 
 Dependent middle post (breaks when quoted)

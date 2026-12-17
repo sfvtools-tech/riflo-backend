@@ -3,7 +3,7 @@ import { cutListInstructions } from './craft.js';
 import type { Length } from '../controls.js';
 import { longFormLimits } from '../config.js';
 
-export const longFormPromptVersion = 'long-form-v11';
+export const longFormPromptVersion = 'long-form-v12';
 
 const system = `You turn a supplied video transcript into a draft grounded in that transcript.
 
@@ -27,7 +27,7 @@ export function buildLongFormPrompt({ transcript, feature, maxWords, length }: {
   length?: Length;
 }) {
   const wordLimit = maxWords ?? longFormLimits[feature].maxWords;
-  const bands = feature === 'blogs' ? { short: '400–600', medium: '700–900', long: '1000–1200' } : { short: '300–500', medium: '600–800', long: '1000–1200' };
+  const bands = feature === 'blogs' ? { short: '400-600', medium: '700-900', long: '1000-1200' } : { short: '300-500', medium: '600-800', long: '1000-1200' };
   const target = length && length !== 'auto' ? bands[length] : null;
   const lengthInstructions = target ? `Aim for approximately ${target} body words only when supported. This is a soft target, not a minimum; never pad. Exclude title, subject and preview from the body target. Word counts are approximate across languages; existing character and word ceilings still apply.` : '';
   const budgetAim = length === 'long' && wordLimit >= longFormLimits[feature].maxWords

@@ -3,8 +3,8 @@ import { cutListInstructions } from './craft.js';
 import { shortPostLimits } from '../config.js';
 import type { FormatControls } from '../controls.js';
 
-export const shortPostPromptVersion = 'short-posts-v8';
-export const xThreadPromptVersion = 'x-thread-v6';
+export const shortPostPromptVersion = 'short-posts-v9';
+export const xThreadPromptVersion = 'x-thread-v7';
 
 const writingPolicy = (unit: 'post' | 'thread') => `Use the transcript's main language. Write for a stranger who has never heard of the author. The ${unit} stands on its own; do not mention the video it came from.
 ${cutListInstructions}
@@ -51,8 +51,8 @@ export function buildShortPostPrompt({ transcript, feature, ordinal, total, leng
   length?: FormatControls['x_posts']['length'] | FormatControls['linkedin_posts']['length'];
 }) {
   const bands: Record<string, string> = feature === 'x_posts'
-    ? { short: '80–140 weighted characters', standard: '180–260 weighted characters' }
-    : { short: '400–800 characters (~65–135 words)', medium: '900–1500 characters (~150–250 words)', long: '1600–2400 characters (~260–400 words)' };
+    ? { short: '80-140 weighted characters', standard: '180-260 weighted characters' }
+    : { short: '400-800 characters (~65-135 words)', medium: '900-1500 characters (~150-250 words)', long: '1600-2400 characters (~260-400 words)' };
   const target = length ? bands[length] : undefined;
   const lengthInstructions = target ? `\nAim for ${target} when supported. This is a soft target, never a minimum: accept less supported substance without padding. Preserve qualifications and attribution.${feature === 'x_posts' ? ' X weighted character counts include URL treatment; they are not plain string length.' : ''}` : '';
   return {
@@ -67,7 +67,7 @@ export function buildShortPostPrompt({ transcript, feature, ordinal, total, leng
 export function buildXThreadPrompt({ transcript, maxPosts, numbering, length }: {
   transcript: string; maxPosts: number; numbering: 'include' | 'exclude'; length?: FormatControls['x_posts']['length'];
 }) {
-  const target = length === 'short' ? '80–140' : length === 'standard' ? '180–260' : null;
+  const target = length === 'short' ? '80-140' : length === 'standard' ? '180-260' : null;
   const reserve = numbering === 'include' ? `${maxPosts}/${maxPosts} `.length : 0;
   return {
     skill: 'x-thread' as const,
@@ -76,7 +76,7 @@ export function buildXThreadPrompt({ transcript, maxPosts, numbering, length }: 
 
 Mechanics:
 - Write one complete, coherent X thread of 1 to ${maxPosts} posts (${maxPosts} is a maximum, never an exact count). Deliver fewer posts, including one, when that is all the source supports. Never stitch independently generated posts together, pad the sequence, or deliver a broken partial thread. Preserve qualifications and speaker attribution across the complete sequence.
-- Return raw unnumbered posts. The application will ${numbering === 'include' ? `prefix each post with its actual position and actual delivered count, such as 1/${maxPosts}. Reserve ${reserve} weighted characters for that prefix` : 'leave numbering off'}. Each final post including numbering must fit ${shortPostLimits.x_posts} weighted characters, including URL treatment. For drafting headroom aim for 180–220 weighted characters per final post including any numbering, or within a shorter requested target. This drafting range is not a minimum; use less when the source supports less. Count spaces and punctuation; URLs count as 23 weighted characters, and CJK characters and emoji generally weigh 2. Before returning, check every post with its actual i/M prefix and following space when numbering is included; shorten any uncertain post while preserving its qualifications.${target ? ` Aim for ${target} weighted characters per final post only when supported; this is a soft target, never a minimum.` : ''}
+- Return raw unnumbered posts. The application will ${numbering === 'include' ? `prefix each post with its actual position and actual delivered count, such as 1/${maxPosts}. Reserve ${reserve} weighted characters for that prefix` : 'leave numbering off'}. Each final post including numbering must fit ${shortPostLimits.x_posts} weighted characters, including URL treatment. For drafting headroom aim for 180-220 weighted characters per final post including any numbering, or within a shorter requested target. This drafting range is not a minimum; use less when the source supports less. Count spaces and punctuation; URLs count as 23 weighted characters, and CJK characters and emoji generally weigh 2. Before returning, check every post with its actual i/M prefix and following space when numbering is included; shorten any uncertain post while preserving its qualifications.${target ? ` Aim for ${target} weighted characters per final post only when supported; this is a soft target, never a minimum.` : ''}
 - Return exactly {"status":"ok","posts":["..."]} with 1 to ${maxPosts} nonempty posts, or {"status":"insufficient_source","posts":[]} when no coherent supported sequence exists. Use only the supplied transcript payload. Do not add other keys or explanations.`,
     transcriptJson: { transcript },
   };

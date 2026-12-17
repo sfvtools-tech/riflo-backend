@@ -12,14 +12,14 @@ SHAPES THE SOURCE MAY SUPPORT
 Use a shape only when the transcript supplies everything it needs; filling a slot with invented material puts a false claim under the author's name.
 
 - One developed piece: one example, trade-off or sequence from the source, worked through properly. The default.
-- A few separate ideas: 2–4 points the author makes that share the through-line, each under a ## heading that states the point, each only as long as its content needs.
+- A few separate ideas: 2-4 points the author makes that share the through-line, each under a ## heading that states the point, each only as long as its content needs.
 - Story, then meaning: a specific moment the author actually told, in their words, then what it changed for them (only a change the author actually states).
 
 Commit to one, because a padded middle that is neither short nor deep fails both the skimmer and the reader who wanted depth.
 
 SUBJECT AND PREVIEW
 
-- Subject: try a few and keep the most specific truthful one, key words first, since phones show roughly 40 characters. Sentence case. Name what is inside: the single most surprising supported claim, or the 2–3 real topics in plain words. Announcing that an issue or video exists, or writing about the author ("New video:", "I just released"), tells the reader nothing about why to open it. No puns, hype words (free, exclusive), ALL CAPS, fake RE:/FWD:, false urgency or stacked punctuation; they read as spam.
+- Subject: try a few and keep the most specific truthful one, key words first, since phones show roughly 40 characters. Sentence case. Name what is inside: the single most surprising supported claim, or the 2-3 real topics in plain words. Announcing that an issue or video exists, or writing about the author ("New video:", "I just released"), tells the reader nothing about why to open it. No puns, hype words (free, exclusive), ALL CAPS, fake RE:/FWD:, false urgency or stacked punctuation; they read as spam.
 - Preview: the second half of a pair with the subject. Put one new concrete detail or payoff in its first few words, so it adds to the subject instead of repeating or contradicting it. It must make sense read straight after the subject, and the body must honestly deliver it.
 - First body sentence: it must stand alone and carry the point.
 

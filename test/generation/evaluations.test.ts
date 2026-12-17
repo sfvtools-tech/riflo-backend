@@ -95,7 +95,7 @@ test('evaluation retains safe validation measurements beside failed model usage'
     assert.deepEqual(result.validation, { reason: 'character_limit', field: 'text', actual: 282, limit: 280 });
     assert.equal(result.usage.outputTokens, 40);
     assert.equal(result.model, 'resolved-evaluation-model');
-    assert.equal(result.promptVersion, 'short-posts-v8+length-correction-v2+skill-x-post@' + uploadedSkills['x-post']!.version);
+    assert.equal(result.promptVersion, 'short-posts-v9+length-correction-v2+skill-x-post@' + uploadedSkills['x-post']!.version);
     assert.equal(result.output, null);
     assert.equal(result.humanReview.status, 'pending');
   });
@@ -132,7 +132,7 @@ test('evaluation separates abstention, malformed provider output and visible for
       const result = JSON.parse(raw).results[0];
       assert.equal(result.model, 'resolved-evaluation-model');
       // Failed and abstaining results carry the skill label too.
-      assert.equal(result.promptVersion, 'short-posts-v8+skill-x-post@' + uploadedSkills['x-post']!.version);
+      assert.equal(result.promptVersion, 'short-posts-v9+skill-x-post@' + uploadedSkills['x-post']!.version);
       assert.equal(result.humanReview.status, 'pending');
       if (scenario === 'insufficient') {
         assert.equal(result.outcome, 'insufficient_source');

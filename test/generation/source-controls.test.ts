@@ -109,15 +109,15 @@ test('video window checks cover initial plans and overlapping outside words usin
 
 test('named length targets stay soft and newsletter overrides replace its Auto target', async () => {
   const common = { transcript: 'A brief supported lesson.', ordinal: 1, total: 1 };
-  for (const [length, band] of [['short', '80–140'], ['standard', '180–260']] as const) {
+  for (const [length, band] of [['short', '80-140'], ['standard', '180-260']] as const) {
     const prompt = buildShortPostPrompt({ ...common, feature: 'x_posts', length });
     assert.ok(prompt.instructions.includes(band));
     assert.match(prompt.instructions, /soft target, never a minimum/);
     assert.match(prompt.instructions, /URL treatment/);
   }
-  for (const [length, band] of [['short', '400–800'], ['medium', '900–1500'], ['long', '1600–2400']] as const) assert.ok(buildShortPostPrompt({ ...common, feature: 'linkedin_posts', length }).instructions.includes(band));
+  for (const [length, band] of [['short', '400-800'], ['medium', '900-1500'], ['long', '1600-2400']] as const) assert.ok(buildShortPostPrompt({ ...common, feature: 'linkedin_posts', length }).instructions.includes(band));
   for (const feature of ['blogs', 'newsletters'] as const) {
-    const bands = feature === 'blogs' ? ['400–600', '700–900', '1000–1200'] : ['300–500', '600–800', '1000–1200'];
+    const bands = feature === 'blogs' ? ['400-600', '700-900', '1000-1200'] : ['300-500', '600-800', '1000-1200'];
     for (const [index, length] of (['short', 'medium', 'long'] as const).entries()) {
       const prompt = buildLongFormPrompt({ transcript: common.transcript, feature, length });
       assert.ok(prompt.instructions.includes(bands[index]!));
@@ -125,7 +125,7 @@ test('named length targets stay soft and newsletter overrides replace its Auto t
       assert.match(prompt.instructions, /not a minimum/);
     }
   }
-  assert.doesNotMatch(buildLongFormPrompt({ transcript: common.transcript, feature: 'newsletters', length: 'short' }).instructions, /1000–1200 body words/);
+  assert.doesNotMatch(buildLongFormPrompt({ transcript: common.transcript, feature: 'newsletters', length: 'short' }).instructions, /1000-1200 body words/);
   let calls = 0;
   const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async () => { calls++; return response({ status: 'ok', text: 'A useful lesson.' }); } });
   const result = await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { controls: resolveGenerationControls({ formats: { x_posts: { length: 'standard' } } }, selection, { status: 'resolved', defaults: {} }) });

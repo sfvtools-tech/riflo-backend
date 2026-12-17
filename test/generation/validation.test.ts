@@ -152,3 +152,9 @@ test('edit keywords must contain visible text', () => {
     assert.throws(() => validateShortVideoEdit({ cuts: [], phrases: [{ from: 0, to: 0, keyword: 0, punchIn: false }] }, { text, words }, [{ startSeconds: 0, endSeconds: 10 }]));
   }
 });
+
+test('generated text is delivered with keyboard punctuation only', () => {
+  assert.equal(validatePost({ text: 'It works—mostly… “really” it’s 3–5 days, Monday–Friday — Kevin' }, 'linkedin_posts'), 'It works - mostly... "really" it\'s 3-5 days, Monday-Friday - Kevin');
+  const { content } = validateCarousel({ status: 'ok', slides: Array.from({ length: 5 }, (_, i) => ({ title: `Step ${i + 1}—plan`, body: 'Keep it 2–3 lines…' })) });
+  assert.deepEqual(content.slides[0], { title: 'Step 1 - plan', body: 'Keep it 2-3 lines...' });
+});
