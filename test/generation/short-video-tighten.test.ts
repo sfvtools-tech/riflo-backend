@@ -10,8 +10,10 @@ const source = (...times: Array<[number, number]>): Transcript => ({
 });
 const plan = (end: number, cuts: number[] = []): ShortVideoContent => ({
   status: 'ok', segments: [segment(0, end)],
-  edit: { cuts: cuts.map(index => ({ from: index, to: index, reason: 'filler' })), phrases: [] },
+  edit: { captionStyle: 'box', cuts: cuts.map(index => ({ from: index, to: index, reason: 'filler' })), phrases: [{ from: 0, to: 0, keyword: 0 }], punchIns: [{ from: 0, to: 0 }] },
 });
+// Unapplied cuts drop the cuts and the caption phrases that skip them; punch-ins and the caption style stay.
+const untouched = (input: ShortVideoContent) => ({ status: input.status, segments: input.segments, edit: { ...input.edit!, cuts: [], phrases: [] } });
 
 test('cuts split kept runs, preserve global indices across original segments, and do not mutate the saved plan', async () => {
   const transcript = source([0, 1], [1, 6], [6, 7], [7, 12], [20, 25], [25, 26], [26, 31]);
@@ -36,11 +38,21 @@ test('gaps at or above 0.5 split; smaller gaps remain, including plans without e
   });
 });
 
-test('continuous returns the same plan despite cuts and long gaps', () => {
-  const input = plan(20, [1]);
-  assert.deepEqual(tightenShortVideoPlan(input, source([0, 5], [7, 8], [15, 20]), {
-    version: 1, status: 'resolved', origins: {}, formats: { short_videos: { editing: 'continuous' } },
-  }), { status: input.status, segments: input.segments });
+test('continuous keeps the plan despite long gaps', () => {
+  const continuous = { version: 1 as const, status: 'resolved' as const, origins: {}, formats: { short_videos: { editing: 'continuous' as const } } };
+  const uncut = plan(20);
+  assert.equal(tightenShortVideoPlan(uncut, source([0, 5], [7, 8], [15, 20]), continuous), uncut);
+});
+
+test('a pause inside a punch-in is never split, so the punch stays in one segment', () => {
+  const input = plan(15);
+  input.edit!.punchIns = [{ from: 0, to: 1 }];
+  assert.deepEqual(tightenShortVideoPlan(input, source([0, 5], [5.8, 10], [10.8, 15])).segments, [segment(0, 10), segment(10.8, 15)]);
+});
+
+test('a fallback without cuts keeps the caption phrases', () => {
+  const short = plan(4);
+  assert.equal(tightenShortVideoPlan(short, source([0, 4])), short);
 });
 
 test('under ten seconds with gap removal falls back to cuts only', () => {
@@ -50,7 +62,7 @@ test('under ten seconds with gap removal falls back to cuts only', () => {
 
 test('under ten seconds with cuts alone returns the original plan', () => {
   const input = plan(20, [1]);
-  assert.deepEqual(tightenShortVideoPlan(input, source([0, 4], [5, 15], [16, 20])), { status: input.status, segments: input.segments });
+  assert.deepEqual(tightenShortVideoPlan(input, source([0, 4], [5, 15], [16, 20])), untouched(input));
 });
 
 test('exactly ten seconds of kept speech is accepted', () => {
@@ -76,13 +88,13 @@ test('cap retains largest gaps while mandatory cuts and original segment boundar
 test('too many mandatory runs fall back without silently deleting kept speech', () => {
   const transcript = source(...Array.from({ length: 49 }, (_, index): [number, number] => [index, index + 1]));
   const input = plan(49, Array.from({ length: 24 }, (_, index) => index * 2 + 1));
-  assert.deepEqual(tightenShortVideoPlan(input, transcript), { status: input.status, segments: input.segments });
+  assert.deepEqual(tightenShortVideoPlan(input, transcript), untouched(input));
 });
 
 test('overlapping cut words and missing boundaries fall back safely', () => {
   const input = plan(20, [1]);
-  assert.deepEqual(tightenShortVideoPlan(input, source([0, 6], [5, 7], [7, 20])), { status: input.status, segments: input.segments });
-  assert.deepEqual(tightenShortVideoPlan(input, source([1, 20])), { status: input.status, segments: input.segments });
+  assert.deepEqual(tightenShortVideoPlan(input, source([0, 6], [5, 7], [7, 20])), untouched(input));
+  assert.deepEqual(tightenShortVideoPlan(input, source([1, 20])), untouched(input));
 });
 
 test('a gap inside overlapping speech does not truncate the earlier word', () => {

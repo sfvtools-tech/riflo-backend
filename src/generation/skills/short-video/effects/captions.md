@@ -1,17 +1,17 @@
 # Captions
 
-Choose captionStyle for the whole video from the delivery, subject and intended tone. Every style uses the brand's fonts and colours. Emphasis belongs in the caption itself.
+Every kept word is captioned, in phrases of 1-8 words a viewer reads at a glance [code: length, full coverage]. Each phrase has one keyword: the word the speaker stresses, or the noun or verb that carries the thought. Never a function word, pronoun or possessive, and not the same keyword in neighbouring phrases.
 
-When a caption_brand payload is present, weigh it alongside the delivery and tone; it never decides on its own. A serif or display brand font suits a style that enlarges the keyword; a clean sans suits the plainer styles. Grey, white and black are never used for the keyword; it falls back to yellow. A dark saturated colour such as navy shows only as the box background; line and accent fall back to yellow for it. Without a caption_brand payload, choose from the delivery and tone alone.
+Pick one caption style for the whole video from the delivery, subject and tone. A caption_brand payload, when present, is one input to that choice, never the decision. All styles use the brand's fonts and colours [code: unusable colours and missing fonts are replaced].
 
 ## line
-The safe default: words appear one at a time as they are spoken, with the keyword in the accent colour. Suits explanatory, conversational or visually busy clips where typography should stay quiet.
+
+The safe default. Words appear as spoken, keyword in the accent colour. Quiet typography for explanation, conversation or busy footage.
 
 ## accent
-A small uppercase lead-in above a large italic keyword. Suits reflective, premium talking points and deliberate delivery where the stressed word deserves room. Words after the keyword get a plain page of their own, so put the keyword at or near the end of its phrase. Without a brand font, the keyword uses Playfair Display.
+
+A small uppercase lead-in above a large italic keyword (Playfair Display without a brand font). Gives a stressed word room in deliberate, reflective delivery, and suits a serif or display brand font. Words after the keyword get a plain page of their own, so put the keyword at or near the end of its phrase, and make it a word that holds attention alone.
 
 ## box
-Words appear one at a time as they are spoken, and a rounded accent background appears behind the keyword. Suits energetic, punchy delivery, direct advice and playful emphasis.
 
-# Choosing the keyword
-Choose the word the speaker stresses, or the punchline noun or verb that carries the thought. In accent captions this word becomes large, so it must earn attention on its own. Never choose function words, possessives or pronouns. Avoid the same keyword in adjacent phrases. Keep every spoken word captioned; do not invent replacement copy.
+Words appear as spoken, with an accent box behind the keyword. For punchy, direct or playful delivery.

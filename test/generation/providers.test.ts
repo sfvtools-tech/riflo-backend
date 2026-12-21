@@ -13,6 +13,7 @@ import { shortPostPromptVersion } from '../../src/generation/prompts/short-posts
 import { longFormPromptVersion } from '../../src/generation/prompts/long-form.js';
 import { carouselPromptVersion } from '../../src/generation/prompts/carousel.js';
 import { shortVideoPromptVersion } from '../../src/generation/prompts/short-video.js';
+import { resolveGenerationControls } from '../../src/generation/controls.js';
 
 const config = readGenerationConfig({ ANTHROPIC_API_KEY: 'private-anthropic-key', DEEPGRAM_API_KEY: 'private-deepgram-key', FFMPEG_PATH: '/test/ffmpeg' })!;
 const project = { source: { durationSeconds: 60 } } as Project;
@@ -247,7 +248,7 @@ test('the SDK requests plain slide objects and retains usage when a carousel sou
 test('the SDK requests timestamped selections then edits and retains usage for rejected selections', async (t) => {
   const warnings: any[] = [];
   t.mock.method(console, 'warn', (_prefix: string, json: string) => warnings.push(JSON.parse(json)));
-  let editAnswer: object = { captionStyle: 'accent', cuts: [], phrases: [{ from: 0, to: 1, keyword: 1, punchIn: true }] };
+  let editAnswer: object = { captionStyle: 'accent', cuts: [], phrases: [{ from: 0, to: 1, keyword: 1 }], punchIns: [{ from: 0, to: 0 }] };
   let selectionBody: any;
   let editBody: any;
   let answer: object = { status: 'ok', segments: [{ startSeconds: 1, endSeconds: 11 }] };
@@ -256,9 +257,9 @@ test('the SDK requests timestamped selections then edits and retains usage for r
     requests++;
     const body = JSON.parse(String(options!.body));
     const schema = body.output_config.format.schema;
-    if (schema.properties.cuts) {
+    if (schema.properties.punchIns) {
       editBody = body;
-      assert.deepEqual(schema.required, ['captionStyle', 'cuts', 'phrases']);
+      assert.deepEqual(schema.required, ['captionStyle', 'cuts', 'phrases', 'punchIns']);
       assert.deepEqual(schema.properties.captionStyle.enum, [...captionStyleNames]);
       assert.equal(schema.additionalProperties, false);
       assert.equal(schema.properties.cuts.items.additionalProperties, false);
@@ -302,14 +303,14 @@ test('the SDK requests timestamped selections then edits and retains usage for r
   assert.equal(edited.usage.inputTokens, 200);
   assert.equal(edited.usage.outputTokens, 40);
   assert.deepEqual(edited.usage.textCalls?.map(call => call.purpose), ['create', 'edit']);
-  assert.match(edited.promptVersion!, /\+edit-v1$/);
+  assert.match(edited.promptVersion!, /\+edit-v2$/);
   editAnswer = { cuts: [], phrases: [] };
   const fallback = await providers.generate({ ...transcript, shots: undefined }, slot, selection, signal(), markRequest, { deadline: Date.now() + 180_000, actualDurationSeconds: 12 });
   assert.deepEqual(fallback.value, answer);
   assert.equal(captionBrand(), undefined);
   assert.ok(!JSON.stringify(selectionBody.messages).includes('offCameraSeconds'), 'Raw uploads add no shot context tokens');
   assert.equal(requests, 4);
-  assert.doesNotMatch(fallback.promptVersion!, /edit-v1/);
+  assert.doesNotMatch(fallback.promptVersion!, /\+edit-v\d+/);
   assert.equal(fallback.usage.outputTokens, 40);
   assert.ok(warnings.some(event => event.event === 'provider.video_edit_failed' && event.slotId === slot.id && event.code === 'invalid_generated_output'));
   answer = { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 10 }] };
@@ -592,7 +593,7 @@ test('optional video edit failures keep selection, but abort and shutdown stop d
       if (mode === 'abort') controller.abort();
       if (mode === 'shutdown') throw new GenerationError(503, 'worker_shutdown', 'Worker stopped.');
       if (mode === 'api') return Response.json({ error: { type: 'api_error', message: 'Unavailable' } }, { status: 500 });
-      const response = await anthropicResponse({ cuts: [], phrases: [{ from: 2, to: 7, keyword: 2, punchIn: true }, { from: 12, to: 17, keyword: 12, punchIn: false }] }).json();
+      const response = await anthropicResponse({ cuts: [], phrases: [{ from: 2, to: 7, keyword: 2 }, { from: 12, to: 17, keyword: 12 }], punchIns: [{ from: 2, to: 3 }] }).json();
       return Response.json({ ...response, stop_reason: mode === 'refusal' ? 'refusal' : mode === 'pause' ? 'pause_turn' : mode === 'incomplete' ? 'max_tokens' : 'end_turn' });
     } });
     const result = providers.generate(source, { id: mode, feature: 'short_videos', ordinal: 1, attempts: 1, status: 'pending', errorCode: null }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, controller.signal, markRequest, { deadline: Date.now() + 180_000, actualDurationSeconds: 20 });
@@ -609,6 +610,51 @@ test('optional video edit failures keep selection, but abort and shutdown stop d
     }
     assert.equal(calls, 2);
   }
+});
+
+test('with captions off and a brand, the edit asks only for cuts and punch-ins, and an unreadable edit ships the selection', async (t) => {
+  const warnings: any[] = [];
+  t.mock.method(console, 'warn', (_prefix: string, json: string) => warnings.push(JSON.parse(json)));
+  const source = { text: 'Source.', words: Array.from({ length: 20 }, (_, index) => ({ text: `word${index}.`, start: index, end: index + 1 })) };
+  const answer = { status: 'ok', segments: [{ startSeconds: 2, endSeconds: 18 }] };
+  const controls = resolveGenerationControls({ formats: { short_videos: { captions: false } } }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, { status: 'resolved', defaults: {} });
+  const brand = { status: 'applied' as const, visualStatus: 'applied' as const, writingStatus: 'none' as const, profile: { name: 'Studio', fonts: ['Playfair Display'], colours: ['#112233'] } };
+  let editBody: any;
+  const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async (_url, options) => {
+    const body = JSON.parse(String(options!.body));
+    if (!body.output_config.format.schema.properties.punchIns) return anthropicResponse(answer);
+    editBody = body;
+    const response = await anthropicResponse({}).json();
+    response.content.at(-1).text = 'Here is the edit plan.';
+    return Response.json(response);
+  } });
+  const result = await providers.generate(source, { id: 'captions-off', feature: 'short_videos', ordinal: 1, attempts: 1, status: 'pending', errorCode: null }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, signal(), markRequest, { deadline: Date.now() + 180_000, actualDurationSeconds: 20, controls, brand });
+  assert.deepEqual(editBody.output_config.format.schema.required, ['cuts', 'punchIns']);
+  const text = textParts({ messages: [editBody.messages.at(-1)] }).join('\n');
+  assert.deepEqual(JSON.parse(text.match(/<settings>\n(.*)\n<\/settings>/)![1]!), { captions: false, editing: 'auto', captionBrand: false });
+  assert.ok(!text.includes('<caption_brand>'));
+  assert.deepEqual(result.value, answer);
+  assert.doesNotMatch(result.promptVersion!, /\+edit-v\d+/);
+  assert.equal(result.usage.textCalls?.at(-1)?.purpose, 'edit');
+  assert.ok(warnings.some(event => event.event === 'provider.video_edit_failed' && event.slotId === 'captions-off' && event.code === 'text_generation_failed'), 'An unreadable edit is logged as a failed edit');
+});
+
+test('with captions off, continuous editing and no face shot, no edit is requested', async (t) => {
+  const logs: any[] = [];
+  t.mock.method(console, 'info', (_prefix: string, json: string) => logs.push(JSON.parse(json)));
+  const source = { text: 'Source.', words: Array.from({ length: 20 }, (_, index) => ({ text: `word${index}.`, start: index, end: index + 1 })) };
+  const answer = { status: 'ok', segments: [{ startSeconds: 2, endSeconds: 18 }] };
+  const controls = resolveGenerationControls({ formats: { short_videos: { captions: false, editing: 'continuous' } } }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, { status: 'resolved', defaults: {} });
+  let requests = 0;
+  const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async (_url, options) => {
+    requests++;
+    assert.ok(!JSON.parse(String(options!.body)).output_config.format.schema.properties.punchIns, 'no edit call');
+    return anthropicResponse(answer);
+  } });
+  const result = await providers.generate(source, { id: 'no-effects', feature: 'short_videos', ordinal: 1, attempts: 1, status: 'pending', errorCode: null }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, signal(), markRequest, { deadline: Date.now() + 180_000, actualDurationSeconds: 20, controls });
+  assert.equal(requests, 1);
+  assert.deepEqual(result.value, answer);
+  assert.ok(logs.some(event => event.event === 'provider.video_edit_skipped' && event.code === 'no_usable_effects'));
 });
 
 test('a video edit aborted mid-flight by the edit timeout still ships the selection', async (t) => {
@@ -668,7 +714,7 @@ test('a video edit without enough time before the worker deadline is skipped and
 test('a failed skill retry drops the retry turns before asking for the video edit', async () => {
   const source = { text: 'Source.', words: Array.from({ length: 20 }, (_, index) => ({ text: `word${index}.`, start: index, end: index + 1 })) };
   const answer = { status: 'ok', segments: [{ startSeconds: 2, endSeconds: 18 }] };
-  const edit = { cuts: [], phrases: [{ from: 2, to: 9, keyword: 2, punchIn: true }, { from: 10, to: 17, keyword: 10, punchIn: false }] };
+  const edit = { captionStyle: 'line', cuts: [], phrases: [{ from: 2, to: 9, keyword: 2 }, { from: 10, to: 17, keyword: 10 }], punchIns: [{ from: 2, to: 3 }] };
   const bodies: any[] = [];
   const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async (_url, options) => {
     bodies.push(JSON.parse(String(options!.body)));
@@ -684,7 +730,7 @@ test('a failed skill retry drops the retry turns before asking for the video edi
   assert.equal(messages.at(-1).role, 'user');
   assert.doesNotMatch(JSON.stringify(messages.at(-1)), /written without reading the skill|<candidate>/);
   assert.deepEqual(result.value, { ...answer, edit });
-  assert.match(result.promptVersion!, /\+skill-retry-v1\+skill-short-video@unread\+edit-v1$/);
+  assert.match(result.promptVersion!, /\+skill-retry-v1\+skill-short-video@unread\+edit-v2$/);
 });
 
 test('invalid optional shots never discard a successful transcription', async () => {

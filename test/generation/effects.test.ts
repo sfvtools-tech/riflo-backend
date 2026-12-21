@@ -6,7 +6,7 @@ import type { ShortVideoContent } from '../../src/generation/service.js';
 const words = Array.from({ length: 20 }, (_, i) => ({ text: `word${i}.`, start: i * 4, end: i * 4 + 3.9 }));
 const face = { cx: 0.5, cy: 0.4, width: 0.3, height: 0.2 };
 const transcript = { text: '', words, shots: [{ start: 0, end: 80, face }] };
-const plan: ShortVideoContent = { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 79.9 }], edit: { cuts: [], phrases: words.map((_, i) => ({ from: i, to: i, keyword: i, punchIn: true })) } };
+const plan: ShortVideoContent = { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 79.9 }], edit: { cuts: [], phrases: [], punchIns: words.map((_, i) => ({ from: i, to: i })) } };
 test('face crop always fills portrait, clamps both edges, leaves vertical sources unchanged', () => {
   assert.deepEqual(faceCrop(1920, 1080, fallbackFace), { width: 606, height: 1080, x: 656, y: 0 });
   assert.equal(faceCrop(1920, 1080, { ...fallbackFace, found: true, cx: 0 }).x, 0);
@@ -29,7 +29,7 @@ test('punches are static, at most two, spaced six seconds and resolution capped'
 });
 test('sentence timing and shot visibility override requested punches', () => {
   const words = Array.from({ length: 12 }, (_, i) => ({ text: i % 3 === 2 ? 'end.' : 'word', start: i, end: i + 1 }));
-  const selection: ShortVideoContent = { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }], edit: { cuts: [], phrases: [{ from: 4, to: 4, keyword: 4, punchIn: true }] } };
+  const selection: ShortVideoContent = { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }], edit: { cuts: [], phrases: [], punchIns: [{ from: 4, to: 4 }] } };
   const run = (shots?: import('../../src/generation/service.js').Shot[]) => punchSchedule(selection, { text: '', words, ...(shots ? { shots } : {}) }, selection.segments, [0, 0], { width: 1440, height: 2560 })[0];
   assert.deepEqual(run([{ start: 0, end: 12, face }]), [{ startFrame: 120, endFrame: 180, level: 1.20 }], 'Starts on the chosen phrase, holds to the sentence end');
   assert.deepEqual(run([{ start: 0, end: 12, face: null }]), []);
@@ -50,11 +50,11 @@ test('pinned picojs-compatible cascade loads unchanged and rejects a blank frame
   assert.deepEqual(detect(new Uint8Array(160 * 160), 160, 160, unpackCascade(bytes)), []);
 });
 test('visual payload covers only selected words and follows midpoint visibility', async () => {
-  const { buildVisualRanges, buildShortVideoEditMessage } = await import('../../src/generation/prompts/short-video.js');
+  const { buildVisualRanges, buildShortVideoEdit } = await import('../../src/generation/prompts/short-video.js');
   const face = { cx: 0.5, cy: 0.4, width: 0.3, height: 0.2 };
   const source = { ...transcript, shots: [{ start: 0, end: 10, face }, { start: 10, end: 80, face: null }] };
   assert.deepEqual(buildVisualRanges(source, [[1, 3], [8, 9]]), [[1, 2, 'speaker'], [3, 3, 'no_speaker'], [8, 9, 'no_speaker']]);
-  assert.match(buildShortVideoEditMessage(false, true), /phrase fully inside a "speaker" range/);
+  assert.match(buildShortVideoEdit({ captions: true, editing: 'auto', captionBrand: false }, true).message, /Punch-ins outside a "speaker" range are dropped/);
 });
 test('transcript shot maps are preserved, bounded and validated', async () => {
   const { validateTranscript } = await import('../../src/generation/validation.js');
@@ -112,7 +112,7 @@ test('visual ranges retain adjacent speaker shot boundaries', async () => {
 
 test('punch releases follow picture ends, rounded shot boundaries, and CJK sentences', () => {
   const segment = { startSeconds: 0, endSeconds: 6 };
-  const selection: ShortVideoContent = { status: 'ok', segments: [segment], edit: { cuts: [], phrases: [{ from: 0, to: 0, keyword: 0, punchIn: true }] } };
+  const selection: ShortVideoContent = { status: 'ok', segments: [segment], edit: { cuts: [], phrases: [], punchIns: [{ from: 0, to: 0 }] } };
   const run = (end: number, offsets = [0, 0], shotEnd = 12, punctuation = '.') => punchSchedule(selection,
     { text: '', words: [{ text: 'Payoff', start: 2, end: 3 }, { text: `end${punctuation}`, start: 3, end }, { text: 'Next.', start: 7, end: 8 }], shots: [{ start: 0, end: shotEnd, face }, { start: shotEnd, end: 20, face }] },
     [segment], offsets, { width: 1440, height: 2560 })[0]!;

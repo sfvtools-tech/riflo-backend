@@ -238,7 +238,7 @@ async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resol
       if (selectedWords.has(wordIndex) || word.start < segment.startSeconds || word.end > segment.endSeconds) continue;
       // An instantaneous word at adjacent cut boundaries belongs to the first cut only.
       selectedWords.add(wordIndex);
-      const editIndex = plan.edit?.phrases.findIndex(({ from, to }) => wordIndex >= from && wordIndex <= to);
+      const editIndex = plan.edit?.phrases.length ? plan.edit.phrases.findIndex(({ from, to }) => wordIndex >= from && wordIndex <= to) : undefined;
       // Tightening can fall back to the original selection; cut words have no caption page.
       if (editIndex === -1) continue;
       const text = word.text.replace(/\p{Cs}/gu, '').replace(captionEmoji, '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f]/gu, '').replace(/\p{M}{9,}/gu, marks => [...marks].slice(0, 8).join('')).replace(/\s+/gu, ' ').trim();
@@ -249,7 +249,7 @@ async function layoutCues(plan: ShortVideoContent, transcript: Transcript, resol
       const startFrame = Math.max(firstFrame, Math.min(lastFrame - 1, firstFrame + Math.floor((timing.start - renderCut.startSeconds) * fps + 1e-9)));
       // Both edges round down, so back-to-back words never look like an ASR overlap (which spreads frames evenly).
       const endFrame = Math.max(startFrame + 1, Math.min(lastFrame, firstFrame + Math.floor((timing.end - renderCut.startSeconds) * fps + 1e-9)));
-      if (!plan.edit) {
+      if (editIndex === undefined) {
         if (visibleText(text) && !attachedPunctuation(text)) {
           if (!defaultWords || defaultWords >= defaultPhrase.words || word.start - previousEnd >= defaultPhrase.pause || word.end - defaultStart > defaultPhrase.seconds) {
             defaultGroup++; defaultWords = 0; defaultStart = word.start;

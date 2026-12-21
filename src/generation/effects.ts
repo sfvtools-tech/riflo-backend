@@ -18,15 +18,15 @@ export function punchSchedule(plan: ShortVideoContent, transcript: Transcript, s
   let base = 0, lastEnd = -Infinity, count = 0;
   return segments.map((segment, index) => {
     const frames = segmentFrameCount(segment) + offsets[index + 1]! - offsets[index]!, punches: Punch[] = [];
-    for (const phrase of plan.edit?.phrases ?? []) {
-      const word = transcript.words[phrase.from]!, end = transcript.words[phrase.to]!;
-      if (!phrase.punchIn || count >= 2 || word.start < segment.startSeconds || end.end > segment.endSeconds) continue;
+    for (const punch of plan.edit?.punchIns ?? []) {
+      const word = transcript.words[punch.from]!, end = transcript.words[punch.to]!;
+      if (count >= 2 || word.start < segment.startSeconds || end.end > segment.endSeconds) continue;
       const shot = transcript.shots?.find(s => s.face && word.start >= s.start && end.end <= s.end);
       if (!shot) continue;
       const level = punchLevel(crop, shot.face);
       if (!level) continue;
-      // Cut in on the phrase Claude chose; hold to the end of its sentence.
-      let last = phrase.to;
+      // Cut in on the range Claude chose; hold to the end of its sentence.
+      let last = punch.to;
       while (last < transcript.words.length - 1 && !/[.?!。！？]["'”’」』]*$/.test(transcript.words[last]!.text)) last++;
       const start = Math.max(segment.startSeconds, word.start);
       const sentenceEnd = transcript.words[last]!.end;

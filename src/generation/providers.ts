@@ -10,14 +10,14 @@ import { APICallError, generateText, jsonSchema, NoObjectGeneratedError, Output,
 import { isRecord } from '../shared/id.js';
 import { safeWorkerCode, workerEvent } from '../worker-health.js';
 import { GenerationError, unknownUsage, type GenerationProviders, type GenerationUsage, type GenerationValue, type RateSnapshot, type Shot } from './service.js';
-import { anthropicDefaults, captionStyleNames, carouselLimits, carouselTextLimits, knownAnthropicModels, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, type GenerationConfig } from './config.js';
-import { threadControls } from './controls.js';
+import { anthropicDefaults, carouselLimits, carouselTextLimits, knownAnthropicModels, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, type GenerationConfig } from './config.js';
+import { shortVideoSettings, threadControls } from './controls.js';
 import { eligibleTranscript, findAvoidedPhrase, shortVideoWordRanges, validateShortVideoEdit, shortVideoBoundaries, prepareProviderShortVideoSelection, validateCarousel, validateLongForm, validateShortPost, validateSuggestedMoments, validateXThread, validateTranscript } from './validation.js';
 import { safeValidationIssue } from './diagnostics.js';
 import { buildShortPostPrompt, buildXThreadPrompt, shortPostPromptVersion, xThreadPromptVersion } from './prompts/short-posts.js';
 import { buildLongFormPrompt, longFormPromptVersion } from './prompts/long-form.js';
 import { buildCarouselPrompt, carouselPromptVersion } from './prompts/carousel.js';
-import { buildVisualRanges, buildShortVideoEditMessage, buildShortVideoPrompt, shortVideoPromptVersion } from './prompts/short-video.js';
+import { buildVisualRanges, buildShortVideoEdit, buildShortVideoPrompt, shortVideoPromptVersion } from './prompts/short-video.js';
 import { buildMomentsPrompt, momentsPromptVersion } from './prompts/moments.js';
 import type { Project } from '../projects/service.js';
 import { isTransientStorageReadError } from '../storage/read.js';
@@ -457,7 +457,7 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
             type: 'object',
             properties: {
               status: { type: 'string', enum: statuses },
-              segments: { type: 'array', maxItems: controls?.formats.short_videos?.editing === 'continuous' ? 1 : shortVideoLimits.maxSegments, items: { type: 'object', properties: { startSeconds: { type: 'number', enum: videoBoundaries!.startSeconds }, endSeconds: { type: 'number', enum: videoBoundaries!.endSeconds } }, required: ['startSeconds', 'endSeconds'], additionalProperties: false } },
+              segments: { type: 'array', maxItems: shortVideoSettings(controls).editing === 'continuous' ? 1 : shortVideoLimits.maxSegments, items: { type: 'object', properties: { startSeconds: { type: 'number', enum: videoBoundaries!.startSeconds }, endSeconds: { type: 'number', enum: videoBoundaries!.endSeconds } }, required: ['startSeconds', 'endSeconds'], additionalProperties: false } },
             },
             required: ['status', 'segments'],
             additionalProperties: false,
@@ -506,12 +506,16 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
       const usage = (): GenerationUsage => ({ ...sumUsage(calls), ...(container ? { containers: 1 } : {}) });
       const attachEdit = async (value: GenerationValue, version: string, responseMessages: ModelMessage[] = []) => {
         if (!isVideo || typeof value === 'string' || !('segments' in value)) return { value, version };
-        // Continuous clips render without the edit (tightenShortVideoPlan drops it), so do not pay for one.
-        if (controls?.formats.short_videos?.editing === 'continuous') return { value, version };
+        const videoSettings = shortVideoSettings(controls);
+        // Punch-ins would be all that is left, and each needs a shot with a face.
+        if (!videoSettings.captions && videoSettings.editing === 'continuous' && !transcript.shots?.some(shot => shot.face)) {
+          workerEvent('provider.video_edit_skipped', { slotId: slot.id, code: 'no_usable_effects' });
+          return { value, version };
+        }
         const startedAt = now();
         let recorded = false;
         const recordEdit = (measured: unknown, model: string) => {
-          calls.push({ purpose: 'edit', model, promptVersion: version + '+edit-v1', elapsedMilliseconds: Math.max(0, now() - startedAt), usage: textUsage(measured) });
+          calls.push({ purpose: 'edit', model, promptVersion: version + '+edit-v2', elapsedMilliseconds: Math.max(0, now() - startedAt), usage: textUsage(measured) });
           recorded = true;
         };
         signal.throwIfAborted();
@@ -523,15 +527,10 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
         try {
           const segments = shortVideoWordRanges(transcript, value.segments);
           const words = segments.flatMap(([first, last]) => transcript.words.slice(first, last + 1).map((word, index) => [first + index, word.text]));
-          messages.push(...responseMessages, { role: 'user', content: `${tagged('transcript', { words, segments })}\n\n${captionBrand ? `${tagged('caption_brand', captionBrand)}\n\n` : ''}${transcript.shots ? `${tagged('visual', { ranges: buildVisualRanges(transcript, segments) })}\n\n` : ''}${buildShortVideoEditMessage(Boolean(captionBrand), Boolean(transcript.shots))}` });
-          const editSchema = jsonSchema<Record<string, unknown>>({
-            type: 'object', additionalProperties: false, required: ['captionStyle', 'cuts', 'phrases'],
-            properties: {
-              captionStyle: { type: 'string', enum: [...captionStyleNames] },
-              cuts: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['from', 'to', 'reason'], properties: { from: { type: 'integer' }, to: { type: 'integer' }, reason: { type: 'string', enum: ['pre_roll', 'retake', 'false_start', 'unfinished', 'filler'] } } } },
-              phrases: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['from', 'to', 'keyword', 'punchIn'], properties: { from: { type: 'integer' }, to: { type: 'integer' }, keyword: { type: 'integer' }, punchIn: { type: 'boolean' } } } },
-            },
-          });
+          const settings = { ...videoSettings, captionBrand: videoSettings.captions && Boolean(captionBrand) };
+          const { schema, message } = buildShortVideoEdit(settings, Boolean(transcript.shots));
+          messages.push(...responseMessages, { role: 'user', content: `${tagged('transcript', { words, segments })}\n\n${tagged('settings', settings)}\n\n${settings.captionBrand ? `${tagged('caption_brand', captionBrand)}\n\n` : ''}${transcript.shots ? `${tagged('visual', { ranges: buildVisualRanges(transcript, segments) })}\n\n` : ''}${message}` });
+          const editSchema = jsonSchema<Record<string, unknown>>(schema);
           const editResult = await traceWorkerAwait('provider.anthropic-edit', () => generateText({
             model: anthropic(selectedModel), system: systemMessage, messages,
             tools: { code_execution: codeExecution }, toolChoice: 'auto', output: lastTextObject(editSchema),
@@ -542,8 +541,9 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
           container = containerId(editResult) ?? container;
           signal.throwIfAborted();
           if (editResult.finishReason !== 'stop' || editResult.rawFinishReason === 'pause_turn') throw new GenerationError(502, 'incomplete_generated_output', 'The edit response did not finish normally.');
-          const edit = validateShortVideoEdit(editResult.output, transcript, value.segments);
-          return { value: { ...value, edit }, version: version + '+edit-v1' };
+          if (editResult.output === unparsed) throw new GenerationError(502, 'text_generation_failed', 'The edit response could not be read.');
+          const edit = validateShortVideoEdit(editResult.output, transcript, value.segments, videoSettings);
+          return { value: { ...value, edit }, version: version + '+edit-v2' };
         } catch (error) {
           // An HTTP error response is not billed, so it is not recorded (unknown usage would erase the video's known cost).
           // A request that may have been processed (no response: transport failure) is recorded as unknown.

@@ -9,6 +9,7 @@ import { readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { shortVideoLimits } from './config.js';
+import { shortVideoSettings } from './controls.js';
 import { shortVideoDuration, tightenShortVideoPlan, validateShortVideo } from './validation.js';
 import { GenerationError, type GenerationClaim, type LegacyShortVideoContent, type OutputAsset, type ShortVideoContent, type Transcript } from './service.js';
 import { isPreconditionFailed } from '../storage/thread.js';
@@ -370,7 +371,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         workerEvent('video.loudnorm_skipped', { ...trace, code: safeWorkerCode(error) }, 'warn');
       }
 
-      const captions = claim.batch?.controls?.formats.short_videos?.captions === true
+      const captions = shortVideoSettings(claim.batch?.controls).captions
         ? await traceWorkerAwait('video.captions', () => prepareCaptions(plan, transcript, directory, signal, renderSegments, claim.batch?.brand?.profile), trace, false, captionLimits.preparationMilliseconds)
           .catch(error => {
             if (signal.aborted) throw error;

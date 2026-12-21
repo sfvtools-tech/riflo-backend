@@ -5,9 +5,9 @@ import twitterText from 'twitter-text';
 import { isRecord } from '../shared/id.js';
 import { workerEvent, type WorkerFields } from '../worker-health.js';
 import { GenerationError, type ShortVideoContent, type ShortVideoEdit, type ShortVideoSegment, type LongFormContent, type SuggestedMoment, type Transcript, type XThreadContent } from './service.js';
-import { captionStyleNames, carouselLimits, carouselTextLimits, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, threadLimits, transcriptLimits } from './config.js';
+import { captionStyleNames, carouselLimits, cutReasons, carouselTextLimits, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, threadLimits, transcriptLimits } from './config.js';
 import type { ValidationIssue, LengthViolation } from './diagnostics.js';
-import { isValidRange, validateControlsWindow, type ControlsSnapshot, type ThreadControls } from './controls.js';
+import { isValidRange, shortVideoSettings, validateControlsWindow, type ControlsSnapshot, type ThreadControls } from './controls.js';
 
 const forbiddenMarkup = /<[^>]+>|!\[|\]\(|https?:\/\/|www\.|```|\u0000/i;
 const forbiddenPostMarkup = /<[^>]+>|```/i;
@@ -133,7 +133,7 @@ function checkShortVideo(value: unknown, transcript: Transcript, actualDurationS
     throw new GenerationError(422, 'insufficient_source', 'The source does not contain a suitable clip.');
   }
   if (plan.status !== 'ok') throw invalid('The clip selection is invalid.', { reason: 'invalid_status', field: 'status' });
-  const maxSegments = controls?.formats.short_videos?.editing === 'continuous' ? 1 : shortVideoLimits.maxSegments;
+  const maxSegments = shortVideoSettings(controls).editing === 'continuous' ? 1 : shortVideoLimits.maxSegments;
   if (segments.length < 1 || segments.length > maxSegments) throw invalid('The clip selection does not match the accepted editing choice.', { reason: 'item_count', field: 'segments', actual: segments.length, limit: maxSegments });
   if (!Number.isFinite(actualDurationSeconds) || actualDurationSeconds <= 0) throw invalid('The clip selection is invalid.', { reason: 'invalid_source_duration', field: 'sourceDuration' });
   if (checkTranscript) transcript = validateTranscript(transcript, actualDurationSeconds);
@@ -165,7 +165,7 @@ function checkShortVideo(value: unknown, transcript: Transcript, actualDurationS
     previousWord = last;
     return { startSeconds: start, endSeconds: end };
   });
-  const content = { status: 'ok' as const, segments: selectedSegments, ...(Object.hasOwn(plan, 'edit') ? { edit: validateShortVideoEdit(plan.edit, transcript, selectedSegments) } : {}) };
+  const content = { status: 'ok' as const, segments: selectedSegments, ...(Object.hasOwn(plan, 'edit') ? { edit: validateShortVideoEdit(plan.edit, transcript, selectedSegments, shortVideoSettings(controls)) } : {}) };
   const duration = shortVideoDuration(content);
   if (duration < shortVideoLimits.minSeconds - 1e-9 || duration > shortVideoLimits.maxSeconds + 1e-9) throw invalid('The combined clip exceeds its timing limits.', { reason: 'duration_limit', field: 'segments', actual: duration, limit: duration < shortVideoLimits.minSeconds ? shortVideoLimits.minSeconds : shortVideoLimits.maxSeconds });
   return { content, text: `Original video clip: ${selectedSegments.map(({ startSeconds, endSeconds }) => `${startSeconds}–${endSeconds}`).join(', ')} seconds` };
@@ -199,12 +199,15 @@ function keptWordRuns(ranges: Array<[number, number]>, isCut: (index: number) =>
 
 // Render-only: the saved selection and edit remain untouched.
 export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Transcript, controls?: ControlsSnapshot, trace: WorkerFields = {}): ShortVideoContent {
-  if (controls?.formats.short_videos?.editing === 'continuous') return { status: plan.status, segments: plan.segments };
-  // When the cuts are not applied, drop the edit too: its caption pages skip cut words that are then still spoken.
+  // When the cuts are not applied, drop the cuts and caption phrases (their pages skip cut words that are then still spoken).
+  // Punch-ins hold only kept words and the caption style does not depend on cuts, so both stay.
   const untouched = (): ShortVideoContent => {
-    if (plan.edit?.cuts.length) workerEvent('video.cuts_skipped', trace, 'warn');
-    return { status: plan.status, segments: plan.segments };
+    if (!plan.edit?.cuts.length) return plan;
+    workerEvent('video.cuts_skipped', trace, 'warn');
+    return { ...plan, edit: { ...plan.edit, cuts: [], phrases: [] } };
   };
+  // Validation already rejects cuts on a continuous clip.
+  if (shortVideoSettings(controls).editing === 'continuous') return plan;
   const { words } = transcript;
   const ranges = shortVideoWordRanges(transcript, plan.segments);
   if (ranges.some(([first, last]) => first < 0 || last < first)) return untouched();
@@ -231,7 +234,9 @@ export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Trans
       runningEnd = Math.max(runningEnd, words[index]!.end);
       const seconds = words[index + 1]!.start - runningEnd;
       if (seconds >= shortVideoLimits.tightenGapSeconds - 1e-9 && safeBoundary(runningEnd)
-        && runningEnd > words[first]!.start && words[index + 1]!.start < words[last]!.end) gaps.push({ index, seconds });
+        && runningEnd > words[first]!.start && words[index + 1]!.start < words[last]!.end
+        // A punch-in must sit inside one rendered segment, so its range is never split.
+        && !plan.edit?.punchIns.some(({ from, to }) => index >= from && index < to)) gaps.push({ index, seconds });
     }
   }
   const splits = new Set(gaps.sort((a, b) => b.seconds - a.seconds)
@@ -251,24 +256,31 @@ export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Trans
     || rendered(kept) < shortVideoLimits.minSeconds - 1e-9 ? cutsOnly : kept };
 }
 
-export function validateShortVideoEdit(value: unknown, transcript: Transcript, segments: ShortVideoSegment[]): ShortVideoEdit {
+export function validateShortVideoEdit(value: unknown, transcript: Transcript, segments: ShortVideoSegment[], settings: ReturnType<typeof shortVideoSettings>): ShortVideoEdit {
   const fail = (message: string) => invalid(message, { reason: 'invalid_shape', field: 'words' });
-  if (!isRecord(value) || Object.keys(value).some(key => !['cuts', 'phrases', 'captionStyle'].includes(key)) || !Array.isArray(value.cuts) || !Array.isArray(value.phrases)) throw fail('The clip edit is invalid.');
-  // Optional so edit plans saved before captionStyle existed still validate; rendering defaults them to line.
+  if (!isRecord(value) || Object.keys(value).some(key => !['cuts', 'phrases', 'captionStyle', 'punchIns'].includes(key))) throw fail('The clip edit is invalid.');
+  // A list the settings turn off may be absent or empty (saved edits carry it empty); one they ask for must be an array.
+  const list = (key: string, wanted: boolean) => {
+    const items = wanted ? value[key] : value[key] ?? [];
+    if (!Array.isArray(items)) throw fail('The clip edit is invalid.');
+    if (!wanted && items.length) throw fail(key === 'cuts' ? 'A continuous clip has no cuts.' : 'Captions are off.');
+    return items as unknown[];
+  };
   const captionStyle = value.captionStyle as ShortVideoEdit['captionStyle'];
-  if (captionStyle !== undefined && !captionStyleNames.includes(captionStyle)) throw fail('Unknown caption style.');
+  if (settings.captions ? !captionStyleNames.includes(captionStyle!) : captionStyle != null) throw fail(settings.captions ? 'Unknown caption style.' : 'Captions are off.');
   const ranges = shortVideoWordRanges(transcript, segments);
   const selected = new Set(ranges.flatMap(([first, last]) => Array.from({ length: last - first + 1 }, (_, index) => first + index)));
   const cutWords = new Set<number>();
   const covered = new Set<number>();
+  const placed = (from: number, to: number, previous: number) => from <= to && from > previous && ranges.some(([first, last]) => first >= 0 && from >= first && to <= last);
   const range = (item: Record<string, unknown>, previous: number) => {
     const { from, to } = item;
-    if (typeof from !== 'number' || typeof to !== 'number' || !Number.isInteger(from) || !Number.isInteger(to) || from > to || from <= previous || !ranges.some(([first, last]) => first >= 0 && from >= first && to <= last)) throw fail('Edit ranges must be sorted, non-overlapping and inside one selected segment.');
+    if (typeof from !== 'number' || typeof to !== 'number' || !Number.isInteger(from) || !Number.isInteger(to) || !placed(from, to, previous)) throw fail('Edit ranges must be sorted, non-overlapping and inside one selected segment.');
     return { from, to };
   };
   let previous = -1;
-  const cuts = value.cuts.map(item => {
-    if (!isRecord(item) || Object.keys(item).length !== 3 || !['pre_roll', 'retake', 'false_start', 'unfinished', 'filler'].includes(item.reason as string)) throw fail('The clip cut is invalid.');
+  const cuts = list('cuts', settings.editing !== 'continuous').map(item => {
+    if (!isRecord(item) || Object.keys(item).length !== 3 || !cutReasons.includes(item.reason as ShortVideoEdit['cuts'][number]['reason'])) throw fail('The clip cut is invalid.');
     const { from, to } = range(item, previous);
     previous = to;
     for (let index = from; index <= to; index++) cutWords.add(index);
@@ -289,9 +301,9 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
     }
     return best;
   };
-  const phrases = value.phrases.flatMap(item => {
-    if (!isRecord(item) || Object.keys(item).some(key => !['from', 'to', 'keyword', 'punchIn'].includes(key)) || typeof item.keyword !== 'number' || !Number.isInteger(item.keyword) || typeof item.punchIn !== 'boolean') throw fail('The caption phrase is invalid.');
-    const { keyword: chosen, punchIn } = item;
+  const phrases = list('phrases', settings.captions).flatMap(item => {
+    if (!isRecord(item) || Object.keys(item).some(key => !['from', 'to', 'keyword'].includes(key)) || typeof item.keyword !== 'number' || !Number.isInteger(item.keyword)) throw fail('The caption phrase is invalid.');
+    const { keyword: chosen } = item;
     const { from, to } = range(item, previous);
     previous = to;
     for (let index = from; index <= to; index++) {
@@ -306,13 +318,22 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
       const own = chosen >= start && chosen <= end;
       const keyword = own && visible(keywordText(chosen)) ? chosen : longestVisibleWord(start, end);
       if (keyword === undefined) throw fail('A keyword must be a visible word, not punctuation.');
-      return { from: start, to: end, keyword, punchIn: own && punchIn };
+      return { from: start, to: end, keyword };
     });
   });
-  if (covered.size !== selected.size - cutWords.size) throw fail('Caption phrases must cover every kept word exactly once.');
+  if (settings.captions && covered.size !== selected.size - cutWords.size) throw fail('Caption phrases must cover every kept word exactly once.');
+  previous = -1;
+  const punchIns = list('punchIns', true).flatMap(item => {
+    if (!isRecord(item) || Object.keys(item).length !== 2 || !Number.isInteger(item.from) || !Number.isInteger(item.to)) throw fail('The punch-in is invalid.');
+    const from = item.from as number, to = item.to as number;
+    // A misplaced punch-in is dropped so the cuts and captions it rode on survive.
+    if (!placed(from, to, previous) || [...cutWords].some(index => index >= from && index <= to)) return [];
+    previous = to;
+    return [{ from, to }];
+  });
   const duration = runs.reduce((total, [first, last]) => total + (transcript.words[last]!.end - transcript.words[first]!.start), 0);
   if (duration < shortVideoLimits.minSeconds - 1e-9) throw invalid('The kept clip is too short.', { reason: 'duration_limit', field: 'words', actual: duration, limit: shortVideoLimits.minSeconds });
-  return { cuts, phrases, ...(captionStyle !== undefined ? { captionStyle } : {}) };
+  return { cuts, phrases, punchIns, ...(settings.captions ? { captionStyle } : {}) };
 }
 
 // Typographic dashes, ellipses and curly quotes read as machine-written. Generated text keeps only what a
