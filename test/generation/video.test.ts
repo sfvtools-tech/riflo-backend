@@ -280,11 +280,11 @@ test('rare hard-cut punch-ins preserve every video frame and stay within one fra
       onTimeline: (timeline) => { events = timeline.visualEvents; },
       storage: { uploadFile: async (_path, local) => { await writeFile(output, await readFile(local)); }, remove: async () => {} },
     });
-    // Back-to-back words keep one segment; alternating phrases request three punches; only two survive spacing.
+    // Back-to-back words keep one segment; three punches are requested; only two survive spacing.
     const words = Array.from({ length: 6 }, (_, i) => ({ text: `Word${i}.`, start: i * 2, end: i * 2 + 2 }));
     await render({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }],
-      edit: { cuts: [], phrases: words.map((_, i) => ({ from: i, to: i, keyword: i, punchIn: i % 2 === 1 })) } },
-      { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 50_000_000 }, uid: 'alice', id: 'punch', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim,
+      edit: { cuts: [], phrases: [], punchIns: [1, 3, 5].map(i => ({ from: i, to: i })) } },
+      { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 50_000_000 }, uid: 'alice', id: 'punch', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1, batch: { controls: { formats: { short_videos: { captions: false } } } } } as GenerationClaim,
       { text: words.map(word => word.text).join(' '), words, shots: [{ start: 0, end: 6, face: { cx: 0.45, cy: 0.4, width: 0.3, height: 0.2 } }, { start: 6, end: 8, face: null }, { start: 8, end: 12, face: { cx: 0.55, cy: 0.4, width: 0.3, height: 0.2 } }] }, new AbortController().signal);
     assert.equal(events.filter(event => event.type === 'zoom_in').length, 2, 'Exactly two punch-ins must actually render.');
     const { stdout } = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-show_entries', 'stream=codec_type,duration,nb_frames', '-of', 'json', output]);
@@ -395,7 +395,7 @@ process.stdout.write(JSON.stringify({
       storage: { uploadFile: async () => {}, remove: async () => {} },
       decodedMediaLimits: { maxPixels: 4000000 },
     });
-    const claim = { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 20_000_000 }, uid: 'alice', id: 'whitelist', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1 } as GenerationClaim;
+    const claim = { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 20_000_000 }, uid: 'alice', id: 'whitelist', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1, batch: { controls: { formats: { short_videos: { captions: false } } } } } as GenerationClaim;
     await render({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 11 }] }, claim,
       { text: 'Two words.', words: [{ text: 'Two', start: 0, end: 5 }, { text: 'words.', start: 6, end: 11 }] }, new AbortController().signal);
     const invocations = (await readFile(callsFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as string[]);
@@ -429,7 +429,7 @@ process.stdout.write(JSON.stringify({
     const words = [{ text: 'One', start: 0, end: 3 }, { text: 'two', start: 4, end: 7 }, { text: 'three', start: 8, end: 12 }];
     const controls = resolveGenerationControls({ formats: { short_videos: { captions: true } } }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, { status: 'resolved', defaults: {} });
     await render({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }],
-      edit: { cuts: [], phrases: words.map((_, index) => ({ from: index, to: index, keyword: index, punchIn: false })) } }, { ...claim, batch: { controls } } as GenerationClaim,
+      edit: { captionStyle: 'line', cuts: [], phrases: words.map((_, index) => ({ from: index, to: index, keyword: index })), punchIns: [] } }, { ...claim, batch: { controls } } as GenerationClaim,
       { text: 'Three words.', words }, new AbortController().signal);
     const threeArgs = JSON.parse((await readFile(callsFile, 'utf8')).trim().split('\n').at(-1)!) as string[];
     const threeGraph = threeArgs[threeArgs.indexOf('-filter_complex') + 1]!;
@@ -464,15 +464,19 @@ process.stdout.write(JSON.stringify({
     assert.deepEqual(timeline.captionPages.flatMap(page => page.keywords.map(keyword => keyword.wordIndex)), [0, 1, 2]);
     assert.ok(timeline.captionPages.every(page => page.keywords[0]!.startFrame === page.startFrame));
     assert.ok(timeline.captionPages.every(page => page.startFrame < timeline!.durationFrames));
+    await render({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }] }, { ...claim, batch: undefined } as unknown as GenerationClaim,
+      { text: 'Three words.', words }, new AbortController().signal);
+    const defaultArgs = JSON.parse((await readFile(callsFile, 'utf8')).trim().split('\n').at(-1)!) as string[];
+    assert.ok(defaultArgs[defaultArgs.indexOf('-filter_complex') + 1]!.includes('overlay='), 'A claim without controls draws captions');
 
     const continuousWords = Array.from({ length: 6 }, (_, i) => ({ text: `Word${i}.`, start: i * 2, end: i * 2 + 2 }));
     const continuous: ShortVideoContent = { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }],
-      edit: { cuts: [], phrases: continuousWords.map((_, i) => ({ from: i, to: i, keyword: i, punchIn: false })) } };
+      edit: { captionStyle: 'line', cuts: [], phrases: continuousWords.map((_, i) => ({ from: i, to: i, keyword: i })), punchIns: [] } };
     const continuousTranscript = { text: 'Words', words: continuousWords };
     await render(continuous, { ...claim, batch: { controls } } as GenerationClaim, continuousTranscript, new AbortController().signal);
     const baselineTimeline = structuredClone(timeline!);
     const beforeArgs = JSON.parse((await readFile(callsFile, 'utf8')).trim().split('\n').at(-1)!) as string[];
-    continuous.edit!.phrases[1]!.punchIn = true;
+    continuous.edit!.punchIns = [{ from: 1, to: 1 }];
     await render(continuous, { ...claim, batch: { controls } } as GenerationClaim, continuousTranscript, new AbortController().signal);
     const afterArgs = JSON.parse((await readFile(callsFile, 'utf8')).trim().split('\n').at(-1)!) as string[];
     const beforeGraph = beforeArgs[beforeArgs.indexOf('-filter_complex') + 1]!;

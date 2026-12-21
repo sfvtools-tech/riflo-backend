@@ -1,43 +1,45 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { validateShortVideo, validateShortVideoEdit } from '../../src/generation/validation.js';
+import { buildShortVideoEdit } from '../../src/generation/prompts/short-video.js';
 import type { ShortVideoEdit, Transcript } from '../../src/generation/service.js';
 
+const on = { captions: true, editing: 'auto' as const };
 const transcript: Transcript = { text: 'Source.', words: Array.from({ length: 30 }, (_, index) => ({ text: `word${index}.`, start: index * 2, end: index * 2 + 1 })) };
 const segments = [{ startSeconds: 4, endSeconds: 23 }, { startSeconds: 40, endSeconds: 59 }];
 const edit = (): ShortVideoEdit => ({
+  captionStyle: 'line',
   cuts: [{ from: 2, to: 3, reason: 'pre_roll' }, { from: 22, to: 22, reason: 'filler' }],
-  phrases: [{ from: 4, to: 11, keyword: 6, punchIn: true }, { from: 20, to: 21, keyword: 20, punchIn: false }, { from: 23, to: 29, keyword: 25, punchIn: false }],
+  phrases: [{ from: 4, to: 11, keyword: 6 }, { from: 20, to: 21, keyword: 20 }, { from: 23, to: 29, keyword: 25 }],
+  punchIns: [{ from: 4, to: 5 }, { from: 23, to: 23 }],
 });
 
 test('edit normalizes global ranges across segments with cuts and every kept word covered', () => {
   const input = edit();
-  const normalized = validateShortVideoEdit(input, transcript, segments);
+  const normalized = validateShortVideoEdit(input, transcript, segments, on);
   assert.deepEqual(normalized, input);
   assert.notEqual(normalized, input);
 });
 
 test('a punctuation-only keyword takes the longest visible word, and a phrase without one is rejected', () => {
   const words = transcript.words.map((word, index) => index === 6 ? { ...word, text: '—' } : word);
-  assert.deepEqual(validateShortVideoEdit(edit(), { ...transcript, words }, segments).phrases[0], { from: 4, to: 11, keyword: 10, punchIn: true });
+  assert.deepEqual(validateShortVideoEdit(edit(), { ...transcript, words }, segments, on).phrases[0], { from: 4, to: 11, keyword: 10 });
   const silent = transcript.words.map((word, index) => index === 20 || index === 21 ? { ...word, text: '-' } : word);
-  assert.throws(() => validateShortVideoEdit(edit(), { ...transcript, words: silent }, segments), /keyword must be a visible word/);
+  assert.throws(() => validateShortVideoEdit(edit(), { ...transcript, words: silent }, segments, on), /keyword must be a visible word/);
 });
 
 test('an over-long phrase splits into even chunks and a keyword outside its phrase is replaced', () => {
   const long = edit();
   long.cuts[0]!.to = 2;
   long.phrases[0]!.from = 3;
-  assert.deepEqual(validateShortVideoEdit(long, transcript, segments).phrases.slice(0, 2), [{ from: 3, to: 6, keyword: 6, punchIn: true }, { from: 7, to: 11, keyword: 10, punchIn: false }]);
+  assert.deepEqual(validateShortVideoEdit(long, transcript, segments, on).phrases.slice(0, 2), [{ from: 3, to: 6, keyword: 6 }, { from: 7, to: 11, keyword: 10 }]);
   const outside = edit();
   outside.phrases[0]!.keyword = 20;
-  assert.deepEqual(validateShortVideoEdit(outside, transcript, segments).phrases[0], { from: 4, to: 11, keyword: 10, punchIn: false });
+  assert.deepEqual(validateShortVideoEdit(outside, transcript, segments, on).phrases[0], { from: 4, to: 11, keyword: 10 });
 });
 
 const failures: Array<[string, (value: any) => void]> = [
   ['extra root key', value => { value.extra = true; }],
-  ['missing cuts', value => { delete value.cuts; }],
-  ['missing phrases', value => { delete value.phrases; }],
   ['nonarray cuts', value => { value.cuts = {}; }],
   ['nonarray phrases', value => { value.phrases = {}; }],
   ['extra cut key', value => { value.cuts[0].extra = true; }],
@@ -46,7 +48,11 @@ const failures: Array<[string, (value: any) => void]> = [
   ['fractional cut index', value => { value.cuts[0].from = 2.5; }],
   ['fractional phrase index', value => { value.phrases[0].to = 10.5; }],
   ['fractional keyword', value => { value.phrases[0].keyword = 5.5; }],
-  ['nonboolean punchIn', value => { value.phrases[0].punchIn = 1; }],
+  ['nonarray punchIns', value => { value.punchIns = {}; }],
+  ['unknown caption style', value => { value.captionStyle = 'unknown'; }],
+  ['extra punch-in key', value => { value.punchIns[0].extra = true; }],
+  ['fractional punch-in index', value => { value.punchIns[0].to = 5.5; }],
+  ['phrase punchIn flag', value => { value.phrases[0].punchIn = true; }],
   ['cut outside selection', value => { value.cuts[0].from = 0; }],
   ['phrase outside selection', value => { value.phrases[2].to = 30; }],
   ['reversed cut', value => { value.cuts[0].to = 1; }],
@@ -56,41 +62,56 @@ const failures: Array<[string, (value: any) => void]> = [
   ['unsorted cuts', value => { value.cuts.reverse(); }],
   ['overlapping cuts', value => { value.cuts.splice(1, 0, { from: 3, to: 4, reason: 'false_start' }); }],
   ['unsorted phrases', value => { value.phrases.reverse(); }],
-  ['overlapping phrases', value => { value.phrases.splice(1, 0, { from: 11, to: 11, keyword: 11, punchIn: false }); }],
+  ['overlapping phrases', value => { value.phrases.splice(1, 0, { from: 11, to: 11, keyword: 11 }); }],
   ['phrase containing cut word', value => { value.phrases[2].from = 22; }],
   ['missing kept word', value => { value.phrases[0].from = 5; }],
-  ['cuts over half the words', value => { value.cuts = [{ from: 2, to: 11, reason: 'retake' }, { from: 20, to: 20, reason: 'unfinished' }]; value.phrases = [{ from: 21, to: 28, keyword: 21, punchIn: false }, { from: 29, to: 29, keyword: 29, punchIn: false }]; }],
+  ['cuts over half the words', value => { value.cuts = [{ from: 2, to: 11, reason: 'retake' }, { from: 20, to: 20, reason: 'unfinished' }]; value.phrases = [{ from: 21, to: 28, keyword: 21 }, { from: 29, to: 29, keyword: 29 }]; }],
 ];
 for (const [rule, mutate] of failures) test(`edit rejects ${rule}`, () => {
   const input = edit();
   mutate(input);
-  assert.throws(() => validateShortVideoEdit(input, transcript, segments), { code: 'invalid_generated_output' });
+  assert.throws(() => validateShortVideoEdit(input, transcript, segments, on), { code: 'invalid_generated_output' });
 });
 
 test('edit rejects null and nonobject entries', () => {
-  for (const value of [null, [], { cuts: [null], phrases: [] }, { cuts: [], phrases: [null] }]) assert.throws(() => validateShortVideoEdit(value, transcript, segments), { code: 'invalid_generated_output' });
+  for (const value of [null, []]) assert.throws(() => validateShortVideoEdit(value, transcript, segments, on), /The clip edit is invalid/);
+  const { captionStyle, cuts, phrases, punchIns } = edit();
+  assert.throws(() => validateShortVideoEdit({ captionStyle, cuts: [null], phrases, punchIns }, transcript, segments, on), /The clip cut is invalid/);
+  assert.throws(() => validateShortVideoEdit({ captionStyle, cuts, phrases: [null], punchIns }, transcript, segments, on), /The caption phrase is invalid/);
+  assert.throws(() => validateShortVideoEdit({ captionStyle, cuts, phrases, punchIns: [null] }, transcript, segments, on), /The punch-in is invalid/);
+});
+
+test('a misplaced punch-in is dropped and the rest of the edit kept', () => {
+  const cases: Array<[ShortVideoEdit['punchIns'], ShortVideoEdit['punchIns']]> = [
+    [[{ from: 21, to: 23 }], []],
+    [[{ from: 21, to: 23 }, { from: 23, to: 23 }], [{ from: 23, to: 23 }]],
+    [[{ from: 4, to: 5 }, { from: 11, to: 20 }, { from: 23, to: 23 }], [{ from: 4, to: 5 }, { from: 23, to: 23 }]],
+    [[{ from: 23, to: 23 }, { from: 4, to: 5 }], [{ from: 23, to: 23 }]],
+    [[{ from: 4, to: 5 }, { from: 5, to: 6 }, { from: 7, to: 7 }], [{ from: 4, to: 5 }, { from: 7, to: 7 }]],
+  ];
+  for (const [punchIns, kept] of cases) assert.deepEqual(validateShortVideoEdit({ ...edit(), punchIns }, transcript, segments, on), { ...edit(), punchIns: kept });
 });
 
 test('meaningful keywords may repeat across phrases', () => {
   const source = structuredClone(transcript);
   source.words[6]!.text = 'Price!';
   source.words[25]!.text = '“price”';
-  assert.deepEqual(validateShortVideoEdit(edit(), source, segments).phrases, edit().phrases);
+  assert.deepEqual(validateShortVideoEdit(edit(), source, segments, on).phrases, edit().phrases);
 });
 
 test('kept duration sums contiguous runs, excluding removed words and gaps between segments', () => {
   const source = { text: 'Source.', words: Array.from({ length: 12 }, (_, index) => ({ text: `word${index}`, start: index * 10, end: index * 10 + 1 })) };
   const cuts = Array.from({ length: 6 }, (_, index) => ({ from: index * 2, to: index * 2, reason: 'filler' as const }));
-  const phrases = Array.from({ length: 6 }, (_, index) => ({ from: index * 2 + 1, to: index * 2 + 1, keyword: index * 2 + 1, punchIn: false }));
-  assert.throws(() => validateShortVideoEdit({ cuts, phrases }, source, [{ startSeconds: 0, endSeconds: 111 }]), { validation: { reason: 'duration_limit', field: 'words', actual: 6, limit: 10 } });
-  assert.throws(() => validateShortVideoEdit({ cuts: [], phrases: [phrases[0], phrases[5]] }, source, [{ startSeconds: 10, endSeconds: 11 }, { startSeconds: 110, endSeconds: 111 }]), /kept clip is too short/);
+  const phrases = Array.from({ length: 6 }, (_, index) => ({ from: index * 2 + 1, to: index * 2 + 1, keyword: index * 2 + 1 }));
+  assert.throws(() => validateShortVideoEdit({ captionStyle: 'line', cuts, phrases, punchIns: [] }, source, [{ startSeconds: 0, endSeconds: 111 }], on), { validation: { reason: 'duration_limit', field: 'words', actual: 6, limit: 10 } });
+  assert.throws(() => validateShortVideoEdit({ captionStyle: 'line', cuts: [], phrases: [phrases[0], phrases[5]], punchIns: [] }, source, [{ startSeconds: 10, endSeconds: 11 }, { startSeconds: 110, endSeconds: 111 }], on), /kept clip is too short/);
 });
 
 test('exactly half may be cut and exactly ten seconds kept; all cut reasons accepted', () => {
   const source = { text: 'Source.', words: Array.from({ length: 10 }, (_, index) => ({ text: `word${index}`, start: index * 2, end: index * 2 + 2 })) };
   const cuts = (['pre_roll', 'retake', 'false_start', 'unfinished', 'filler'] as const).map((reason, index) => ({ from: index, to: index, reason }));
-  const input = { cuts, phrases: [{ from: 5, to: 9, keyword: 5, punchIn: false }] };
-  assert.deepEqual(validateShortVideoEdit(input, source, [{ startSeconds: 0, endSeconds: 20 }]), input);
+  const input = { captionStyle: 'line' as const, cuts, phrases: [{ from: 5, to: 9, keyword: 5 }], punchIns: [] };
+  assert.deepEqual(validateShortVideoEdit(input, source, [{ startSeconds: 0, endSeconds: 20 }], on), input);
 });
 
 test('short video retains validated edit, accepts legacy shape, and rejects mixed shapes', () => {
@@ -107,6 +128,54 @@ test('short video retains validated edit, accepts legacy shape, and rejects mixe
 test('cuts that split the clip into more pieces than the renderer allows are rejected', () => {
   const words = Array.from({ length: 60 }, (_, index) => ({ text: `w${index}.`, start: index, end: index + 0.9 }));
   const cuts = Array.from({ length: 25 }, (_, n) => ({ from: n * 2 + 1, to: n * 2 + 1, reason: 'filler' as const }));
-  const phrases = Array.from({ length: 60 }, (_, index) => index).filter(index => !cuts.some(cut => cut.from === index)).map(index => ({ from: index, to: index, keyword: index, punchIn: false }));
-  assert.throws(() => validateShortVideoEdit({ cuts, phrases }, { text: 'S.', words }, [{ startSeconds: 0, endSeconds: 59.9 }]), /too many pieces/);
+  const phrases = Array.from({ length: 60 }, (_, index) => index).filter(index => !cuts.some(cut => cut.from === index)).map(index => ({ from: index, to: index, keyword: index }));
+  assert.throws(() => validateShortVideoEdit({ captionStyle: 'line', cuts, phrases, punchIns: [] }, { text: 'S.', words }, [{ startSeconds: 0, endSeconds: 59.9 }], on), /too many pieces/);
+});
+
+test('the edit schema and its Return exactly shape follow captions and editing settings', () => {
+  const keys = (captions: boolean, editing: 'auto' | 'continuous') => {
+    const { schema, message } = buildShortVideoEdit({ captions, editing, captionBrand: false });
+    const shape = message.match(/Return exactly (\{.*\});/)![1]!;
+    assert.deepEqual([...shape.matchAll(/"(captionStyle|cuts|phrases|punchIns)":/g)].map(match => match[1]), schema.required);
+    return schema.required;
+  };
+  assert.deepEqual(keys(true, 'auto'), ['captionStyle', 'cuts', 'phrases', 'punchIns']);
+  assert.deepEqual(keys(false, 'auto'), ['cuts', 'punchIns']);
+  assert.deepEqual(keys(true, 'continuous'), ['captionStyle', 'phrases', 'punchIns']);
+  assert.deepEqual(keys(false, 'continuous'), ['punchIns']);
+  assert.match(buildShortVideoEdit({ captions: false, editing: 'continuous', captionBrand: false }).message, /Return exactly \{"punchIns":\[\{"from":int,"to":int\}\]\};/);
+});
+
+test('edit validation follows captions and editing settings', () => {
+  const captionsOff = { captions: false, editing: 'auto' as const };
+  const { cuts, punchIns } = edit();
+  assert.deepEqual(validateShortVideoEdit({ cuts, punchIns }, transcript, segments, captionsOff), { cuts, phrases: [], punchIns });
+  assert.throws(() => validateShortVideoEdit({ cuts, phrases: edit().phrases, punchIns }, transcript, segments, captionsOff), /Captions are off/);
+  assert.throws(() => validateShortVideoEdit({ cuts, punchIns, captionStyle: 'line' }, transcript, segments, captionsOff), /Captions are off/);
+  assert.deepEqual(validateShortVideoEdit({ cuts, punchIns, captionStyle: null, phrases: null }, transcript, segments, captionsOff), { cuts, phrases: [], punchIns });
+  const continuous = { captions: true, editing: 'continuous' as const };
+  assert.throws(() => validateShortVideoEdit(edit(), transcript, segments, continuous), /no cuts/);
+  const uncut = { captionStyle: 'line', phrases: [{ from: 2, to: 9, keyword: 2 }, { from: 10, to: 11, keyword: 10 }, { from: 20, to: 29, keyword: 20 }], punchIns };
+  const normalized = validateShortVideoEdit(uncut, transcript, segments, continuous);
+  assert.deepEqual(normalized.cuts, []);
+  assert.deepEqual(validateShortVideoEdit(normalized, transcript, segments, continuous), normalized, 'A saved edit revalidates unchanged');
+});
+
+test('edit requires exactly the lists its settings ask for', () => {
+  const { cuts, phrases, punchIns } = edit();
+  const cases: Array<[{ captions: boolean; editing: 'auto' | 'continuous' }, Record<string, unknown>]> = [
+    [{ captions: true, editing: 'auto' }, { captionStyle: 'line', cuts, phrases, punchIns }],
+    [{ captions: false, editing: 'auto' }, { cuts, punchIns }],
+    [{ captions: true, editing: 'continuous' }, { captionStyle: 'line', phrases: [{ from: 2, to: 9, keyword: 2 }, { from: 10, to: 11, keyword: 10 }, { from: 20, to: 29, keyword: 20 }], punchIns }],
+    [{ captions: false, editing: 'continuous' }, { punchIns }],
+  ];
+  for (const [settings, valid] of cases) {
+    validateShortVideoEdit(valid, transcript, segments, settings);
+    for (const key of Object.keys(valid)) {
+      const missing = Object.fromEntries(Object.entries(valid).filter(([name]) => name !== key));
+      const expected = key === 'captionStyle' ? /Unknown caption style/ : /The clip edit is invalid/;
+      assert.throws(() => validateShortVideoEdit(missing, transcript, segments, settings), expected, `missing ${key}`);
+      assert.throws(() => validateShortVideoEdit({ ...valid, [key]: null }, transcript, segments, settings), expected, `null ${key}`);
+    }
+  }
 });

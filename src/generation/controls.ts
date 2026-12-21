@@ -41,6 +41,10 @@ export const builtinControls: GenerationDefaults = {
   carousels: { density: 'auto', theme: 'auto' },
   short_videos: { duration: 'auto', editing: 'auto', captions: true },
 };
+export function shortVideoSettings(controls?: ControlsSnapshot) {
+  const video = controls?.formats.short_videos;
+  return { captions: video?.captions !== false, editing: video?.editing ?? 'auto' };
+}
 export type ThreadControls = {
   mode: 'thread';
   maxPosts: NonNullable<FormatControls['x_posts']['maxPosts']>;

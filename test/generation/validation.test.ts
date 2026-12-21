@@ -149,7 +149,7 @@ test('tightening measures gaps against all earlier speech ends', () => {
 test('edit keywords must contain visible text', () => {
   for (const text of ['\u200d', '\ufe0f', '\u2060', '\u034f', ' ', '\u0000']) {
     const words = [{ text, start: 0, end: 10 }];
-    assert.throws(() => validateShortVideoEdit({ cuts: [], phrases: [{ from: 0, to: 0, keyword: 0, punchIn: false }] }, { text, words }, [{ startSeconds: 0, endSeconds: 10 }]));
+    assert.throws(() => validateShortVideoEdit({ captionStyle: 'line', cuts: [], phrases: [{ from: 0, to: 0, keyword: 0 }], punchIns: [] }, { text, words }, [{ startSeconds: 0, endSeconds: 10 }], { captions: true, editing: 'auto' }), /keyword must be a visible word/);
   }
 });
 

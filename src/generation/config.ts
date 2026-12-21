@@ -114,6 +114,7 @@ const videoDurations = [15, 30, 45, 60, 90] as const;
 // (the compiler requires one) and its section in skills/short-video/effects/captions.md.
 export const captionStyleNames = ['line', 'accent', 'box'] as const;
 export type CaptionStyleName = (typeof captionStyleNames)[number];
+export const cutReasons = ['pre_roll', 'retake', 'false_start', 'unfinished', 'filler'] as const;
 
 export const shortVideoLimits = {
   minSeconds: 10,

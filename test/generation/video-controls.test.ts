@@ -7,7 +7,7 @@ import { createGenerationProviders } from '../../src/generation/providers.js';
 import { createVideoRenderer } from '../../src/generation/video.js';
 import { readGenerationConfig } from '../../src/generation/config.js';
 import type { GenerationClaim } from '../../src/generation/service.js';
-import { readsSkill } from './tagged.js';
+import { readsSkill, textParts } from './tagged.js';
 
 const selection = { x_posts: 0, linkedin_posts: 0, short_videos: 1 };
 const settings = { editing: 'continuous' as const, duration: 30 as const };
@@ -49,18 +49,26 @@ test('all video targets are soft and continuous instructions require one segment
 test('the provider enforces continuous mode after a single call and accepts complete shorter output', async () => {
   const config = readGenerationConfig({ ANTHROPIC_API_KEY: 'fixture', DEEPGRAM_API_KEY: 'fixture', FFMPEG_PATH: '/unused' })!;
   let calls = 0;
-  let output = multi;
-  const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async () => {
+  let output: object = multi;
+  let editBody: any;
+  const edit = { captionStyle: 'line', phrases: [{ from: 0, to: 3, keyword: 1 }], punchIns: [{ from: 2, to: 3 }] };
+  const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async (_url, options) => {
     calls++;
+    const body = JSON.parse(String(options!.body));
+    if (body.output_config.format.schema.properties.punchIns) {
+      editBody = body;
+      output = edit;
+    }
     return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture-model', content: [readsSkill, { type: 'text', text: JSON.stringify(output) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
   } });
   const slot = { id: 'clip', feature: 'short_videos' as const, ordinal: 1, status: 'pending' as const, attempts: 1, errorCode: null };
   await assert.rejects(providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls, actualDurationSeconds: 100 }), (error: any) => error.code === 'invalid_generated_output' && error.validation.limit === 1 && error.usage.inputTokens === 100 && !error.retryable);
   assert.equal(calls, 1);
   output = single;
-  assert.deepEqual((await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls, actualDurationSeconds: 100 })).value, single);
-  // Continuous clips render without the edit, so no edit call is made.
-  assert.equal(calls, 2);
+  assert.deepEqual((await providers.generate(source, slot, selection, new AbortController().signal, async () => {}, { deadline: Date.now() + 180_000, controls, actualDurationSeconds: 100 })).value, { ...single, edit: { ...edit, cuts: [] } });
+  assert.equal(calls, 3);
+  assert.deepEqual(editBody.output_config.format.schema.required, ['captionStyle', 'phrases', 'punchIns']);
+  assert.deepEqual(JSON.parse(textParts({ messages: [editBody.messages.at(-1)] }).join('\n').match(/<settings>\n(.*)\n<\/settings>/)![1]!), { captions: true, editing: 'continuous', captionBrand: false });
 });
 
 test('renderer revalidates continuous mode before reading or rendering the original video', async () => {
