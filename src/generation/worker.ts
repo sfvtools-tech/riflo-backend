@@ -4,7 +4,8 @@ import { anthropicDefaults, suggestedMomentLimits } from './config.js';
 import { readValidationIssue } from './diagnostics.js';
 import { createId, HttpError } from '../shared/id.js';
 import { isRetryableHttpStatus } from '../projects/source.js';
-import { GenerationError, unknownUsage, type GenerationProviders, type GenerationStore, type MomentsEventOutcome, type RateSnapshot, type GenerationUsage, type ShortVideoContent, type Transcript, type CarouselContent, type GenerationClaim, type OutputAsset, type ProviderRequest } from './service.js';
+import { GenerationError, unknownUsage, type GenerationProviders, type GenerationStore, type MomentsEventOutcome, type RateSnapshot, type GenerationUsage, type ShortVideoContent, type Transcript, type CarouselContent, type GenerationClaim, type OutputAsset, type ProviderRequest, type AttemptResult, type GenerationValue } from './service.js';
+import { validateCarousel, validateShortVideo } from './validation.js';
 
 export function createGenerationWorker({ store, providers, now = Date.now, workerId = createId(), leaseMilliseconds = 60_000, stageTimeoutMilliseconds = anthropicDefaults.stageTimeoutMilliseconds, renderTimeoutMilliseconds, renderCarousel, renderVideo, deleteAsset }: {
   store: GenerationStore; providers: GenerationProviders; now?: () => number; workerId?: string; leaseMilliseconds?: number; stageTimeoutMilliseconds?: number;
@@ -136,10 +137,29 @@ export function createGenerationWorker({ store, providers, now = Date.now, worke
           if (!transcript) throw new GenerationError(502, 'transcript_unavailable', 'The saved transcript is unavailable.');
           const previousOutputs = await traceWorkerAwait('generation.read-previous-outputs', () => store.outputs(claim.project.uid, claim.project.id, now(), claim.slot!.feature, 50), trace);
           checkActive();
-          const result = await traceWorkerAwait('generation.provider', () => providers.generate(transcript, claim.slot!, claim.batch.selection, controller.signal, onRequest, { controls: claim.batch.controls, actualDurationSeconds: claim.project.source.durationSeconds ?? undefined, brand: claim.batch.brand, previousOutputs, deadline: effectiveDeadline() }), trace, false, stageWatchdog);
-          completed = result;
           const feature = claim.slot!.feature;
-          if (feature === 'carousels' || feature === 'short_videos') {
+          const renders = feature === 'carousels' || feature === 'short_videos';
+          const plan = renders ? claim.slot!.plan : undefined;
+          let result: AttemptResult<GenerationValue> | undefined;
+          if (plan) {
+            try {
+              const value = feature === 'carousels' ? validateCarousel(plan.value, claim.batch.controls).content : validateShortVideo(plan.value, transcript, claim.project.source.durationSeconds!, claim.batch.controls).content;
+              // The attempt that paid for the plan already recorded its usage.
+              result = { ...plan, value, usage: { ...unknownUsage(), inputTokens: 0, outputTokens: 0, nonCachedInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } };
+              completed = result;
+              workerEvent('generation.plan_reused', trace);
+            } catch (error) {
+              workerEvent('generation.plan_discarded', { ...trace, code: safeWorkerCode(error) }, 'warn');
+            }
+            // Rendering is real work: a crash mid-render must use up an attempt like a provider call does.
+            if (result) await onRequest({ provider: plan.provider, model: plan.model, rates: plan.rates, promptVersion: plan.promptVersion });
+          }
+          if (!result) {
+            result = await traceWorkerAwait('generation.provider', () => providers.generate(transcript, claim.slot!, claim.batch.selection, controller.signal, onRequest, { controls: claim.batch.controls, actualDurationSeconds: claim.project.source.durationSeconds ?? undefined, brand: claim.batch.brand, previousOutputs, deadline: effectiveDeadline() }), trace, false, stageWatchdog);
+            completed = result;
+            if (renders && store.savePlan && !await traceWorkerAwait('generation.save-plan', () => store.savePlan!(claim, result!, now()), trace)) { leaseLost = true; stale(); }
+          }
+          if (renders) {
             checkActive();
             if (!await traceWorkerAwait('generation.renew', () => store.renew(claim, now(), leaseMilliseconds), trace, true)) { leaseLost = true; stale(); }
             const renderBudget = feature === 'carousels'
@@ -153,15 +173,15 @@ export function createGenerationWorker({ store, providers, now = Date.now, worke
             const renderWatchdog = renderBudget + anthropicDefaults.stageTimeoutSlackMilliseconds;
             if (feature === 'carousels') {
               if (!renderCarousel) throw new GenerationError(503, 'carousel_not_configured', 'Carousel rendering is not configured.');
-              rendered = await traceWorkerAwait('generation.render-carousel', () => renderCarousel(result.value as CarouselContent, claim, controller.signal), trace, false, renderWatchdog);
+              rendered = await traceWorkerAwait('generation.render-carousel', () => renderCarousel(result!.value as CarouselContent, claim, controller.signal), trace, false, renderWatchdog);
             } else {
               if (!renderVideo) throw new GenerationError(503, 'video_not_configured', 'Video rendering is not configured.');
-              rendered = await traceWorkerAwait('generation.render-video', () => renderVideo(result.value as ShortVideoContent, claim, transcript, controller.signal), trace, false, renderWatchdog);
+              rendered = await traceWorkerAwait('generation.render-video', () => renderVideo(result!.value as ShortVideoContent, claim, transcript, controller.signal), trace, false, renderWatchdog);
             }
             result.assets = rendered;
           }
           saveAttempted = true;
-          const saved = await traceWorkerAwait('generation.save-output', () => store.saveOutput(claim, result, now()), trace);
+          const saved = await traceWorkerAwait('generation.save-output', () => store.saveOutput(claim, result!, now()), trace);
           workerEvent(saved ? 'generation.output_saved' : 'generation.result_discarded', { ...trace, elapsedMilliseconds: now() - started });
           if (!saved && rendered.length) await cleanupAssets();
         }

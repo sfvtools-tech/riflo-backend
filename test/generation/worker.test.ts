@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createGenerationWorker } from '../../src/generation/worker.js';
 import { GenerationError, unknownUsage, type GeneratedOutput, type GenerationClaim, type GenerationProviders, type GenerationStore } from '../../src/generation/service.js';
-import { validateShortPost } from '../../src/generation/validation.js';
+import { validateCarousel, validateShortPost, validateShortVideo } from '../../src/generation/validation.js';
 
 test('worker requests complete feature history, retaining standalone and thread context and omitted count', async () => {
   const records: GeneratedOutput[] = Array.from({ length: 17 }, (_, index) => ({
@@ -476,4 +476,85 @@ test('short_videos render gets its own renderTimeoutMilliseconds budget while st
     assert.equal(await run, true);
     assert.equal(failed?.code, 'generation_interrupted');
   }
+});
+
+const planWords = Array.from({ length: 60 }, (_, index) => ({ text: `w${index}`, start: index, end: index + 1 }));
+const planTranscript = { text: planWords.map(word => word.text).join(' '), words: planWords };
+// Raw plans as Claude returns them; revalidation changes them (phrases split, text trimmed), so a render shows which one it got.
+const plans = {
+  short_videos: { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 20 }], edit: { cuts: [], phrases: [{ from: 0, to: 19, keyword: 3 }], punchIns: [], captionStyle: 'line' } },
+  carousels: { status: 'ok', slides: Array.from({ length: 5 }, (_, index) => ({ title: ` Slide ${index + 1} `, body: `Body ${index + 1}` })) },
+};
+const brokenPlans = { short_videos: { status: 'ok', segments: [{ startSeconds: 0.5, endSeconds: 20 }] }, carousels: { status: 'ok', slides: [] } };
+
+function planWorld(feature: 'short_videos' | 'carousels', { savePlan = true }: { savePlan?: boolean } = {}) {
+  const slot: GenerationClaim['slot'] & object = { id: 'slot-1', feature, ordinal: 0, status: 'pending', attempts: 0, errorCode: null };
+  const eventUsage = new Map<number, number | null>();
+  const state = { attempt: 0, generated: 0, saved: undefined as { value: unknown; model: string } | undefined, invokedAttempts: [] as number[], failures: [] as string[], rendered: [] as unknown[] };
+  const store = {
+    claim: async () => ({
+      project: { uid: 'alice', id: 'project', sourceExpiresAt: 10000, source: { durationSeconds: 60 } },
+      batch: { deadline: 10000, selection: { x_posts: 0, linkedin_posts: 0, [feature]: 1 } },
+      stage: 'generate', slot: structuredClone({ ...slot, attempts: ++state.attempt }), attempt: state.attempt, transcriptExpiresAt: 10000,
+    }) as GenerationClaim,
+    transcript: async () => planTranscript,
+    outputs: async () => [],
+    markProviderInvoked: async (claim: GenerationClaim) => { state.invokedAttempts.push(claim.attempt); return true; },
+    renew: async () => true,
+    savePlan: async (claim: GenerationClaim, plan: NonNullable<typeof slot.plan>) => {
+      if (!savePlan) return false;
+      slot.plan = plan;
+      eventUsage.set(claim.attempt, plan.usage.inputTokens);
+      return true;
+    },
+    saveOutput: async (claim: GenerationClaim, result: Parameters<GenerationStore['saveOutput']>[1]) => {
+      eventUsage.set(claim.attempt, result.usage.inputTokens);
+      state.saved = { value: result.value, model: result.model };
+      return true;
+    },
+    fail: async (claim: GenerationClaim, failure: Parameters<GenerationStore['fail']>[1]) => { state.failures.push(failure.code); eventUsage.set(claim.attempt, failure.usage.inputTokens); return true; },
+  } as unknown as GenerationStore;
+  const providers = {
+    generate: async () => {
+      state.generated++;
+      return { value: structuredClone(plans[feature]), usage: { ...unknownUsage(), inputTokens: 100 }, provider: 'anthropic', model: 'fresh', promptVersion: 'v1', rates: null };
+    },
+  } as unknown as GenerationProviders;
+  const render = async (value: unknown) => {
+    state.rendered.push(value);
+    if (state.rendered.length === 1) throw Error('render crashed.');
+    return [{ id: 'asset', storagePath: 'asset', contentType: 'video/mp4' as const, bytes: 10, width: 1080, height: 1920, durationSeconds: 20 }];
+  };
+  const worker = createGenerationWorker({ store, providers, now: () => 1000, renderVideo: render, renderCarousel: render });
+  return { slot, eventUsage, state, worker };
+}
+
+for (const feature of ['short_videos', 'carousels'] as const) {
+  for (const scenario of ['valid', 'invalid'] as const) {
+    test(`a retried ${feature} render ${scenario === 'valid' ? 'reuses' : 'discards'} the saved plan and bills its usage once`, async () => {
+      const { slot, eventUsage, state, worker } = planWorld(feature);
+      if (scenario === 'invalid') slot.plan = { value: brokenPlans[feature] as never, usage: { ...unknownUsage(), inputTokens: 50 }, provider: 'anthropic', model: 'old', rates: null, promptVersion: 'old' };
+      const revalidated = feature === 'carousels' ? validateCarousel(plans.carousels).content : validateShortVideo(plans.short_videos, planTranscript, 60).content;
+      assert.notDeepEqual(revalidated, plans[feature]);
+      assert.equal(await worker.runOnce(), true);
+      assert.equal(state.saved, undefined);
+      assert.equal(await worker.runOnce(), true);
+      assert.equal(state.generated, 1);
+      assert.deepEqual(state.rendered, [plans[feature], revalidated]);
+      assert.deepEqual(state.saved, { value: revalidated, model: 'fresh' });
+      assert.equal(eventUsage.get(1), 100);
+      assert.equal(eventUsage.get(2), 0);
+      // A reused attempt still counts as started, so a render that keeps crashing uses up the retry budget.
+      assert.deepEqual(state.invokedAttempts, [2]);
+    });
+  }
+}
+
+test('a plan that cannot be saved leaves the attempt stale and skips the render', async () => {
+  const { state, worker } = planWorld('short_videos', { savePlan: false });
+  assert.equal(await worker.runOnce(), true);
+  assert.equal(state.generated, 1);
+  assert.deepEqual(state.rendered, []);
+  assert.deepEqual(state.failures, ['stale_generation']);
+  assert.equal(state.saved, undefined);
 });
