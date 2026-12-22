@@ -10,7 +10,7 @@ import { createProjectStore } from '../../src/projects/firestore.js';
 import { sourcePath } from '../../src/projects/source.js';
 import { createIntakeWorker } from '../../src/projects/worker.js';
 import { createGenerationStore } from '../../src/generation/firestore.js';
-import { GenerationError, unknownUsage, type AttemptResult, type Transcript } from '../../src/generation/service.js';
+import { GenerationError, unknownUsage, type AttemptResult, type GenerationClaim, type Transcript } from '../../src/generation/service.js';
 import { createGenerationWorker } from '../../src/generation/worker.js';
 import { createCarouselRenderer } from '../../src/generation/carousel.js';
 import { assetPath, videoPath } from '../../src/generation/asset-paths.js';
@@ -129,9 +129,11 @@ test('controls acceptance rejects out-of-source windows without reservation and 
     assert.equal(replay!.id, first.id);
     assert.deepEqual(replay!.controls, snapshot);
     const generations = account.collection('projects').doc(id).collection('generation');
+    for (const doc of (await generations.get()).docs) await doc.ref.update({ slots: doc.data().slots.map((slot: object) => ({ ...slot, plan: result(videoPlan()) })) });
     const expiry = first.snapshotRetention!.promisedUntil;
     await store.cleanup(expiry);
     for (const doc of (await generations.get()).docs) {
+      assert.ok(doc.data().slots.every((slot: object) => !Object.hasOwn(slot, 'plan')));
       assert.equal(doc.data().controls, undefined);
       assert.equal(doc.data().snapshotCleanupAt, null);
     }
@@ -998,6 +1000,54 @@ test('a failed video render retains Claude usage and releases unsuccessful sourc
     assert.equal(usage.reserved.sourceSeconds + usage.reserved.short_videos, 0);
     const events = (await db.collection('accounts').doc(uid).collection('usageEvents').get()).docs.map((event) => event.data());
     assert.equal(events.find((event) => event.errorCode === 'video_render_failed')!.units.outputTokens, 20);
+    assert.equal((await store.batch(uid, id, clock))!.slots[0]!.plan, undefined);
+  });
+});
+
+for (const corrected of [false, true]) test(`a retried video render reuses the saved plan${corrected ? ' made by a second Claude call' : ''}, bills Claude once and clears the plan on delivery`, emulatorOnly, async () => {
+  await withStore(async ({ uid, db, store, readySource }) => {
+    const id = await readySource();
+    await store.start(uid, id, 'reused-plan-key', { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, now + 2);
+    let clock = now + 3;
+    let generated = 0;
+    let tokensBeforeFailure: number | undefined;
+    const claims: GenerationClaim[] = [];
+    const worker = createGenerationWorker({ store, now: () => clock,
+      renderVideo: async (_plan, claim) => {
+        claims.push(claim);
+        if (claims.length === 1) {
+          // Only savePlan has written usage yet, so a worker that dies here still leaves Claude billed.
+          const [event] = (await db.collection('accounts').doc(uid).collection('usageEvents').where('stage', '==', 'generate').get()).docs;
+          tokensBeforeFailure = event?.data().units?.outputTokens;
+          throw Error('ffmpeg crashed.');
+        }
+        return [{ id: 'clip', storagePath: videoPath(uid, id, claim.slot!.id, claim.attempt), contentType: 'video/mp4', bytes: 123, width: 1080, height: 1920, durationSeconds: 10 }];
+      },
+      providers: {
+        transcribe: async (_project, _signal, onRequest) => { await onRequest({ provider: 'deepgram', model: 'test-model', rates: null }); return result(videoTranscript, 'deepgram'); },
+        generate: async (_transcript, _slot, _selection, _signal, onRequest) => {
+          generated++;
+          await onRequest({ provider: 'anthropic', model: 'test-model', rates: null });
+          if (corrected) await onRequest({ provider: 'anthropic', model: 'test-model', rates: null, lengthCorrection: { usage: unknownUsage() } });
+          return { ...result(videoPlan()), usage: { ...unknownUsage(), inputTokens: 100, outputTokens: 20 } };
+        },
+      },
+    });
+    assert.equal(await worker.runOnce(), true);
+    clock++;
+    assert.equal(await worker.runOnce(), true);
+    assert.equal(tokensBeforeFailure, 20);
+    assert.equal((await store.batch(uid, id, clock))!.slots[0]!.plan?.model, 'test-model');
+    clock += 60_000;
+    assert.equal(await worker.runOnce(), true);
+    assert.equal(generated, 1);
+    assert.equal(claims.length, 2);
+    assert.equal(await store.savePlan!(claims[0]!, result(videoPlan()), clock), false);
+    const batch = (await store.batch(uid, id, clock))!;
+    assert.equal(batch.slots[0]!.status, 'ready');
+    assert.equal(batch.slots[0]!.plan, undefined);
+    const events = (await db.collection('accounts').doc(uid).collection('usageEvents').where('stage', '==', 'generate').get()).docs.map((event) => event.data());
+    assert.deepEqual(events.map(event => [event.attempt, event.units.outputTokens]).sort(), [[1, 20], [2, 0]]);
   });
 });
 

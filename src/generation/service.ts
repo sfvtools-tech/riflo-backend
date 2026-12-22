@@ -56,7 +56,8 @@ export const unknownUsage = (): GenerationUsage => ({ inputTokens: null, outputT
 export type RateSnapshot = { model: string; inputMicrosPerMillion: number | null; outputMicrosPerMillion: number | null; cacheReadMicrosPerMillion: number | null; cacheWriteMicrosPerMillion: number | null; transcriptionMicrosPerMinute: number | null };
 export type ProviderRequest = { lengthCorrection?: { usage: GenerationUsage };  provider: string; model: string; rates: RateSnapshot | null; promptVersion?: string | null };
 export type AttemptResult<T> = { value: T; usage: GenerationUsage; provider: string; model: string; promptVersion: string | null; rates: RateSnapshot | null; assets?: OutputAsset[] };
-export type Slot = { preDispatchReleases?: number; lengthCorrectionStarted?: boolean;  deliveredCredits?: number; deliveredPosts?: number; maxCredits?: number; charge?: CreditCharge; id: string; feature: GenerationFeature; ordinal: number; status: 'pending' | 'ready' | 'failed'; attempts: number; errorCode: string | null };
+export type SavedPlan = Omit<AttemptResult<GenerationValue>, 'assets'>;
+export type Slot = { plan?: SavedPlan; preDispatchReleases?: number; lengthCorrectionStarted?: boolean;  deliveredCredits?: number; deliveredPosts?: number; maxCredits?: number; charge?: CreditCharge; id: string; feature: GenerationFeature; ordinal: number; status: 'pending' | 'ready' | 'failed'; attempts: number; errorCode: string | null };
 export type TranscriptionStage = 'preparing_audio' | 'transcribing';
 export type GenerationBatch = {
   transcriptionStage?: TranscriptionStage;
@@ -146,6 +147,7 @@ export type GenerationStore = {
   transcript: (uid: string, projectId: string, now?: number) => Promise<Transcript | null>;
   saveTranscript: (claim: GenerationClaim, result: AttemptResult<Transcript>, now: number) => Promise<boolean>;
   recordMomentsEvent?: (claim: GenerationClaim, outcome: MomentsEventOutcome, now: number) => Promise<void>;
+  savePlan?: (claim: GenerationClaim, plan: SavedPlan, now: number) => Promise<boolean>;
   saveOutput: (claim: GenerationClaim, result: AttemptResult<GenerationValue>, now: number) => Promise<boolean>;
   fail: (claim: GenerationClaim, error: { code: string; retryable: boolean; usage: GenerationUsage; provider: string; model: string | null; rates: RateSnapshot | null; promptVersion?: string | null; validation?: ValidationIssue }, now: number) => Promise<boolean>;
   cleanup: (now: number, signal?: AbortSignal) => Promise<void>;

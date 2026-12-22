@@ -145,6 +145,36 @@ test('Anthropic receives source as tagged data and code execution is the only to
   assert.equal(calls, 1);
 });
 
+test('every Claude call asks for server-side fallback and records the model that answered', async (t) => {
+  const logs: any[] = [];
+  t.mock.method(console, 'info', (_prefix: string, json: string) => logs.push(JSON.parse(json)));
+  const slot = { id: 'x_posts-1', feature: 'x_posts' as const, ordinal: 1, attempts: 1, status: 'pending' as const, errorCode: null };
+  const transcript = { text: 'A source fact.', words: [] };
+  const iterations = [
+    { type: 'message', model: config.textModel, input_tokens: 90, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 10 },
+    { type: 'fallback_message', model: 'claude-opus-5', input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+  ];
+  for (const refusedAgain of [false, true]) {
+    const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async (_url, options) => {
+      assert.equal(JSON.parse(String(options!.body)).fallbacks, 'default');
+      assert.match(new Headers(options!.headers).get('anthropic-beta') ?? '', /server-side-fallback-2026-07-01/);
+      const response = await anthropicResponse('A useful post grounded in the source.', 200, 'claude-opus-5').json();
+      const fallback = { type: 'fallback', from: { model: config.textModel }, to: { model: 'claude-opus-5' }, trigger: { type: 'refusal', category: 'cyber' } };
+      return Response.json({ ...response, content: [fallback, ...response.content], stop_reason: refusedAgain ? 'refusal' : 'end_turn', usage: { ...response.usage, iterations } });
+    } });
+    const result = providers.generate(transcript, slot, { x_posts: 1, linkedin_posts: 0 }, signal(), markRequest, { deadline: Date.now() + 180_000 });
+    if (refusedAgain) {
+      await assert.rejects(result, { code: 'incomplete_generated_output' });
+      continue;
+    }
+    const answered = await result;
+    assert.equal(answered.model, 'claude-opus-5');
+    assert.deepEqual(answered.usage.textCalls?.map(call => [call.model, call.usage.inputTokens, call.usage.outputTokens, call.usage.cacheWriteTokens]), [[config.textModel, 100, 5, 10], ['claude-opus-5', 100, 20, 0]]);
+    assert.equal(answered.usage.inputTokens, 200);
+  }
+  assert.ok(logs.some(event => event.event === 'provider.fallback_used' && event.from === config.textModel && event.to === 'claude-opus-5'));
+});
+
 test('length correction retains both measured usages and provider failures are not retried invisibly', async () => {
   const slot = { id: 'x_posts-1', feature: 'x_posts' as const, ordinal: 1, attempts: 1, status: 'pending' as const, errorCode: null };
   const transcript = { text: 'A source fact.', words: [] };
@@ -259,6 +289,7 @@ test('the SDK requests timestamped selections then edits and retains usage for r
     const schema = body.output_config.format.schema;
     if (schema.properties.punchIns) {
       editBody = body;
+      assert.equal(body.fallbacks, 'default');
       assert.deepEqual(schema.required, ['captionStyle', 'cuts', 'phrases', 'punchIns']);
       assert.deepEqual(schema.properties.captionStyle.enum, [...captionStyleNames]);
       assert.equal(schema.additionalProperties, false);

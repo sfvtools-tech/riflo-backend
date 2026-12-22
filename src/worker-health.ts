@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 const fieldNames = [
   'projectId', 'batchId', 'slotId', 'stage', 'attempt', 'worked', 'status', 'code',
   'iteration', 'elapsedMilliseconds', 'phase', 'validationReason', 'validationField',
-  'backlog', 'dueAgeMilliseconds',
+  'backlog', 'dueAgeMilliseconds', 'from', 'to',
 ] as const;
 export type WorkerFields = Partial<Record<(typeof fieldNames)[number], string | number | boolean>>;
 const allowedFieldNames = new Set<string>(fieldNames);

@@ -54,6 +54,9 @@ export function estimateCost(usage: GenerationUsage, rates: RateSnapshot | null,
   return { status: 'estimated' as const, amountMicros: Math.ceil(amount), currency: 'USD', rateSnapshot: rates };
 }
 
+// A second Claude call was paid for but its result is not saved yet, so a retry would pay again.
+const correctionUnsaved = (slot: Slot | null | undefined) => Boolean(slot?.lengthCorrectionStarted && !slot.plan);
+
 export function createGenerationStore(
   db: Firestore,
   storage?: { remove: (path: string) => Promise<void> },
@@ -177,6 +180,7 @@ export function createGenerationStore(
     queueStorageCleanup(transaction, db.collection('assetCleanup').doc(`${generationJobId(batch.projectId, batch.id)}-unused`), paths, now, batch.deadline);
   }
   function finishBatch(transaction: Transaction, batch: GenerationBatch, project: Project, usage: Ledgers, processing: Runtime, now: number) {
+    for (const slot of batch.slots) delete slot.plan;
     const ready = batch.slots.filter((slot) => slot.status === 'ready').length;
     batch.status = batch.intent ? batch.transcriptReady ? 'completed' : 'failed' : ready === batch.slots.length ? 'completed' : ready ? 'partial' : 'failed';
     delete batch.transcriptionStage;
@@ -543,7 +547,7 @@ export function createGenerationStore(
                   batch.transcriptionPreDispatchReleases = (batch.transcriptionPreDispatchReleases ?? 0) + 1;
                 } else if (job.stage === 'generate' && batch.transcriptReady && hasTranscript) {
                   const abandoned = batch.slots.find(entry => entry.id === job.slotId);
-                  if (abandoned?.status === 'pending' && abandoned.attempts === job.attempt && !abandoned.lengthCorrectionStarted && (abandoned.feature !== 'short_videos' || hasSource) && (abandoned.preDispatchReleases ?? 0) < maxPreDispatchReleases) abandoned.preDispatchReleases = (abandoned.preDispatchReleases ?? 0) + 1;
+                  if (abandoned?.status === 'pending' && abandoned.attempts === job.attempt && !correctionUnsaved(abandoned) && (abandoned.feature !== 'short_videos' || hasSource) && (abandoned.preDispatchReleases ?? 0) < maxPreDispatchReleases) abandoned.preDispatchReleases = (abandoned.preDispatchReleases ?? 0) + 1;
                 }
               }
               if (!finalAttemptRecorded(prior) && prior?.status !== 'discarded') transaction.set(priorEvent, { status: 'interrupted', endedAt: now, errorCode: 'worker_interrupted' }, { merge: true });
@@ -551,8 +555,8 @@ export function createGenerationStore(
             const slot = batch.transcriptReady ? batch.slots.find((entry) => entry.status === 'pending') ?? null : null;
             const attempts = batch.transcriptReady ? slot?.attempts ?? maxAttempts : batch.transcriptionAttempts;
             const chargedAttempts = attempts - (batch.transcriptReady ? slot?.preDispatchReleases ?? 0 : batch.transcriptionPreDispatchReleases ?? 0);
-            if ((chargedAttempts >= maxAttempts || slot?.lengthCorrectionStarted) && batch.transcriptReady && slot && allowed && reserved && project.status !== 'deleted' && hasTranscript && batch.deadline > now) {
-              slot.status = 'failed'; slot.errorCode = slot.lengthCorrectionStarted ? 'length_correction_interrupted' : 'attempts_exhausted';
+            if ((chargedAttempts >= maxAttempts || correctionUnsaved(slot)) && batch.transcriptReady && slot && allowed && reserved && project.status !== 'deleted' && hasTranscript && batch.deadline > now) {
+              slot.status = 'failed'; slot.errorCode = correctionUnsaved(slot) ? 'length_correction_interrupted' : 'attempts_exhausted';
               safeReleaseSlotFunding(usage, slot, batch);
               advanceBatch(transaction, candidate.ref, job, batch, project, usage, processing, now);
               return null;
@@ -616,7 +620,8 @@ export function createGenerationStore(
           if (resources.project?.preparation) transaction.update(projectRef(claim.project.uid, claim.project.id), { transcriptionStage: 'transcribing', updatedAt: now });
         }
         const slot = resources.batch?.slots.find(entry => entry.id === claim.slot?.id);
-        if (slot?.lengthCorrectionStarted) return false;
+        // A saved plan settles the correction, so only a reuse of it may proceed.
+        if (slot?.lengthCorrectionStarted && (metadata.lengthCorrection || !slot.plan)) return false;
         // Reserve the single correction before dispatch, including crash/lease recovery.
         if (metadata.lengthCorrection) {
           if (!slot || claim.stage !== 'generate') return false;
@@ -630,6 +635,19 @@ export function createGenerationStore(
           provider: metadata.provider, model: metadata.model, promptVersion: metadata.promptVersion ?? null,
           cost: { status: 'unknown', amountMicros: null, currency: 'USD', rateSnapshot: metadata.rates },
         }, { merge: true });
+        return true;
+      });
+    },
+    async savePlan(claim, plan, now) {
+      return db.runTransaction(async (transaction) => {
+        const job = (await transaction.get(jobs.doc(generationJobId(claim.project.id, claim.batch.id)))).data() as Job | undefined;
+        const resources = await claimResources(transaction, claim, now);
+        const slot = resources.batch?.slots.find(entry => entry.id === claim.slot?.id);
+        if (!validClaim(job, claim, now) || !resources.available || !slot) return false;
+        slot.plan = { value: plan.value, usage: plan.usage, provider: plan.provider, model: plan.model, rates: plan.rates, promptVersion: plan.promptVersion };
+        transaction.set(batchRef(claim.project.uid, claim.project.id), { slots: resources.batch!.slots }, { merge: true });
+        // The paid plan stays billed to this attempt even if its worker never reports back.
+        transaction.set(eventRef(claim), { units: plan.usage, cost: estimateCost(plan.usage, plan.rates, claim.stage) }, { merge: true });
         return true;
       });
     },
@@ -769,6 +787,7 @@ export function createGenerationStore(
         const { jobRef, job, project, batch, plan, retention, usage } = verified;
         const slot = batch.slots.find((entry) => entry.id === claim.slot!.id)!;
         if (slot.status !== 'pending') return false;
+        delete slot.plan;
         const processing = runtime((await transaction.get(runtimeRef(project.uid))).data());
         const contentFingerprint = outputFingerprint(feature, content);
         const sameFeature = outputRefs(project.uid, project.id).where('feature', '==', feature);
@@ -822,7 +841,7 @@ export function createGenerationStore(
         // Only durable proof of no dispatch can waive a shutdown attempt. Keep its
         // ordinal unique so stale claims, usage events and asset paths stay fenced.
         const preDispatchReleases = slot ? slot.preDispatchReleases ?? 0 : batch.transcriptionPreDispatchReleases ?? 0;
-        if (failure.code === 'worker_shutdown' && event?.providerStartedAt === null && resources.available && !slot?.lengthCorrectionStarted && preDispatchReleases < maxPreDispatchReleases) {
+        if (failure.code === 'worker_shutdown' && event?.providerStartedAt === null && resources.available && !correctionUnsaved(slot) && preDispatchReleases < maxPreDispatchReleases) {
           if (slot) slot.preDispatchReleases = preDispatchReleases + 1;
           else batch.transcriptionPreDispatchReleases = preDispatchReleases + 1;
           recordEvent(transaction, claim, now, 'interrupted', failure, failure.code);
@@ -832,7 +851,7 @@ export function createGenerationStore(
         }
         const chargedAttempt = claim.attempt - (slot ? slot.preDispatchReleases ?? 0 : batch.transcriptionPreDispatchReleases ?? 0);
         recordEvent(transaction, claim, now, 'failed', failure, failure.code);
-        if (failure.retryable && !slot?.lengthCorrectionStarted && (!batch.intent || batch.intent === 'import_transcription' && event?.providerStartedAt === null) && resources.available && chargedAttempt < maxAttempts && batch.deadline > now) {
+        if (failure.retryable && !correctionUnsaved(slot) && (!batch.intent || batch.intent === 'import_transcription' && event?.providerStartedAt === null) && resources.available && chargedAttempt < maxAttempts && batch.deadline > now) {
           transaction.set(jobRef, { ...job, availableAt: now + boundedBackoff(chargedAttempt), claimId: null, workerId: null });
           transaction.set(batchRef(project.uid, project.id), { errorCode: failure.code, updatedAt: now }, { merge: true });
           return true;
@@ -881,7 +900,7 @@ export function createGenerationStore(
                 return;
               }
               if (kind === 'generation') {
-                transaction.update(candidate.ref, { brand: FieldValue.delete(), controls: FieldValue.delete(), snapshotCleanupAt: null });
+                transaction.update(candidate.ref, { brand: FieldValue.delete(), controls: FieldValue.delete(), slots: ((value.slots ?? []) as Slot[]).map(({ plan: _plan, ...slot }) => slot), snapshotCleanupAt: null });
               } else {
                 transaction.delete(candidate.ref);
                 if (kind === 'outputs') {

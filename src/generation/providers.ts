@@ -120,6 +120,21 @@ export function textUsage(value: unknown): GenerationUsage {
     cacheReadTokens: quantity(usage?.inputTokenDetails?.cacheReadTokens), cacheWriteTokens: quantity(usage?.inputTokenDetails?.cacheWriteTokens),
   };
 }
+type TextCall = NonNullable<GenerationUsage['textCalls']>[number];
+type Iteration = { type?: string; model?: string | null; input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null };
+// After a server-side fallback, usage covers only the model that answered. Each declined attempt is an earlier usage.iterations entry, billed at its own model's prices, so it is recorded as its own call.
+function measuredCalls(call: Omit<TextCall, 'usage'>, measured: unknown): TextCall[] {
+  const iterations = (measured as { raw?: { iterations?: Iteration[] | null } } | null)?.raw?.iterations;
+  const declined = iterations?.some(item => item.type === 'fallback_message') ? iterations.filter(item => item.type === 'message' && item.model && item.model !== call.model) : [];
+  if (declined.length) workerEvent('provider.fallback_used', { from: declined[0].model!, to: call.model });
+  return [
+    ...declined.map(item => {
+      const noCache = item.input_tokens ?? 0, cacheRead = item.cache_read_input_tokens ?? 0, cacheWrite = item.cache_creation_input_tokens ?? 0;
+      return { ...call, model: item.model!, elapsedMilliseconds: 0, usage: textUsage({ inputTokens: noCache + cacheRead + cacheWrite, outputTokens: item.output_tokens, inputTokenDetails: { noCacheTokens: noCache, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite } }) };
+    }),
+    { ...call, usage: textUsage(measured) },
+  ];
+}
 function isTransientTransportError(error: unknown, signal: AbortSignal): boolean {
   const cause = (error as { cause?: unknown } | null)?.cause;
   const code = String((error as { code?: unknown } | null)?.code ?? (cause as { code?: unknown } | null)?.code ?? '');
@@ -281,14 +296,14 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
             tools: { code_execution: codeExecution },
             toolChoice: 'auto',
             output: lastTextObject(schema),
-            providerOptions: { anthropic: { structuredOutputMode: 'outputFormat', ...(knownModel ? { thinking: knownModel.thinking, effort: 'low' as const } : {}), ...skillContainer(skills, container) } },
+            providerOptions: { anthropic: { structuredOutputMode: 'outputFormat', fallbacks: 'default', ...(knownModel ? { thinking: knownModel.thinking, effort: 'low' as const } : {}), ...skillContainer(skills, container) } },
             maxOutputTokens: suggestedMomentLimits.maxOutputTokens,
             maxRetries: 0,
             abortSignal: signal,
           });
           model = result.response.modelId ?? config.textModel;
           container = containerId(result) ?? container;
-          calls.push({ purpose: retrying ? 'length_repair' : 'create', model, promptVersion: momentsPromptVersion + (retrying ? '+skill-retry-v1' : ''), elapsedMilliseconds: Math.max(0, now() - startedAt), usage: textUsage(result.usage) });
+          calls.push(...measuredCalls({ purpose: retrying ? 'length_repair' : 'create', model, promptVersion: momentsPromptVersion + (retrying ? '+skill-retry-v1' : ''), elapsedMilliseconds: Math.max(0, now() - startedAt) }, result.usage));
           usage = { ...sumUsage(calls), ...(container ? { containers: 1 } : {}) };
           label = readSkillLabel(skills, result) ?? label;
           // pause_turn: the server tool loop stopped early; send the turn back once to continue (Anthropic stop-reason guidance).
@@ -515,7 +530,7 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
         const startedAt = now();
         let recorded = false;
         const recordEdit = (measured: unknown, model: string) => {
-          calls.push({ purpose: 'edit', model, promptVersion: version + '+edit-v2', elapsedMilliseconds: Math.max(0, now() - startedAt), usage: textUsage(measured) });
+          calls.push(...measuredCalls({ purpose: 'edit', model, promptVersion: version + '+edit-v2', elapsedMilliseconds: Math.max(0, now() - startedAt) }, measured));
           recorded = true;
         };
         signal.throwIfAborted();
@@ -534,7 +549,7 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
           const editResult = await traceWorkerAwait('provider.anthropic-edit', () => generateText({
             model: anthropic(selectedModel), system: systemMessage, messages,
             tools: { code_execution: codeExecution }, toolChoice: 'auto', output: lastTextObject(editSchema),
-            providerOptions: { anthropic: { structuredOutputMode: 'outputFormat', ...(knownModel ? { thinking: knownModel.thinking, effort: knownModel.effort } : {}), ...skillContainer(skills, container) } },
+            providerOptions: { anthropic: { structuredOutputMode: 'outputFormat', fallbacks: 'default', ...(knownModel ? { thinking: knownModel.thinking, effort: knownModel.effort } : {}), ...skillContainer(skills, container) } },
             maxOutputTokens, maxRetries: 0, abortSignal: AbortSignal.any([signal, AbortSignal.timeout(remaining - editReserveMilliseconds)]),
           }), { slotId: slot.id }, false, stageWatchdog);
           recordEdit(editResult.usage, editResult.response.modelId ?? selectedModel);
@@ -567,7 +582,7 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
           signal.throwIfAborted();
           let result;
           const startedAt = now();
-          const record = (measured: unknown, model: string) => calls.push({ purpose: correcting ? 'length_repair' : 'create', model, promptVersion: callPromptVersion, elapsedMilliseconds: Math.max(0, now() - startedAt), usage: textUsage(measured) });
+          const record = (measured: unknown, model: string) => calls.push(...measuredCalls({ purpose: correcting ? 'length_repair' : 'create', model, promptVersion: callPromptVersion, elapsedMilliseconds: Math.max(0, now() - startedAt) }, measured));
           try {
             result = await traceWorkerAwait('provider.anthropic', () => generateText({
               model: anthropic(selectedModel),
@@ -578,7 +593,7 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
               toolChoice: 'auto',
               output: lastTextObject(schema),
               // The repair call reuses the first call's container instead of starting a new one.
-              providerOptions: { anthropic: { structuredOutputMode: 'outputFormat', ...(knownModel ? { thinking: knownModel.thinking, effort: knownModel.effort } : {}), ...skillContainer(skills, container) } },
+              providerOptions: { anthropic: { structuredOutputMode: 'outputFormat', fallbacks: 'default', ...(knownModel ? { thinking: knownModel.thinking, effort: knownModel.effort } : {}), ...skillContainer(skills, container) } },
               maxOutputTokens, maxRetries: 0, abortSignal: signal,
             }), { slotId: slot.id }, false, stageWatchdog);
           } catch (error) {

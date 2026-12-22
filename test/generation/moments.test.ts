@@ -110,19 +110,22 @@ test('extractMoments returns AttemptResult with usage, rates, and promptVersion 
     config: baseConfig,
     now: () => 1_700_000_000_000,
     audio: async () => { throw new Error('unused'); },
-    request: async () => Response.json({
-      id: 'msg-moments', type: 'message', role: 'assistant', model: responseModel,
-      content: [readsSkill, {
-        type: 'text',
-        text: JSON.stringify({
-          moments: [
-            { title: 'Why outreach fails', hook: 'No proof', payoff: 'Replies drop', summary: 'Sharp opening.', startSeconds: 12.5, endSeconds: 28 },
-          ],
-        }),
-      }],
-      stop_reason: 'end_turn', stop_sequence: null,
-      usage: { input_tokens: 1000, output_tokens: 200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
-    }),
+    request: async (_url, options) => {
+      assert.equal(JSON.parse(String(options!.body)).fallbacks, 'default');
+      return Response.json({
+        id: 'msg-moments', type: 'message', role: 'assistant', model: responseModel,
+        content: [readsSkill, {
+          type: 'text',
+          text: JSON.stringify({
+            moments: [
+              { title: 'Why outreach fails', hook: 'No proof', payoff: 'Replies drop', summary: 'Sharp opening.', startSeconds: 12.5, endSeconds: 28 },
+            ],
+          }),
+        }],
+        stop_reason: 'end_turn', stop_sequence: null,
+        usage: { input_tokens: 1000, output_tokens: 200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+      });
+    },
   });
   const extracted = await providers.extractMoments!(transcript, 120, new AbortController().signal);
   assert.ok(extracted);
