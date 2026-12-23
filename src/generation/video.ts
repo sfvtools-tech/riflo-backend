@@ -5,8 +5,9 @@ import { allowedSourceFormats, runMediaTool } from '../shared/media-tool.js';
 import { rethrowScratchMediaError, stageSourceScratch } from './audio.js';
 import { captionLayout, captionLimits, prepareCaptions, segmentFrameCount, type RenderSegment } from './captions.js';
 import { videoPath } from './asset-paths.js';
-import { readFile, stat, unlink } from 'node:fs/promises';
+import { mkdir, readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Readable } from 'node:stream';
 import { shortVideoLimits } from './config.js';
 import { shortVideoSettings } from './controls.js';
@@ -15,12 +16,23 @@ import { GenerationError, type GenerationClaim, type LegacyShortVideoContent, ty
 import { isPreconditionFailed } from '../storage/thread.js';
 import { safeWorkerCode, workerEvent } from '../worker-health.js';
 import { traceWorkerAwait, workerTrace } from '../worker-trace.js';
+import { resolveBrandFont } from '../brand/fonts.js';
+import { resolveCaptionColour, resolveGraphicsSurface } from '../brand/visual.js';
+import { fontMetrics } from './elements/font-metrics.js';
+import type { ElementsInput, ElementsRenderer, ElementsResult, ShortWord } from './elements/types.js';
 
 const waveformSampleRate = 8000;
 const edgeFadeSeconds = 1 / shortVideoLimits.framesPerSecond;
 const loudnormTarget = 'loudnorm=I=-14:TP=-1.0:LRA=11';
 // The grain after the vignette dithers its gradient, so the vignette's own (costly) dither is off.
 const finishFilters = 'eq=contrast=1.05:saturation=1.08,vignette=angle=PI/10:dither=0,noise=alls=2:allf=t+u';
+const elementsFonts = fileURLToPath(new URL('./elements/fonts/', import.meta.url));
+// ponytail: calibration-knob: design ~90 s, stills and two reviews ~100 s, render ~120 s. The upload (190 s watchdog)
+// keeps its reserve, and the stage is skipped below the minimum rather than failing the render.
+const elementsLimits = { maxMilliseconds: 420_000, minimumMilliseconds: 180_000, uploadReserveMilliseconds: 200_000 };
+
+export type VideoElements = { renderer: ElementsRenderer; design: (input: ElementsInput) => Promise<ElementsResult> };
+export type VideoRenderOptions = { deadline?: number; onUsage?: (calls: ElementsResult['usage']) => void };
 
 export type VideoStorage = { uploadFile: (path: string, localPath: string, signal: AbortSignal) => Promise<void>; remove: (path: string) => Promise<void> };
 
@@ -34,6 +46,48 @@ export type VideoTimeline = {
   captionPages: Array<{ startFrame: number; lines: string[]; keywords: Array<{ wordIndex: number; startFrame: number }> }>;
   audioSegments: Array<{ startFrame: number; endFrame: number; sourceStartSeconds: number }>;
 };
+
+/** Maps source-time words onto the short's clock; words that fell in cuts are dropped. */
+export function shortClockWords(words: Transcript['words'], segments: VideoTimeline['audioSegments'], fps: number): ShortWord[] {
+  return words.flatMap(word => {
+    const segment = segments.find(s => word.start >= s.sourceStartSeconds && word.start < s.sourceStartSeconds + (s.endFrame - s.startFrame) / fps);
+    if (!segment) return [];
+    const shift = segment.startFrame / fps - segment.sourceStartSeconds;
+    const end = Math.min(word.end, segment.sourceStartSeconds + (segment.endFrame - segment.startFrame) / fps);
+    return [{ text: word.text, start: word.start + shift, end: end + shift }];
+  });
+}
+
+/** Maps a source-frame face (fractions of the source) into the 1080x1920 output piece: base crop, punch crop, then scale-and-pad. */
+export function outputFace(face: { cx: number; cy: number; width: number; height: number }, source: { width: number; height: number }, cropX: number, punchX: number, punchY: number, pieceWidth: number, pieceHeight: number) {
+  const scale = Math.min(1080 / pieceWidth, 1920 / pieceHeight);
+  const padX = (1080 - pieceWidth * scale) / 2, padY = (1920 - pieceHeight * scale) / 2;
+  const left = Math.max(0, ((face.cx - face.width / 2) * source.width - cropX - punchX) * scale + padX);
+  const top = Math.max(0, ((face.cy - face.height / 2) * source.height - punchY) * scale + padY);
+  const right = Math.min(1080, ((face.cx + face.width / 2) * source.width - cropX - punchX) * scale + padX);
+  const bottom = Math.min(1920, ((face.cy + face.height / 2) * source.height - punchY) * scale + padY);
+  return right > left && bottom > top ? { x: Math.round(left), y: Math.round(top), width: Math.round(right - left), height: Math.round(bottom - top) } : null;
+}
+
+/** One entry per caption page on the short's clock, from its first cue's start to its last cue's end. */
+/** Adds each font's metrics; a font whose tables do not parse is dropped (onDrop), and no font left is an error. */
+export async function measuredFonts(fonts: Record<string, Omit<ElementsInput['fonts'][string], 'metrics'>>, onDrop: (error: unknown) => void): Promise<ElementsInput['fonts']> {
+  const measured = await Promise.all(Object.entries(fonts).map(async ([family, font]) => {
+    try { return [[family, { ...font, metrics: await fontMetrics(font.path) }] as const]; } catch (error) { onDrop(error); return []; }
+  }));
+  if (!measured.flat().length) throw new Error('No graphics font has readable metrics.');
+  return Object.fromEntries(measured.flat());
+}
+
+export function captionPages(cues: Array<{ startFrame: number; endFrame: number; lines: string[]; page: number }>, fps: number) {
+  const pages = new Map<number, { from: number; to: number; text: string }>();
+  for (const cue of cues) {
+    const page = pages.get(cue.page);
+    if (page) page.to = cue.endFrame / fps;
+    else pages.set(cue.page, { from: cue.startFrame / fps, to: cue.endFrame / fps, text: cue.lines.join(' ') });
+  }
+  return [...pages.values()];
+}
 
 export type ResolvedCutSegment = RenderSegment & {
   tailCrossfadeHeadroom: number;
@@ -254,13 +308,16 @@ function buildAudioGraph(
   return filters;
 }
 
-export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePath, onTimeline, decodedMediaLimits = decodedMediaLimitsFromEnvironment() }: {
+export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePath, onTimeline, elements, now = Date.now, decodedMediaLimits = decodedMediaLimitsFromEnvironment() }: {
   storage: VideoStorage; readSource: (path: string) => Readable | Promise<Readable>; ffmpegPath: string; ffprobePath: string;
   decodedMediaLimits?: Pick<DecodedMediaLimits, 'maxPixels'>;
   onTimeline?: (timeline: VideoTimeline) => void;
+  /** Optional motion-graphics stage; any failure in it ships the plain short. */
+  elements?: VideoElements;
+  now?: () => number;
 }) {
   const { maxPixels } = decodedMediaLimits;
-  return async (value: ShortVideoContent | LegacyShortVideoContent, claim: GenerationClaim, transcript: Transcript, signal: AbortSignal): Promise<OutputAsset[]> => {
+  return async (value: ShortVideoContent | LegacyShortVideoContent, claim: GenerationClaim, transcript: Transcript, signal: AbortSignal, options: VideoRenderOptions = {}): Promise<OutputAsset[]> => {
     const actualDurationSeconds = claim.project.source.durationSeconds!;
     const original = validateShortVideo(value, transcript, actualDurationSeconds, claim.batch?.controls).content;
     const trace = { projectId: claim.project.id, slotId: claim.slot?.id, attempt: claim.attempt };
@@ -385,6 +442,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
       const toSdr = ['arib-std-b67', 'smpte2084'].includes(framing.colorTransfer as string) ? ':out_transfer=bt709:out_primaries=bt709:out_color_matrix=bt709' : '';
       const stretches = punchSchedule({ ...plan, segments: original.segments }, { ...transcript, shots }, renderSegments, offsets, framing);
       const inputs = [...segmentInputs];
+      const pictureShots: ElementsInput['shots'] = [];
       if (captions) inputs.push('-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '0', '-i', captions.path);
       const videoFilters = renderSegments.flatMap((segment, index) => {
         const lead = inputLeads[index]! + offsets[index]! / fps;
@@ -406,13 +464,18 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
           const face = { ...anchor, cx: (anchor.cx * framing.width - localCrop.x) / localCrop.width };
           const level = stretches[index]!.find(p => range.start >= p.startFrame && range.start < p.endFrame)?.level ?? 1;
           let filter = `[part${id}]trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS,crop=${localCrop.width}:${localCrop.height}:${localCrop.x}:0`;
+          const tightWidth = localCrop.width / level, tightHeight = localCrop.height / level;
+          let x = 0, y = 0;
           if (level > 1) {
-            const tightWidth = localCrop.width / level, tightHeight = localCrop.height / level;
             const eyeY = face.found ? face.cy - face.height * 0.15 : face.cy;
-            const x = Math.max(0, Math.min(localCrop.width - tightWidth, face.cx * localCrop.width - tightWidth * (face.cx < 0.5 ? 0.56 : 0.44)));
-            const y = Math.max(0, Math.min(localCrop.height - tightHeight, eyeY * localCrop.height - 0.40 * tightHeight));
+            x = Math.max(0, Math.min(localCrop.width - tightWidth, face.cx * localCrop.width - tightWidth * (face.cx < 0.5 ? 0.56 : 0.44)));
+            y = Math.max(0, Math.min(localCrop.height - tightHeight, eyeY * localCrop.height - 0.40 * tightHeight));
             filter += `,crop=iw/${level.toFixed(8)}:ih/${level.toFixed(8)}:${x.toFixed(3)}:${y.toFixed(3)}`;
           }
+          // The graphics stage gets only faces the detector found in this shot, never the borrowed or fallback anchor.
+          const seen = (shots ? shot?.face : anchor.found) ? anchor : null;
+          const pictureFrame = videoFrames.slice(0, index).reduce((sum, count) => sum + count, 0);
+          pictureShots.push({ from: (pictureFrame + range.start) / fps, to: (pictureFrame + range.end) / fps, zoom: level, face: seen && outputFace(seen, framing, localCrop.x, x, y, tightWidth, tightHeight) });
           // Every static camera piece has identical dimensions and SAR.
           parts.push(`${filter},scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1[piece${id}]`);
         });
@@ -433,7 +496,8 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         filters.push(`[${renderSegments.length}:v]fps=${fps}[cap]`, `[scaled][cap]overlay=x=${captionLayout.x}:y=${captionLayout.y}:eof_action=pass:repeatlast=0[out]`);
       }
 
-      if (onTimeline) {
+      let timeline: VideoTimeline;
+      {
         let pictureFrame = 0, audioFrame = 0;
         const cuts: VideoTimeline['cuts'] = [];
         const visualEvents: VideoTimeline['visualEvents'] = [];
@@ -451,7 +515,8 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
           return { startFrame, endFrame: audioFrame, sourceStartSeconds: segment.startSeconds };
         });
         visualEvents.sort((a, b) => a.frame - b.frame);
-        onTimeline({ fps, durationFrames: audioFrame, firstFrame: 0, cuts, visualEvents, captionPages: captions?.pages ?? [], audioSegments });
+        timeline = { fps, durationFrames: audioFrame, firstFrame: 0, cuts, visualEvents, captionPages: captions?.pages ?? [], audioSegments };
+        onTimeline?.(timeline);
       }
 
       await traceWorkerAwait('video.encode', () => runMediaTool(ffmpegPath, [
@@ -461,15 +526,81 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-movflags', '+faststart', '-map_metadata', '-1', '-map_chapters', '-1', '-fs', String(shortVideoLimits.maxBytes), output,
       ], { signal, timeout: 180_000 }), trace, false, 190_000);
 
-      const { stdout } = await runMediaTool(ffprobePath, ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-show_entries', 'format=duration,format_name:stream=codec_type,codec_name,width,height', '-of', 'json', output], { signal, timeout: 30_000 });
-      const metadata = JSON.parse(stdout) as { format?: { duration?: string; format_name?: string }; streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number }> };
-      const durationSeconds = Number(metadata.format?.duration);
-      const size = (await stat(output)).size;
-      if (!Number.isFinite(durationSeconds) || Math.abs(durationSeconds - renderedDuration) > 0.15 || durationSeconds > shortVideoLimits.maxSeconds + 0.1 || size <= 0 || size >= shortVideoLimits.maxBytes || !metadata.format?.format_name?.split(',').includes('mp4') || !metadata.streams?.some((stream) => stream.codec_type === 'video' && stream.codec_name === 'h264' && stream.width === shortVideoLimits.width && stream.height === shortVideoLimits.height) || !metadata.streams.some((stream) => stream.codec_type === 'audio' && stream.codec_name === 'aac')) throw new Error('Rendered video did not meet its bounds.');
+      const measure = async (file: string, probeSignal: AbortSignal) => {
+        const { stdout } = await runMediaTool(ffprobePath, ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-show_entries', 'format=duration,format_name:stream=codec_type,codec_name,width,height', '-of', 'json', file], { signal: probeSignal, timeout: 30_000 });
+        const metadata = JSON.parse(stdout) as { format?: { duration?: string; format_name?: string }; streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number }> };
+        const durationSeconds = Number(metadata.format?.duration);
+        const size = (await stat(file)).size;
+        if (!Number.isFinite(durationSeconds) || Math.abs(durationSeconds - renderedDuration) > 0.15 || durationSeconds > shortVideoLimits.maxSeconds + 0.1 || size <= 0 || size >= shortVideoLimits.maxBytes || !metadata.format?.format_name?.split(',').includes('mp4') || !metadata.streams?.some((stream) => stream.codec_type === 'video' && stream.codec_name === 'h264' && stream.width === shortVideoLimits.width && stream.height === shortVideoLimits.height) || !metadata.streams.some((stream) => stream.codec_type === 'audio' && stream.codec_name === 'aac')) throw new Error('Rendered video did not meet its bounds.');
+        return { file, durationSeconds, size };
+      };
+      let shipped = await measure(output, signal);
+
+      if (elements) {
+        const budget = Math.min(elementsLimits.maxMilliseconds, (options.deadline ?? Infinity) - now() - elementsLimits.uploadReserveMilliseconds);
+        const elementsDirectory = join(directory, 'elements');
+        const skip = (code: string) => workerEvent('video.elements_skipped', { ...trace, code }, 'warn');
+        if (budget < elementsLimits.minimumMilliseconds) skip('elements_budget');
+        // The producer refuses media under dot-segment paths.
+        else if (elementsDirectory.split(/[\\/]/).some(part => part.startsWith('.'))) skip('elements_scratch_path');
+        else {
+          const stageSignal = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
+          try {
+            await mkdir(elementsDirectory);
+            const brand = claim.batch?.brand?.profile;
+            const brandFont = await resolveBrandFont(brand?.fonts?.[0], { bold: true, signal: stageSignal });
+            const brandName = brandFont.fontfile ? brandFont.font.split(',')[0]!.trim() : undefined;
+            const fonts = await measuredFonts({
+              'Noto Sans': { path: join(elementsFonts, 'NotoSans-Bold.ttf'), weight: 700, style: 'normal' },
+              'Barlow Condensed': { path: join(elementsFonts, 'BarlowCondensed-Bold.ttf'), weight: 700, style: 'normal' },
+              'Instrument Serif': { path: join(elementsFonts, 'InstrumentSerif-Italic.ttf'), weight: 400, style: 'italic' },
+              ...(brandName ? { [brandName]: { path: brandFont.fontfile!, weight: 700, style: 'normal' } } : {}),
+            }, error => workerEvent('video.elements_font_dropped', { ...trace, code: safeWorkerCode(error) }, 'warn'));
+            const brandFamily = brandName && Object.hasOwn(fonts, brandName) ? brandName : 'Noto Sans';
+            const { surface, muted } = resolveGraphicsSurface(brand);
+            const input: ElementsInput = {
+              shortPath: output,
+              durationSeconds: shipped.durationSeconds,
+              words: shortClockWords(transcript.words, timeline.audioSegments, fps),
+              shots: pictureShots,
+              ...(captions ? {
+                captionBox: { x: captionLayout.x, y: captionLayout.y, width: captionLayout.width, height: captionLayout.height },
+                captionPages: captionPages(captions.cues, fps),
+              } : {}),
+              brandVariables: {
+                '--brand-font': `"${brandFamily}", "Noto Sans"`,
+                '--brand-ink': '#ffffff',
+                '--brand-accent': resolveCaptionColour(brand),
+                '--brand-surface': surface,
+                '--brand-muted': muted,
+                '--brand-line': 'color-mix(in srgb, var(--brand-ink) 22%, transparent)',
+              },
+              fonts,
+              directory: elementsDirectory,
+              signal: stageSignal,
+            };
+            const designed = await traceWorkerAwait('video.elements-design', () => elements.design(input), trace, false, budget);
+            options.onUsage?.(designed.usage);
+            if (designed.composition) {
+              const graphics = join(elementsDirectory, 'graphics.mp4');
+              await traceWorkerAwait('video.elements-render', () => elements.renderer.render(designed.composition!, input, graphics), trace, false, budget);
+              shipped = await measure(graphics, stageSignal);
+            }
+            workerEvent('video.elements_applied', { ...trace, status: designed.composition?.mode ?? 'none' });
+          } catch (error) {
+            // Only design throws GenerationError with calls; render and measure failures are plain errors.
+            const calls = error instanceof GenerationError ? error.usage.textCalls : undefined;
+            if (calls?.length) options.onUsage?.(calls);
+            signal.throwIfAborted();
+            skip(stageSignal.aborted ? 'elements_timeout' : safeWorkerCode(error));
+          }
+        }
+      }
+      const { durationSeconds, size } = shipped;
       signal.throwIfAborted();
       const uploadPath = path;
       uploadStarted = true;
-      try { await traceWorkerAwait('video.upload', () => storage.uploadFile(uploadPath, output, signal), trace, false, 190_000); }
+      try { await traceWorkerAwait('video.upload', () => storage.uploadFile(uploadPath, shipped.file, signal), trace, false, 190_000); }
       catch (error) {
         // A rejected creation belongs to an earlier attempt and must survive cleanup.
         if (isPreconditionFailed(error)) uploadStarted = false;

@@ -7,11 +7,19 @@ import { isRetryableHttpStatus } from '../projects/source.js';
 import { GenerationError, unknownUsage, type GenerationProviders, type GenerationStore, type MomentsEventOutcome, type RateSnapshot, type GenerationUsage, type ShortVideoContent, type Transcript, type CarouselContent, type GenerationClaim, type OutputAsset, type ProviderRequest, type AttemptResult, type GenerationValue } from './service.js';
 import { validateCarousel, validateShortVideo } from './validation.js';
 
+export function addTextCalls(usage: GenerationUsage, calls: NonNullable<GenerationUsage['textCalls']>): GenerationUsage {
+  const total: GenerationUsage = { ...usage, textCalls: [...usage.textCalls ?? [], ...calls] };
+  for (const key of ['inputTokens', 'outputTokens', 'nonCachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens'] as const) {
+    total[key] = calls.reduce<number | null>((sum, call) => sum === null || call.usage[key] === null ? null : sum + call.usage[key]!, usage[key]);
+  }
+  return total;
+}
+
 export function createGenerationWorker({ store, providers, now = Date.now, workerId = createId(), leaseMilliseconds = 60_000, stageTimeoutMilliseconds = anthropicDefaults.stageTimeoutMilliseconds, renderTimeoutMilliseconds, renderCarousel, renderVideo, deleteAsset }: {
   store: GenerationStore; providers: GenerationProviders; now?: () => number; workerId?: string; leaseMilliseconds?: number; stageTimeoutMilliseconds?: number;
   renderTimeoutMilliseconds?: { carousels?: number; short_videos?: number };
   renderCarousel?: (plan: CarouselContent, claim: GenerationClaim, signal: AbortSignal) => Promise<OutputAsset[]>;
-  renderVideo?: (plan: ShortVideoContent, claim: GenerationClaim, transcript: Transcript, signal: AbortSignal) => Promise<OutputAsset[]>;
+  renderVideo?: (plan: ShortVideoContent, claim: GenerationClaim, transcript: Transcript, signal: AbortSignal, options: { deadline: number; onUsage: (calls: NonNullable<GenerationUsage['textCalls']>) => void }) => Promise<OutputAsset[]>;
   deleteAsset?: (path: string) => Promise<void>;
 }) {
     async function runClaim(claim: GenerationClaim, shutdown?: AbortSignal, localSource?: string) {
@@ -176,7 +184,9 @@ export function createGenerationWorker({ store, providers, now = Date.now, worke
               rendered = await traceWorkerAwait('generation.render-carousel', () => renderCarousel(result!.value as CarouselContent, claim, controller.signal), trace, false, renderWatchdog);
             } else {
               if (!renderVideo) throw new GenerationError(503, 'video_not_configured', 'Video rendering is not configured.');
-              rendered = await traceWorkerAwait('generation.render-video', () => renderVideo(result!.value as ShortVideoContent, claim, transcript, controller.signal), trace, false, renderWatchdog);
+              // Graphics calls bill on this attempt: fold them into the usage that both success and failure save.
+              const onUsage = (calls: NonNullable<GenerationUsage['textCalls']>) => { result!.usage = addTextCalls(result!.usage, calls); };
+              rendered = await traceWorkerAwait('generation.render-video', () => renderVideo(result!.value as ShortVideoContent, claim, transcript, controller.signal, { deadline: effectiveDeadline(), onUsage }), trace, false, renderWatchdog);
             }
             result.assets = rendered;
           }

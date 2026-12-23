@@ -4,6 +4,7 @@ import { verifyVideoProbe } from './projects/adapters.js';
 import { cleanupAbandonedSources } from './projects/source.js';
 import { readGenerationConfig } from './generation/config.js';
 import { verifyAudioExtractor } from './generation/audio.js';
+import { runMediaTool } from './shared/media-tool.js';
 import { runWorkerPass } from './worker-pass.js';
 import { runWorkerLoop } from './worker-loop.js';
 import { runWorkerStep } from './worker-step.js';
@@ -25,6 +26,9 @@ const youtubeConfig = readYouTubeConfig(process.env);
 if (youtubeConfig) await verifyYouTubeTools(youtubeConfig);
 const generationConfig = readGenerationConfig(process.env);
 if (generationConfig) await verifyAudioExtractor(generationConfig.ffmpegPath);
+// Starting the binary loads its shared libraries, so a host missing one fails here instead of after a paid design call.
+if (generationConfig?.elements) await runMediaTool(generationConfig.elements.headlessShellPath, ['--version'], { timeout: 10_000 })
+  .catch(() => { throw new Error('PRODUCER_HEADLESS_SHELL_PATH must point to a working chrome-headless-shell.'); });
 if (generationConfig) await verifyPinnedSkills(generationConfig.anthropicKey);
 const worker = createFirebaseIntakeWorker(projectId, driveConfig, bucket, probePath, youtubeConfig, process.env.FFMPEG_PATH?.trim(), generationConfig);
 const generation = generationConfig ? createFirebaseGenerationWorker(projectId, generationConfig, bucket, probePath) : undefined;

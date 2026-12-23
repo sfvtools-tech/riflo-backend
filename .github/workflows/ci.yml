@@ -33,6 +33,7 @@ jobs:
       FFMPEG_PATH: /usr/local/bin/ffmpeg
       FFPROBE_PATH: /usr/local/bin/ffprobe
       YT_DLP_PATH: /opt/riflo-tools/bin/yt-dlp
+      PRODUCER_HEADLESS_SHELL_PATH: /opt/chrome-headless-shell/158.0.8127.107/chrome-headless-shell-linux64/chrome-headless-shell
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

@@ -1,8 +1,11 @@
+import { accessSync, constants } from 'node:fs';
 import { isAbsolute } from 'node:path';
 
 export type GenerationConfig = {
   anthropicKey: string; deepgramKey: string; ffmpegPath: string; textModel: string; videoModel: string; newsletterModel: string; transcriptionModel: string;
   transcriptionLanguage: string; maxOutputTokens: number; longFormMaxOutputTokens?: number; stageTimeoutMilliseconds: number; videoRenderTimeoutMilliseconds?: number;
+  /** Set when GENERATION_SHORT_VIDEO_ELEMENTS=1: the optional motion-graphics stage for short videos. */
+  elements?: { headlessShellPath: string };
   videoRates: GenerationConfig['rates'];
   newsletterRates: GenerationConfig['rates'];
   rates: {
@@ -60,7 +63,16 @@ export function readGenerationConfig(env: NodeJS.ProcessEnv): GenerationConfig |
   const longFormMaxOutputTokens = integer(env.GENERATION_LONG_FORM_MAX_OUTPUT_TOKENS, anthropicDefaults.longFormMaxTokens, 'GENERATION_LONG_FORM_MAX_OUTPUT_TOKENS', anthropicDefaults.maxTokensLimit)!;
   if (longFormMaxOutputTokens < 256 || maxOutputTokens < 256 || stageTimeoutMilliseconds < 1000 || videoRenderTimeoutMilliseconds < 1000) throw new Error('Generation token and timeout bounds are too small.');
   const rates = modelRates(env, textModel, 'ANTHROPIC_');
+  let elements: GenerationConfig['elements'];
+  if (env.GENERATION_SHORT_VIDEO_ELEMENTS?.trim() === '1') {
+    const headlessShellPath = env.PRODUCER_HEADLESS_SHELL_PATH?.trim();
+    if (!headlessShellPath || !isAbsolute(headlessShellPath)) throw new Error('GENERATION_SHORT_VIDEO_ELEMENTS=1 requires an absolute PRODUCER_HEADLESS_SHELL_PATH.');
+    try { accessSync(headlessShellPath, constants.X_OK); }
+    catch { throw new Error('PRODUCER_HEADLESS_SHELL_PATH is not an executable file.'); }
+    elements = { headlessShellPath };
+  }
   return {
+    ...(elements ? { elements } : {}),
     anthropicKey, deepgramKey, ffmpegPath,
     textModel, videoModel, newsletterModel, transcriptionModel, transcriptionLanguage, maxOutputTokens, stageTimeoutMilliseconds, videoRenderTimeoutMilliseconds,
     longFormMaxOutputTokens,
@@ -79,7 +91,8 @@ export const anthropicDefaults = {
   maxTokensLimit: 16_384,
   stageTimeoutMilliseconds: 180_000,
   carouselRenderTimeoutMilliseconds: 180_000,
-  videoRenderTimeoutMilliseconds: 600_000,
+  // Baseline render (~10 min worst case) plus the optional graphics stage, which is skipped when time runs short.
+  videoRenderTimeoutMilliseconds: 900_000,
   stageTimeoutSlackMilliseconds: 10_000,
 } as const;
 

@@ -21,6 +21,8 @@ Options:
 - `--videos 03,07` runs only names equal to or starting with `03-`, `07-`.
 - `--settings captions=off,editing=continuous` (also `duration=30`) changes the short_videos controls. Without it the app's defaults apply (captions on, editing auto, duration auto).
 
+- `GENERATION_SHORT_VIDEO_ELEMENTS=1` with `PRODUCER_HEADLESS_SHELL_PATH` set adds the graphics stage after the render, built the same way as the worker. Results go to a run folder ending in the graphics prompt version (`+elements-v1`), so a version bump runs fresh, and the graphics Claude calls are folded into the generate usage and cost (`usage.json` lists them under `textCalls`).
+
 Videos run one at a time with no retries. A video that already succeeded in the run folder is skipped and a failed one runs again, so an interrupted run can be resumed; delete a video's folder to rerun a success.
 
 ## Outputs
