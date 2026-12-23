@@ -67,3 +67,12 @@ export function resolveCarouselTheme(
   const accent = palette.accent && contrastRatio(palette.accent, background) >= 4.5 ? palette.accent : title;
   return { background, title, body, accent };
 }
+
+// Graphics panels carry white ink, so a brand colour becomes the surface only when white reads on it.
+export function resolveGraphicsSurface(brand?: BrandProfile): { surface: string; muted: string } {
+  const palette = resolveBrandPalette(brand?.colours);
+  const surface = palette.primary && contrastRatio('#ffffff', palette.primary) >= 4.5 ? palette.primary : defaultCarouselThemes.dark.background;
+  const grey = contrastRatio(defaultCarouselThemes.dark.body, surface) >= 4.5 ? defaultCarouselThemes.dark.body : '#ffffff';
+  const muted = palette.secondary && contrastRatio(palette.secondary, surface) >= 4.5 ? palette.secondary : grey;
+  return { surface, muted };
+}
