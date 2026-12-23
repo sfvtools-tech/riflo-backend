@@ -38,6 +38,8 @@ export type ElementsRenderer = {
   stills: (composition: Composition, input: ElementsInput, times: number[]) => Promise<string[]>;
   /** Cheap problems found without a model (seek-unsafe code, remote URLs, forbidden characters, timing outside the short). */
   check: (composition: Composition, input: ElementsInput) => string[];
+  /** Layout advice for an overlay page, from frames sampled over the short: near-solid graphics on the speaker's face or on the captions. Full-frame pages get none. */
+  measure: (composition: Composition, input: ElementsInput) => Promise<string[]>;
   /** Final 1080x1920 H.264 + the short's audio, written to outputPath. */
   render: (composition: Composition, input: ElementsInput, outputPath: string) => Promise<void>;
 };

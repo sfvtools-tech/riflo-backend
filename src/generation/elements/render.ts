@@ -5,9 +5,10 @@ import type { AddressInfo } from 'node:net';
 import { basename, join } from 'node:path';
 import { collectFontFamilyCustomProperties, GENERIC_FAMILIES, iterateFontFamilyDeclarations, normalizeSystemFontPrimaryFamilies, resolveFontFamilyDeclarationFamilies } from '@hyperframes/core/fonts/embed';
 import type { RenderConfigInput } from '@hyperframes/producer';
+import sharp from 'sharp';
 import { runMediaTool } from '../../shared/media-tool.js';
 import { shortVideoLimits } from '../config.js';
-import type { Composition, ElementsInput, ElementsRenderer } from './types.js';
+import type { Box, Composition, ElementsInput, ElementsRenderer } from './types.js';
 
 const fps = shortVideoLimits.framesPerSecond;
 const gsapPath = createRequire(import.meta.url).resolve('gsap/dist/gsap.min.js');
@@ -20,6 +21,32 @@ const startDenyAllProxy = () => denyAllProxy ??= new Promise(resolve => {
   server.on('connect', (_request, socket) => socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'));
   server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)).unref();
 });
+
+// Layout measurement: frames sampled per second. Only near-solid pixels count, so a deliberate translucent dim (62% black) never covers anything.
+const measureFps = 4, minSpanSeconds = 0.5, solidAlpha = 217;
+const maxFaceCover = 0.25, maxCaptionCover = 0.1;
+
+/** Share of a box whose overlay pixels are near-solid; overlay is raw 1080-wide RGBA. */
+function cover(overlay: Buffer, box: Box) {
+  const x0 = Math.max(0, Math.round(box.x)), y0 = Math.max(0, Math.round(box.y));
+  const x1 = Math.min(1080, Math.round(box.x + box.width)), y1 = Math.min(1920, Math.round(box.y + box.height));
+  let covered = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (overlay[(y * 1080 + x) * 4 + 3]! >= solidAlpha) covered++;
+  return x1 > x0 && y1 > y0 ? covered / ((x1 - x0) * (y1 - y0)) : 0;
+}
+
+/** Runs of flagged frames at least minSpanSeconds long, as "from-to s: message". */
+function spans(flags: Array<number | false>, duration: number, message: (worst: number) => string) {
+  const found: string[] = [];
+  for (let start = 0; start < flags.length; start++) {
+    if (flags[start] === false) continue;
+    let end = start, worst = 0;
+    while (end < flags.length && flags[end] !== false) worst = Math.max(worst, flags[end++] as number);
+    if ((end - start) / measureFps >= minSpanSeconds) found.push(`${(start / measureFps).toFixed(1)}-${Math.min(end / measureFps, duration).toFixed(1)}s: ${message(worst)}`);
+    start = end;
+  }
+  return found;
+}
 
 const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:">`;
 
@@ -146,6 +173,28 @@ export function createElementsRenderer({ ffmpegPath, ffprobePath, headlessShellP
 
   return {
     check,
+
+    async measure(composition, input) {
+      // ponytail: full-frame pages move the video, so the short's face and caption boxes do not apply there.
+      if (composition.mode !== 'overlay') return [];
+      const dir = await prepareChecked(composition, input);
+      const frames = join(dir, 'measure');
+      await run(input, dir, frames, 'png-sequence', { fps: { num: measureFps, den: 1 } });
+      const face: Array<number | false> = [], captions: Array<number | false> = [];
+      for (const [index, name] of (await readdir(frames)).filter(name => name.endsWith('.png')).sort().entries()) {
+        const time = index / measureFps;
+        const overlay = await sharp(join(frames, name)).ensureAlpha().raw().toBuffer();
+        const box = input.shots.find(shot => time >= shot.from && time < shot.to)?.face;
+        const onFace = box ? cover(overlay, box) : 0;
+        face.push(onFace > maxFaceCover && onFace);
+        const captionShown = input.captionBox && input.captionPages?.some(page => time >= page.from && time < page.to);
+        captions.push(captionShown && cover(overlay, input.captionBox!) > maxCaptionCover ? 1 : false);
+      }
+      return [
+        ...spans(face, input.durationSeconds, worst => `graphics cover ${Math.round(worst * 100)}% of the speaker's face; move or shrink them off the face`),
+        ...spans(captions, input.durationSeconds, () => 'graphics overlap the captions; move them clear of the caption area'),
+      ];
+    },
 
     async stills(composition, input, times) {
       const dir = await prepareChecked(composition, input);

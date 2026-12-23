@@ -43,7 +43,7 @@ const uploaded = Object.fromEntries(graphicsSkills.map((name, index) => [name, {
 const httpError = (statusCode?: number) => new APICallError({ message: 'failed', url: 'https://api', requestBodyValues: {}, statusCode, isRetryable: false });
 
 /** Each reply is a list of tool calls (one model step) or the final answer. */
-async function setup(replies: unknown[], problems: (composition: Composition) => string[] = () => [], beforeStills?: (signal: AbortSignal) => Promise<void>, skills: typeof uploaded = uploaded) {
+async function setup(replies: unknown[], problems: (composition: Composition) => string[] = () => [], beforeStills?: (signal: AbortSignal) => Promise<void>, skills: typeof uploaded = uploaded, measure: ElementsRenderer['measure'] = async () => []) {
   const directory = await mkdtemp(join(tmpdir(), 'elements-design-'));
   const ffmpeg = join(directory, 'ffmpeg');
   await writeFile(ffmpeg, `#!/bin/sh\necho run >> '${directory}/ffmpeg.log'\nfor a; do case "$a" in *.jpg) printf jpg > "$a";; esac; done\n`);
@@ -57,6 +57,7 @@ async function setup(replies: unknown[], problems: (composition: Composition) =>
       return Promise.all(times.map(async (time, index) => { const path = join(directory, `still-${stills.length}-${index}.png`); await writeFile(path, `png ${time}`); return path; }));
     },
     render: async () => { throw new Error('not used'); },
+    measure,
   };
   const controller = new AbortController();
   let next = 0;
@@ -188,6 +189,23 @@ test('a page change never looked at gets one repair turn, unless every look is u
     assert.equal(spent.model.doStreamCalls.length, 7, 'no repair turn once every look is used');
     assert.ok(!JSON.stringify(toolResults(spent.model.doStreamCalls[6]).at(-1)!.output).includes('looks left'));
   } finally { await spent.cleanup(); }
+});
+
+test('layout advice gets one repair turn and never costs a page that already passes', async () => {
+  const advice = async () => ['1.0-2.0s: graphics cover 40% of the speaker\'s face; move or shrink them off the face'];
+  const fixed = await setup([[write()], [look([1])], plan(), plan()], undefined, undefined, uploaded, advice);
+  try {
+    assert.equal((await fixed.run()).composition?.html, html);
+    const last = JSON.stringify((fixed.model.doStreamCalls[3].prompt as Prompt).at(-1)!.content);
+    assert.ok(last.includes('cover 40%') && last.includes('Fix what is real'));
+  } finally { await fixed.cleanup(); }
+  const failed = await setup([[write()], [look([1])], plan(), new Error('down')], undefined, undefined, uploaded, advice);
+  try { assert.equal((await failed.run()).composition?.html, html, 'a failed advice repair ships the page as it was'); } finally { await failed.cleanup(); }
+  const broken = await setup([[write()], [look([1])], plan()], undefined, undefined, uploaded, async () => { throw new Error('render failed'); });
+  try {
+    assert.equal((await broken.run()).composition?.html, html, 'a measure error is no advice');
+    assert.equal(broken.model.doStreamCalls.length, 3);
+  } finally { await broken.cleanup(); }
 });
 
 test('edit_page needs a page and edits that apply', async () => {

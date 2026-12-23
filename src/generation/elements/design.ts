@@ -249,12 +249,23 @@ export async function designElements(input: ElementsInput, deps: {
     let plan = designed.plan;
     if (plan && !plan.elements.length) return { composition: null, usage: calls };
     const problems = !plan ? ['no plan returned: all steps were used'] : !page ? ['no page written: the plan has elements but write_page was never called'] : deps.renderer.check({ ...page, plan }, input);
-    if (!problems.length && unlooked && looks < maxLooks) problems.push('the last changes to the page were never looked at: look at the moments they changed and fix what you see');
+    // A page that already passes its checks only gets advice; if the repair for advice fails, that page ships.
+    const shippable = problems.length ? null : { page: page!, plan: plan! };
+    if (shippable) {
+      if (unlooked && looks < maxLooks) problems.push('the last changes to the page were never looked at: look at the moments they changed and fix what you see');
+      problems.push(...await deps.renderer.measure({ ...shippable.page, plan: shippable.plan }, input).catch(() => { input.signal.throwIfAborted(); return []; }));
+    }
     if (problems.length) {
-      const repair: ModelMessage = { role: 'user', content: `${tagged('renderer_problems', problems)}\nThe current page and plan cannot ship. Fix them with the tools, then return the plan again.` };
-      plan = (await run(system, [first, ...designed.messages, repair], repairSteps, 'edit', `${elementsPromptVersion}+repair`)).plan;
-      if (!plan) throw new GenerationError(502, 'elements_invalid_output', `The graphics repair used all ${repairSteps} steps without a final answer.`);
-      if (!plan.elements.length) return { composition: null, usage: calls };
+      const repair: ModelMessage = { role: 'user', content: `${tagged('renderer_problems', problems)}\n${shippable ? 'Fix what is real' : 'The current page and plan cannot ship. Fix them'} with the tools, then return the plan again.` };
+      try {
+        plan = (await run(system, [first, ...designed.messages, repair], repairSteps, 'edit', `${elementsPromptVersion}+repair`)).plan;
+        if (!plan) throw new GenerationError(502, 'elements_invalid_output', `The graphics repair used all ${repairSteps} steps without a final answer.`);
+        if (!plan.elements.length) return { composition: null, usage: calls };
+        if (shippable && (!page || deps.renderer.check({ ...page, plan }, input).length)) throw new Error('repair broke the page');
+      } catch (error) {
+        if (!shippable || input.signal.aborted) throw error;
+        ({ page, plan } = shippable);
+      }
     }
     if (!page || !plan) throw new GenerationError(502, 'elements_invalid_output', 'The graphics plan has elements but no page.');
     const composition: Composition = { ...page, plan };

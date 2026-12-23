@@ -153,6 +153,26 @@ test('stills and final render for both modes', { skip: !shell, timeout: 300_000 
   }
 });
 
+test('measure flags solid graphics on the face and the captions, not a translucent dim', { skip: !shell, timeout: 300_000 }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'elements-measure-'));
+  try {
+    const short = join(directory, 'short.mp4');
+    execFileSync(ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=gray:s=1080x1920:r=30:d=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', short]);
+    // The tag sits at 100,300 and is fully shown from 0.9 s.
+    const tag = { x: 100, y: 300, width: 300, height: 150 }, clear = { x: 100, y: 1500, width: 300, height: 150 };
+    const measure = (html: string, box: typeof tag) => renderer.measure(composition('overlay', html), { ...input(directory, short), shots: [{ from: 0, to: 2, zoom: 1, face: box }], captionBox: box, captionPages: [{ from: 0, to: 2, text: 'hi' }] });
+    const placed = await measure(page('overlay'), tag);
+    assert.equal(placed.length, 2, placed.join('\n'));
+    assert.match(placed[0]!, /^\d\.\d-2\.0s: graphics cover 100% of the speaker's face/);
+    assert.match(placed[1]!, /graphics overlap the captions/);
+    assert.deepEqual(await measure(page('overlay'), clear), []);
+    assert.deepEqual(await measure(page('overlay').replace('background:#fff', 'background:rgba(0,0,0,.62)').replace('color:#000', 'color:transparent'), tag), []);
+    assert.deepEqual(await renderer.measure(composition('full-frame'), input(directory, short)), []);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('the producer runs behind the refusing proxy, so a remote asset never leaves the machine', { skip: !shell, timeout: 120_000 }, async () => {
   const directory = mkdtempSync(join(tmpdir(), 'elements-network-'));
   const ports: number[] = [];

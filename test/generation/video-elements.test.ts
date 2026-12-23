@@ -126,7 +126,7 @@ test('graphics stage ships its render when it passes and the plain short on any 
     const run = async (design: VideoElements['design'], render: VideoElements['renderer']['render'], deadline = Date.now() + 900_000, controller = new AbortController()) => {
       let uploaded = '';
       usage.length = 0;
-      const renderer = { stills: async () => [], check: () => [], render };
+      const renderer = { stills: async () => [], check: () => [], render, measure: async () => [] };
       const assets = await createVideoRenderer({
         ffmpegPath: process.env.FFMPEG_PATH!, ffprobePath: process.env.FFPROBE_PATH!, readSource: () => createReadStream(source),
         storage: { uploadFile: async (_path, local) => { uploaded = local; }, remove: async () => {} },
