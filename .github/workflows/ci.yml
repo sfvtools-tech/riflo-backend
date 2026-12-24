@@ -56,6 +56,8 @@ jobs:
           sudo env PYTHON_BIN="$(command -v python3)" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" bash deploy/cloud/install-media-tools.sh
           npm install --global firebase-tools@15.34.2
       - run: npm ci
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip # CPU only: no CUDA download
       - run: npm run typecheck
       # The emulator JARs are downloaded on first start; keep them between runs.
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -82,7 +84,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           npm prune --omit=dev
-          node --input-type=module -e 'import sharp from "sharp"; await sharp({create:{width:1,height:1,channels:4,background:"white"}}).png().toBuffer()'
+          bash deploy/prune-runtime.sh
           printf '%s\n' "$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" > RELEASE
           mkdir -p artifact
           tar -czf artifact/release.tar.gz dist node_modules package.json package-lock.json RELEASE

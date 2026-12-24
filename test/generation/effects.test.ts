@@ -40,14 +40,21 @@ test('sentence timing and shot visibility override requested punches', () => {
   words[2]!.text = 'end.'; words[5]!.text = 'word'; words[8]!.text = 'word'; words[11]!.end = 14;
   assert.deepEqual(run([{ start: 0, end: 14, face }]), [], 'Sentences longer than nine seconds never end a punch mid-sentence');
 });
-test('pinned picojs-compatible cascade loads unchanged and rejects a blank frame', async () => {
+test('pinned YuNet model finds the fixture face and nothing on a blank frame', async () => {
   const { readFile } = await import('node:fs/promises');
   const { createHash } = await import('node:crypto');
-  const { unpackCascade, detect } = await import('../../src/generation/face/pico.js');
-  const bytes = await readFile(new URL('../../src/generation/face/facefinder', import.meta.url));
-  assert.equal(bytes.length, 239632);
-  assert.equal(createHash('sha256').update(bytes).digest('hex'), 'd8014993e7298c7b1865d1f8b855d6dbf4ec5c808bf879e2091ab6837abf90cd');
-  assert.deepEqual(detect(new Uint8Array(160 * 160), 160, 160, unpackCascade(bytes)), []);
+  const { default: sharp } = await import('sharp');
+  const { detect } = await import('../../src/generation/face/yunet.js');
+  const { bestFace } = await import('../../src/generation/face.js');
+  const bytes = await readFile(new URL('../../src/generation/face/yunet.onnx', import.meta.url));
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), 'ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0');
+  const rgb = await sharp(new URL('./fixtures/speaker.png', import.meta.url).pathname).removeAlpha().raw().toBuffer();
+  for (let p = 0; p < rgb.length; p += 3) [rgb[p], rgb[p + 2]] = [rgb[p + 2]!, rgb[p]!];
+  const faces = await detect(rgb, 180, 320);
+  assert.equal(faces.length, 1);
+  const face = bestFace(faces, 180, 320)!;
+  assert.ok(Math.abs(face.cx - 0.51) < 0.03 && Math.abs(face.cy - 0.44) < 0.03 && face.width > 0.25 && face.width < 0.36, JSON.stringify(face));
+  assert.deepEqual(await detect(new Uint8Array(160 * 160 * 3), 160, 160), []);
 });
 test('visual payload covers only selected words and follows midpoint visibility', async () => {
   const { buildVisualRanges, buildShortVideoEdit } = await import('../../src/generation/prompts/short-video.js');
@@ -93,16 +100,24 @@ test('keyframes merge speaker shots and reject a non-face card; failures are opt
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test('face ranking rejects weak detections, favors score times size, and merges median anchors', async () => {
-  const { bestFace, merge } = await import('../../src/generation/face.js');
-  assert.deepEqual(bestFace([[0, 80, 12, 20], [0, 50, 40, 8], [0, 0, 100, 4]]), [0, 50, 40, 8]);
+test('face ranking keeps confident faces by size, clamps to the frame, and merges one person per shot', async () => {
+  const { bestFace, merge, medianFace } = await import('../../src/generation/face.js');
+  const det = (x: number, y: number, width: number, height: number, score: number) => ({ x, y, width, height, score });
+  assert.deepEqual(bestFace([det(80, 0, 12, 12, 0.95), det(50, 10, 40, 40, 0.85), det(0, 0, 100, 100, 0.7)], 100, 200), { cx: 0.7, cy: 0.15, width: 0.4, height: 0.2 });
+  assert.equal(bestFace([det(0, 0, 100, 100, 0.7)], 100, 100), null);
+  assert.deepEqual(bestFace([det(-80, 100, 120, 220, 0.9)], 100, 200), { cx: 0, cy: 1, width: 1, height: 1 }, 'Edge faces stay inside [0, 1]');
+  const side = (cx: number) => ({ cx, cy: 0.4, width: 0.1, height: 0.1 });
+  assert.equal(medianFace([0.2, 0.6, 0.21, 0.61, 0.62, 0.22, 0.63, 0.64].map(side)).cx, 0.62, 'Two people: one person, not the gap between them');
   const frames = [0.45, 0.50, 0.51, 0.49].map((cx, time) => ({ time, thumb: [], face: { cx, cy: 0.4, width: 0.3, height: 0.2 } }));
   assert.deepEqual(merge(frames, 4), [{ start: 0, end: 4, face: { cx: 0.495, cy: 0.4, width: 0.3, height: 0.2 } }]);
+  const flips = [0.6, 0.2, 0.6, 0.6, 0.2].map((cx, time) => ({ time, thumb: [], pair: true, face: side(cx) }));
+  assert.deepEqual(merge(flips, 5), [{ start: 0, end: 5, face: side(0.6) }], 'Two people trading largest face stay one shot');
+  assert.equal(merge(flips.map(({ pair, ...f }) => f), 5).length, 4, 'One person moving still starts new shots');
 });
 test('face tightness uses face width relative to the portrait crop, not the source', () => {
   const run = (width: number) => punchSchedule(plan, { ...transcript, shots: [{ start: 0, end: 80, face: { cx: 0.5, cy: 0.4, width, height: 0.2 } }] }, plan.segments, [0, 0], { width: 3840, height: 2160 })[0]!;
-  assert.equal(run(0.18).length, 2);
-  assert.deepEqual(run(0.20), []);
+  assert.equal(run(0.14).length, 2);
+  assert.deepEqual(run(0.15), []);
 });
 test('visual ranges retain adjacent speaker shot boundaries', async () => {
   const { buildVisualRanges } = await import('../../src/generation/prompts/short-video.js');

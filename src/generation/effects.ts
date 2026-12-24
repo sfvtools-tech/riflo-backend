@@ -7,8 +7,8 @@ export type Punch = { startFrame: number; endFrame: number; level: number };
 type SourceFraming = { width: number; height: number; face?: Face };
 function punchLevel(source: SourceFraming, face?: NonNullable<Transcript['shots']>[number]['face']) {
   const framing = faceCrop(source.width, source.height, { ...(face ?? source.face ?? { cx: 0.5, cy: 0.4, width: 0, height: 0 }), found: true });
-  // ponytail: calibration-knob: 0.6 face/crop width avoids cheek clipping; tune with portrait samples.
-  if (face && face.width * source.width / framing.width > 0.6) return 0;
+  // ponytail: calibration-knob: 0.45 face/crop width avoids cheek clipping (was 0.6 on pico boxes, which are 1.33x wider than YuNet's); tune with portrait samples.
+  if (face && face.width * source.width / framing.width > 0.45) return 0;
   // ponytail: calibration-knob: at most 2x total upscale, so 1080p landscape (1.78x base crop) punches about 1.12x;
   // under 1.1x extra the punch is not visible, so 720p landscape gets none.
   const level = Math.min(shortVideoLimits.punchInScale, 2 / Math.max(1080 / framing.width, 1920 / framing.height));
