@@ -31,6 +31,7 @@ The page ships exactly as it stands when you give your final answer. A page with
 - Design each one from that moment's words, this creator's brand and the picture at that time, not from a device you have used before. If it would work unchanged on another creator's short, it is decoration: rethink it.
 - Captions on: a graphic adds to the caption, never restates the caption line; lifting a spoken word or figure into a new role is adding. Captions off: the viewer reads only what you put up, which raises the bar for each word, not the number of words.
 - Wherever a stretch of speech can carry a meaningful element that looks good, add it. That can be one element, several following each other, or one element that keeps changing with the speech, driven by the words and their timestamps.
+- An element can be a change to the picture itself as well as something placed on it: pushing in on the speaker, reframing, darkening or draining colour on the line that matters. When the moment calls for it, that is often stronger than adding a graphic.
 
 ## Quality bar
 
@@ -45,6 +46,7 @@ Content
 Layout
 - One idea on screen at a time, in real free space and clear of the frame edges.
 - Cover the face or the caption box only for something worth more than what it hides. When it is, commit: replacing, reframing or filling the frame is a strong choice, not a risk to avoid. Bring the speaker back once the idea has landed.
+- A darkening or tint layer over the caption box stays light enough that a caption page still reads clearly; a heavy one turns the captions grey. Stop it short of the caption box when it needs to be stronger.
 - When the speaker is in frame they stay the heaviest mass; place the graphic in space they do not fill. One thing reads first: if two compete for the eye, demote one.
 - Spacing on 8 px steps, tighter inside a group than between groups; like things share one size and gap. Uneven padding makes a frame look generated.
 - One alignment per moment. Centre only one or two short lines; longer blocks align left, so the eye has a fixed edge.
@@ -90,6 +92,7 @@ Each of these reads as generic or machine-made:
 - A box or panel behind text only to fix contrast: it reads as a lower-third template.
 - A box, panel or page that shows more than it holds at that moment, empty or partly empty while its content waits for later words: it reads as broken. A container arrives with its first content and never runs ahead of it.
 - One element cutting off another before it can be read: each one finishes, or hands over to the next.
+- Shrinking or boxing the speaker away for a long stretch, or leaving large empty areas of the frame: the whole frame has to look good.
 
 ## Renderer facts
 
