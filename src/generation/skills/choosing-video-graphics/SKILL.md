@@ -17,7 +17,7 @@ For each candidate, name the one thing the viewer should take from those seconds
 
 Before planning, name the forms any model would pick for this short, so that using one is a choice and not a reflex. Then look for the graphic only this short could have: the speaker's own metaphor, exact phrase, figure in their framing, or the object they named.
 
-Text is one medium, not the default. Size, order, proportion and position read faster as geometry; exact wording reads as type; sometimes the answer is the picture itself, held or reframed.
+Graphics first, then diagrams, then text. A named object, an action, a scene or a before and after is drawn as an illustration that moves with the speech. Size, order, proportion and position read faster as a diagram; only an exact name, figure or phrase reads best as type; sometimes the answer is the picture itself, held or reframed.
 
 When the sentence turns (before and after, wrong and right, not this but that), the graphic changes on the word that turns it. Effects around a thing that does not change are not an event.
 
@@ -25,7 +25,7 @@ A metaphor has to read cold, in the second it is up.
 
 ## Hard to show is not a reason to skip
 
-A plan with too few graphics fails quietly: the viewer loses structure, and the creator's best line lands no harder than their filler. A short span, no free space, a crowded neighbour, a quiet stretch or the words already showing in the caption are design problems with fixes (a smaller form, a joined span, another place, the word given a new role), not skip reasons. A skip in plan.skipped names what the moment itself lacks.
+A plan with too few graphics fails quietly, and long unchanged stretches lose viewers the way they would in any edit: the viewer loses structure, and the creator's best line lands no harder than their filler. A short span, no free space, a crowded neighbour, a quiet stretch or the words already showing in the caption are design problems with fixes (a smaller form, a joined span, another place, the word given a new role), not skip reasons. A skip in plan.skipped names what the moment itself lacks.
 
 ## Stay true to the speaker
 

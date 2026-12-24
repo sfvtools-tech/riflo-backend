@@ -51,7 +51,7 @@ export type GenerationUsage = {
   // Code-execution containers started (skills run in one; retries reuse it). Billed at a 5-minute minimum after Anthropic's free monthly hours, so not priced yet.
   containers?: number;
   textCalls?: Array<{
-    purpose: 'create' | 'length_repair' | 'edit'; model: string; promptVersion: string;
+    purpose: 'create' | 'length_repair' | 'edit' | 'critique'; model: string; promptVersion: string;
     elapsedMilliseconds: number; usage: GenerationUsage;
   }>;
 };

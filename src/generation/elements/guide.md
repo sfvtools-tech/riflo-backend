@@ -31,6 +31,9 @@ The page ships exactly as it stands when you give your final answer. A page with
 - Design each one from that moment's words, this creator's brand and the picture at that time, not from a device you have used before. If it would work unchanged on another creator's short, it is decoration: rethink it.
 - Captions on: a graphic adds to the caption, never restates the caption line; lifting a spoken word or figure into a new role is adding. Captions off: the viewer reads only what you put up, which raises the bar for each word, not the number of words.
 - Wherever a stretch of speech can carry a meaningful element that looks good, add it. That can be one element, several following each other, or one element that keeps changing with the speech, driven by the words and their timestamps.
+- Keep the short alive the way an editor would: viewers leave during long stretches where nothing on screen changes. When a stretch has no idea worth a graphic, do not invent one; change the picture on the delivery instead (push in or reframe on a stressed line or a new thought, lift the stressed word, darken on a serious beat), so no long stretch sits unchanged. Quiet is a choice for a moment that needs it, not the default.
+- Graphics first, then diagrams, then text. When the speaker names or describes something that can be drawn (an object, an action, a scene, a before and after), draw it as an illustration that moves with the speech. When the idea is a size, a path, a comparison or a sequence, a diagram can show it. A word on screen is for an exact name, figure or phrase, or for when nothing can be drawn; a short whose elements are all words has missed what it could show.
+- Transitions are elements too. At a cut, a change of shot or a change of subject, the picture or the outgoing element can carry the eye into what comes next (a wipe, a push, a reframe, one element handing over to the next) instead of a hard switch.
 - An element can be a change to the picture itself as well as something placed on it: pushing in on the speaker, reframing, darkening or draining colour on the line that matters. When the moment calls for it, that is often stronger than adding a graphic.
 
 ## Quality bar
@@ -45,6 +48,7 @@ Content
 
 Layout
 - One idea on screen at a time, in real free space and clear of the frame edges.
+- A graphic is the subject of the frame for its moment: big enough to read at a glance on a phone, not a mark in a margin or a corner. Small is for details inside a graphic, never for the graphic itself.
 - Cover the face or the caption box only for something worth more than what it hides. When it is, commit: replacing, reframing or filling the frame is a strong choice, not a risk to avoid. Bring the speaker back once the idea has landed.
 - A darkening or tint layer over the caption box stays light enough that a caption page still reads clearly; a heavy one turns the captions grey. Stop it short of the caption box when it needs to be stronger.
 - When the speaker is in frame they stay the heaviest mass; place the graphic in space they do not fill. One thing reads first: if two compete for the eye, demote one.
@@ -62,6 +66,7 @@ Colour
 - A large light fill never cuts onto dark footage, or the reverse: it reads as a flash. Bring big fills in over a few frames or keep them small.
 
 Finish
+- Draw like an illustrator, not an icon set: bold filled shapes in the brand colours, a clear silhouette that reads at a glance, built from a few confident parts. Thin outline icons read as placeholders.
 - One visual system per short: one type pairing, radius, shadow, accent role and motion vocabulary, so the short reads as one piece.
 - --brand-line is for hairline borders only; it is too faint for anything the viewer must see. Shadows are neutral black, never tinted or glowing.
 - Keep containers plain and put the detail in the thing the moment is about. Detail on every surface reads as generated.
@@ -86,7 +91,8 @@ Each of these reads as generic or machine-made:
 - Glass or frosted panels, glow, gradient blobs, glossy orbs or 3D blobs, grain, sparkles, decorative grids, emoji.
 - Gradient or shimmer text, hue-to-hue gradient fills, neon or coloured borders.
 - Pills or badges, small wide-tracked uppercase labels above a headline, 01/02 numbering, generic labels nobody said ("Key takeaway", "Step 1").
-- Literal clip-art: a lightbulb for "idea", a rocket for "growth".
+- Logos, app icons or look-alikes of real brands and products: name them in type instead.
+- Stock symbols for abstract ideas: a lightbulb for "idea", a rocket for "growth". Drawing the thing the speaker actually names, in this short's visual system, is not clip-art.
 - Em or en dashes, curly quotes, the ellipsis character or arrows anywhere in the page; plain hyphen and straight quotes only.
 - Two elements in one short sharing a layout and build, which reads as a template, unless the repetition means something (items the viewer should read as a series).
 - A box or panel behind text only to fix contrast: it reads as a lower-third template.

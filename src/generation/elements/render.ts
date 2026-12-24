@@ -8,6 +8,7 @@ import type { RenderConfigInput } from '@hyperframes/producer';
 import sharp from 'sharp';
 import { runMediaTool } from '../../shared/media-tool.js';
 import { shortVideoLimits } from '../config.js';
+import { facesIn } from '../face.js';
 import type { Box, Composition, ElementsInput, ElementsRenderer } from './types.js';
 
 const fps = shortVideoLimits.framesPerSecond;
@@ -25,7 +26,7 @@ const startDenyAllProxy = () => denyAllProxy ??= new Promise(resolve => {
 // Layout measurement: frames sampled per second. Only near-solid pixels count, so a deliberate translucent dim (62% black) never covers anything.
 // Darkening of half or more (alpha >= dimAlpha) turns the captions grey; on the face only solid cover counts.
 const measureFps = 4, minSpanSeconds = 0.5, solidAlpha = 217, dimAlpha = 128;
-const maxFaceCover = 0.25, maxCaptionCover = 0.1;
+const maxFaceCover = 0.25, maxEyeCover = 0.1, maxCaptionCover = 0.1;
 
 /** Share of a box whose overlay pixels are near-solid; overlay is raw 1080-wide RGBA. */
 function cover(overlay: Buffer, box: Box, minAlpha = solidAlpha) {
@@ -176,23 +177,46 @@ export function createElementsRenderer({ ffmpegPath, ffprobePath, headlessShellP
     check,
 
     async measure(composition, input) {
-      // ponytail: full-frame pages move the video, so the short's face and caption boxes do not apply there.
-      if (composition.mode !== 'overlay') return [];
-      const dir = await prepareChecked(composition, input);
-      const frames = join(dir, 'measure');
-      await run(input, dir, frames, 'png-sequence', { fps: { num: measureFps, den: 1 } });
+      const overlayMode = composition.mode === 'overlay';
+      const sample = async (html: string) => {
+        const dir = await prepareChecked({ ...composition, html }, input);
+        const frames = join(dir, 'measure');
+        await run(input, dir, frames, 'png-sequence', { fps: { num: measureFps, den: 1 } });
+        return (await readdir(frames)).filter(name => name.endsWith('.png')).sort().map(name => join(frames, name));
+      };
+      // A full-frame page is opaque, so it is rendered twice with every video painted black, then white: where the short shows through, the pixel changes, and the change is its visibility.
+      const keyed = (filter: string) => composition.html.replace(/<head\b[^>]*>/i, head => `${head}<style>video{filter:${filter}!important}</style>`);
+      // A shot's box is its median face and the speaker can move within the shot, so the face seen in each sampled frame counts too.
+      // ponytail: full-frame pages may reshape or replace the picture, so only the captions are measured there.
+      const [files, light, seen] = await Promise.all([
+        sample(overlayMode ? composition.html : keyed('brightness(0)')),
+        overlayMode ? [] : sample(keyed('brightness(0) invert(1)')),
+        !overlayMode ? [] : facesIn(['-i', input.shortPath, '-vf', `fps=${measureFps},scale=320:320:force_original_aspect_ratio=decrease,showinfo`], join(input.directory, 'measure-faces.bgr'), ffmpegPath, Math.ceil(input.durationSeconds * measureFps) + 2, input.signal)
+          .catch(() => { input.signal.throwIfAborted(); return []; }),
+      ]);
+      const overlayAt = async (index: number) => {
+        if (overlayMode) return sharp(files[index]!).ensureAlpha().raw().toBuffer();
+        const [dark, white] = await Promise.all([files[index]!, light[index]!].map(file => sharp(file).removeAlpha().raw().toBuffer()));
+        const alpha = Buffer.alloc(1080 * 1920 * 4);
+        for (let pixel = 0; pixel < 1080 * 1920; pixel++) alpha[pixel * 4 + 3] = 255 - Math.max(0, white![pixel * 3]! - dark![pixel * 3]!);
+        return alpha;
+      };
       const face: Array<number | false> = [], captions: Array<number | false> = [];
-      for (const [index, name] of (await readdir(frames)).filter(name => name.endsWith('.png')).sort().entries()) {
+      for (const index of files.keys()) {
         const time = index / measureFps;
-        const overlay = await sharp(join(frames, name)).ensureAlpha().raw().toBuffer();
-        const box = input.shots.find(shot => time >= shot.from && time < shot.to)?.face;
-        const onFace = box ? cover(overlay, box) : 0;
-        face.push(onFace > maxFaceCover && onFace);
-        const captionShown = input.captionBox && input.captionPages?.some(page => time >= page.from && time < page.to);
-        captions.push(captionShown && cover(overlay, input.captionBox!, dimAlpha) > maxCaptionCover ? 1 : false);
+        const overlay = await overlayAt(index);
+        const shot = overlayMode ? input.shots.find(shot => time >= shot.from && time < shot.to) : undefined;
+        const frame = seen.find(frame => Math.abs(frame.time - time) < 0.5 / measureFps);
+        const boxes = [shot?.face, shot?.face2, ...[frame?.face, frame?.face2].map(f => f && { x: (f.cx - f.width / 2) * 1080, y: (f.cy - f.height / 2) * 1920, width: f.width * 1080, height: f.height * 1920 })].filter(box => !!box);
+        const onFace = Math.max(0, ...boxes.map(box => cover(overlay, box)));
+        // The detector's box runs from the forehead to the chin; the eyes sit in this band, where even a small graphic hides the speaker.
+        const onEyes = Math.max(0, ...boxes.map(box => cover(overlay, { ...box, y: box.y + box.height * 0.25, height: box.height * 0.3 })));
+        face.push((onFace > maxFaceCover || onEyes > maxEyeCover) && Math.max(onFace, onEyes));
+        const page = input.captionBox && input.captionPages?.find(page => time >= page.from && time < page.to);
+        captions.push(page && cover(overlay, page.box ?? input.captionBox!, dimAlpha) > maxCaptionCover ? 1 : false);
       }
       return [
-        ...spans(face, input.durationSeconds, worst => `graphics cover ${Math.round(worst * 100)}% of the speaker's face; move or shrink them off the face`),
+        ...spans(face, input.durationSeconds, worst => `graphics cover up to ${Math.round(worst * 100)}% of the speaker's face or eye line; move or shrink them off the face`),
         ...spans(captions, input.durationSeconds, () => 'graphics or a heavy darkening layer cover the captions; lighten it or keep it clear of the caption area'),
       ];
     },

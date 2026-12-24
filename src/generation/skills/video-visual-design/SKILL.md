@@ -5,13 +5,14 @@ description: "Visual craft for motion graphics over a vertical short: hierarchy,
 
 # Visual design for graphics over a short
 
-The guide sets the bars (sizes, ratios, the Never list). This skill is how to meet them on a picture you did not shoot, and how to tell from a still whether you did. The depth is in five files. Read all five before the first write_page, in one command: `cat /skills/video-visual-design/{frame,type-metrics,typography,colour,finish}.md`.
+The guide sets the bars (sizes, ratios, the Never list). This skill is how to meet them on a picture you did not shoot, and how to tell from a still whether you did. The depth is in six files. Read all six before the first write_page, in one command: `cat /skills/video-visual-design/{frame,type-metrics,typography,colour,finish,illustration}.md`.
 
 - [frame.md](frame.md): platform UI zones, the speaker's mass from a face box, free space across shots, the caption box, overlay or full-frame, balance and look room.
 - [type-metrics.md](type-metrics.md): line geometry, the real ink band of each bundled face, side bearings and italic overhang, width estimates, text-box trimming.
 - [typography.md](typography.md): what each supplied face can and cannot do, measured, and how type hierarchy works at video scale.
 - [colour.md](colour.md): brand roles computed per creator, contrast over moving pictures with exact thresholds, what video compression does to colour, colour as meaning.
 - [finish.md](finish.md): surfaces, strokes, shadow and light, depth without a matte, and the decided-or-defaulted test for a still that looks correct but flat.
+- [illustration.md](illustration.md): building a drawing from layered filled shapes, one line and corner system, staging a panel, building it in on the words, and what makes a drawing look junior.
 
 ## The medium
 
