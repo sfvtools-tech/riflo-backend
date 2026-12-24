@@ -153,7 +153,7 @@ test('stills and final render for both modes', { skip: !shell, timeout: 300_000 
   }
 });
 
-test('measure flags solid graphics on the face and the captions, not a translucent dim', { skip: !shell, timeout: 300_000 }, async () => {
+test('measure flags solid graphics on the face and the captions, and a dim only on the captions', { skip: !shell, timeout: 300_000 }, async () => {
   const directory = mkdtempSync(join(tmpdir(), 'elements-measure-'));
   try {
     const short = join(directory, 'short.mp4');
@@ -164,9 +164,11 @@ test('measure flags solid graphics on the face and the captions, not a transluce
     const placed = await measure(page('overlay'), tag);
     assert.equal(placed.length, 2, placed.join('\n'));
     assert.match(placed[0]!, /^\d\.\d-2\.0s: graphics cover 100% of the speaker's face/);
-    assert.match(placed[1]!, /graphics overlap the captions/);
+    assert.match(placed[1]!, /graphics or a heavy darkening layer cover the captions/);
     assert.deepEqual(await measure(page('overlay'), clear), []);
-    assert.deepEqual(await measure(page('overlay').replace('background:#fff', 'background:rgba(0,0,0,.62)').replace('color:#000', 'color:transparent'), tag), []);
+    const dimmed = await measure(page('overlay').replace('background:#fff', 'background:rgba(0,0,0,.62)').replace('color:#000', 'color:transparent'), tag);
+    assert.equal(dimmed.length, 1, dimmed.join('\n'));
+    assert.match(dimmed[0]!, /heavy darkening layer cover the captions/);
     assert.deepEqual(await renderer.measure(composition('full-frame'), input(directory, short)), []);
   } finally {
     rmSync(directory, { recursive: true, force: true });

@@ -23,15 +23,16 @@ const startDenyAllProxy = () => denyAllProxy ??= new Promise(resolve => {
 });
 
 // Layout measurement: frames sampled per second. Only near-solid pixels count, so a deliberate translucent dim (62% black) never covers anything.
-const measureFps = 4, minSpanSeconds = 0.5, solidAlpha = 217;
+// Darkening of half or more (alpha >= dimAlpha) turns the captions grey; on the face only solid cover counts.
+const measureFps = 4, minSpanSeconds = 0.5, solidAlpha = 217, dimAlpha = 128;
 const maxFaceCover = 0.25, maxCaptionCover = 0.1;
 
 /** Share of a box whose overlay pixels are near-solid; overlay is raw 1080-wide RGBA. */
-function cover(overlay: Buffer, box: Box) {
+function cover(overlay: Buffer, box: Box, minAlpha = solidAlpha) {
   const x0 = Math.max(0, Math.round(box.x)), y0 = Math.max(0, Math.round(box.y));
   const x1 = Math.min(1080, Math.round(box.x + box.width)), y1 = Math.min(1920, Math.round(box.y + box.height));
   let covered = 0;
-  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (overlay[(y * 1080 + x) * 4 + 3]! >= solidAlpha) covered++;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (overlay[(y * 1080 + x) * 4 + 3]! >= minAlpha) covered++;
   return x1 > x0 && y1 > y0 ? covered / ((x1 - x0) * (y1 - y0)) : 0;
 }
 
@@ -188,11 +189,11 @@ export function createElementsRenderer({ ffmpegPath, ffprobePath, headlessShellP
         const onFace = box ? cover(overlay, box) : 0;
         face.push(onFace > maxFaceCover && onFace);
         const captionShown = input.captionBox && input.captionPages?.some(page => time >= page.from && time < page.to);
-        captions.push(captionShown && cover(overlay, input.captionBox!) > maxCaptionCover ? 1 : false);
+        captions.push(captionShown && cover(overlay, input.captionBox!, dimAlpha) > maxCaptionCover ? 1 : false);
       }
       return [
         ...spans(face, input.durationSeconds, worst => `graphics cover ${Math.round(worst * 100)}% of the speaker's face; move or shrink them off the face`),
-        ...spans(captions, input.durationSeconds, () => 'graphics overlap the captions; move them clear of the caption area'),
+        ...spans(captions, input.durationSeconds, () => 'graphics or a heavy darkening layer cover the captions; lighten it or keep it clear of the caption area'),
       ];
     },
 
