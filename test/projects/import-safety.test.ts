@@ -37,6 +37,16 @@ test('scratch admission reserves input plus remux and headroom and releases idem
     await assert.rejects(reserveSourceScratch('unused', 100, inspect), { code: 'scratch_capacity_unavailable' });
   } finally { release(); release(); }
   (await reserveSourceScratch('unused', 100, inspect))();
+  // A finished download releases its source share: the file is on disk, so statfs counts it instead.
+  const partial = await reserveSourceScratch('unused', 100, inspect);
+  partial(100);
+  available = required + 100n;
+  await assert.rejects(reserveSourceScratch('unused', 100, inspect), { code: 'scratch_capacity_unavailable' });
+  available = required + 100n + 256n * 1024n ** 2n;
+  (await reserveSourceScratch('unused', 100, inspect))();
+  partial(); partial();
+  available = required;
+  (await reserveSourceScratch('unused', 100, inspect))();
 });
 
 test('failed scratch cleanup cannot replace a completed result or original failure and logs no paths', async (t) => {

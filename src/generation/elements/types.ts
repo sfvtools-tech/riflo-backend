@@ -11,12 +11,12 @@ export type ElementsInput = {
   shortPath: string;
   durationSeconds: number;
   words: ShortWord[];
-  /** The short's shots in order, on its clock: punch-in zoom (1 = none) and the speaker's face box in output pixels, null when no face is found. */
-  shots: Array<{ from: number; to: number; zoom: number; face: Box | null }>;
+  /** The short's shots in order, on its clock: punch-in zoom (1 = none) and the speaker's face box in output pixels, null when no face is found. A split-screen shot also has the second person's face2. */
+  shots: Array<{ from: number; to: number; zoom: number; face: Box | null; face2?: Box }>;
   /** Where burned-in captions sit, if the short has captions. */
   captionBox?: Box;
   /** Burned-in caption pages, if the short has captions: when each shows and its text. The spoken word is highlighted in --brand-accent. */
-  captionPages?: Array<{ from: number; to: number; text: string }>;
+  captionPages?: Array<{ from: number; to: number; text: string; /** Where this page sits when it is not at captionBox. */ box?: Box }>;
   /** CSS custom properties (--brand-*) the composition must use for colour and type. */
   brandVariables: Record<string, string>;
   /** Font files available to the composition by CSS family name. Each file holds exactly one weight and style. */

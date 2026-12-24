@@ -25,6 +25,7 @@ export type ShortVideoEdit = {
   cuts: Array<{ from: number; to: number; reason: (typeof cutReasons)[number] }>;
   phrases: Array<{ from: number; to: number; keyword: number }>;
   punchIns: Array<{ from: number; to: number }>;
+  layouts?: Array<{ from: number; to: number; layout: 'single' }>;
 };
 export type ShortVideoContent = { status: 'ok' | 'insufficient_source'; segments: ShortVideoSegment[]; edit?: ShortVideoEdit };
 export type LegacyShortVideoContent = { status: 'ok' | 'insufficient_source'; startSeconds: number | null; endSeconds: number | null };
@@ -40,7 +41,9 @@ export type SuggestedMoment = {
   startSeconds: number;
   endSeconds: number;
 };
-export type Shot = { start: number; end: number; face: { cx: number; cy: number; width: number; height: number } | null };
+export type Shot = { start: number; end: number; face: { cx: number; cy: number; width: number; height: number } | null; face2?: { cx: number; cy: number; width: number; height: number } };
+/** Stills of the source for the edit turn, at source times in seconds, and the source picture size. */
+export type EditFrames = { width: number; height: number; frames: Array<{ seconds: number; data: Buffer }> };
 export type Transcript = { text: string; words: Array<{ text: string; start: number; end: number }>; moments?: SuggestedMoment[]; shots?: Shot[] };
 export type GenerationUsage = {
   inputTokens: number | null; outputTokens: number | null; nonCachedInputTokens: number | null;
@@ -94,7 +97,7 @@ export type GenerationClaim = { importOwner?: ImportOwner; project: Project; bat
 export type GenerationProviders = {
   transcribe: (project: Project, signal: AbortSignal, onRequest: (metadata: ProviderRequest) => Promise<void>, localSource?: string) => Promise<AttemptResult<Transcript>>;
   extractMoments?: (transcript: Transcript, actualDurationSeconds: number, signal: AbortSignal, onRequest?: (metadata: ProviderRequest) => Promise<boolean> | boolean) => Promise<AttemptResult<SuggestedMoment[]> | null>;
-  generate: (transcript: Transcript, slot: Slot, selection: Selection, signal: AbortSignal, onRequest: (metadata: ProviderRequest) => Promise<void>, options: { controls?: ControlsSnapshot; actualDurationSeconds?: number; brand?: GenerationBrand | BrandProfile; previousOutputs?: readonly GeneratedOutput[]; deadline: number }) => Promise<AttemptResult<GenerationValue>>;
+  generate: (transcript: Transcript, slot: Slot, selection: Selection, signal: AbortSignal, onRequest: (metadata: ProviderRequest) => Promise<void>, options: { controls?: ControlsSnapshot; actualDurationSeconds?: number; brand?: GenerationBrand | BrandProfile; previousOutputs?: readonly GeneratedOutput[]; deadline: number; frames?: (segments: ShortVideoSegment[], signal: AbortSignal) => Promise<EditFrames> }) => Promise<AttemptResult<GenerationValue>>;
 };
 export type GenerationAvailability = {
   controls?: ControlsAvailability;

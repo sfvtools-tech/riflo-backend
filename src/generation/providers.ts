@@ -9,7 +9,7 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { APICallError, generateText, jsonSchema, NoObjectGeneratedError, Output, type ModelMessage } from 'ai';
 import { isRecord } from '../shared/id.js';
 import { safeWorkerCode, workerEvent } from '../worker-health.js';
-import { GenerationError, unknownUsage, type GenerationProviders, type GenerationUsage, type GenerationValue, type RateSnapshot, type Shot } from './service.js';
+import { GenerationError, unknownUsage, type EditFrames, type GenerationProviders, type GenerationUsage, type GenerationValue, type RateSnapshot, type Shot } from './service.js';
 import { anthropicDefaults, carouselLimits, carouselTextLimits, knownAnthropicModels, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, type GenerationConfig } from './config.js';
 import { shortVideoSettings, threadControls } from './controls.js';
 import { eligibleTranscript, findAvoidedPhrase, shortVideoWordRanges, validateShortVideoEdit, shortVideoBoundaries, prepareProviderShortVideoSelection, validateCarousel, validateLongForm, validateShortPost, validateSuggestedMoments, validateXThread, validateTranscript } from './validation.js';
@@ -69,6 +69,8 @@ const maxResumes = 3;
 // (at least 40 s for the call), and time it out 5 s early so a timed-out edit still returns before the worker aborts.
 const editMinimumMilliseconds = 45_000;
 const editReserveMilliseconds = 5_000;
+// ponytail: calibration-knob: the edit waits at most this long for the staged source and its stills.
+const editFramesMilliseconds = 20_000;
 export const containerId = (result: { providerMetadata?: unknown }) => (result.providerMetadata as { anthropic?: { container?: { id?: string } | null } } | undefined)?.anthropic?.container?.id;
 
 // Wraps app data in an XML tag for the user turn. Escaping '<' keeps the JSON valid and stops transcript text from closing the tag.
@@ -348,7 +350,7 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
         throw failure;
       }
     },
-    async generate(transcript, slot, selection, signal, onRequest, { actualDurationSeconds, brand, previousOutputs = [], controls, deadline }) {
+    async generate(transcript, slot, selection, signal, onRequest, { actualDurationSeconds, brand, previousOutputs = [], controls, deadline, frames }) {
       const feature = slot.feature;
       const isVideo = feature === 'short_videos';
       if (isVideo && (!Number.isFinite(actualDurationSeconds) || actualDurationSeconds! <= 0)) throw new GenerationError(502, 'invalid_source_duration', 'The original video duration is unavailable.');
@@ -537,6 +539,17 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
           calls.push(...measuredCalls({ purpose: 'edit', model, promptVersion: version + '+edit-v2', elapsedMilliseconds: Math.max(0, now() - startedAt) }, measured));
           recorded = true;
         };
+        // Optional stills of the selection; without them the edit runs on words alone.
+        let picture: EditFrames | undefined;
+        const wait = Math.min(editFramesMilliseconds, deadline - now() - editMinimumMilliseconds - 1_000);
+        if (frames && wait > 0) {
+          // The wait's end also stops the frame grabs (a ref'd timer: AbortSignal.timeout would not keep the process waiting).
+          const late = new AbortController(), timer = setTimeout(() => late.abort(new Error('Edit frames timed out.')), wait);
+          const stop = AbortSignal.any([signal, late.signal]);
+          try { picture = await Promise.race([frames(value.segments, stop), new Promise<never>((_, reject) => stop.addEventListener('abort', () => reject(stop.reason), { once: true }))]); }
+          catch (error) { workerEvent('provider.video_frames_skipped', { slotId: slot.id, code: safeWorkerCode(error) }, 'warn'); }
+          finally { clearTimeout(timer); }
+        }
         signal.throwIfAborted();
         const remaining = deadline - now();
         if (!(remaining >= editMinimumMilliseconds)) {
@@ -547,8 +560,14 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
           const segments = shortVideoWordRanges(transcript, value.segments);
           const words = segments.flatMap(([first, last]) => transcript.words.slice(first, last + 1).map((word, index) => [first + index, word.text]));
           const settings = { ...videoSettings, captionBrand: videoSettings.captions && Boolean(captionBrand) };
-          const { schema, message } = buildShortVideoEdit(settings, Boolean(transcript.shots));
-          messages.push(...responseMessages, { role: 'user', content: `${tagged('transcript', { words, segments })}\n\n${tagged('settings', settings)}\n\n${settings.captionBrand ? `${tagged('caption_brand', captionBrand)}\n\n` : ''}${transcript.shots ? `${tagged('visual', { ranges: buildVisualRanges(transcript, segments) })}\n\n` : ''}${message}` });
+          // editFrames returns no stills for a portrait source, so a portrait edit is unchanged.
+          const stills = picture?.frames.length ? picture : undefined;
+          const twoPeople = buildVisualRanges(transcript, segments, true);
+          // Layouts are offered only when some selected stretch has two people.
+          const layouts = Boolean(stills) && twoPeople.some(([, , state]) => state === 'two_people');
+          const { schema, message } = buildShortVideoEdit(settings, Boolean(transcript.shots), { frames: Boolean(stills), layouts });
+          const text = `${tagged('transcript', { words, segments })}\n\n${tagged('settings', settings)}\n\n${settings.captionBrand ? `${tagged('caption_brand', captionBrand)}\n\n` : ''}${transcript.shots ? `${tagged('visual', { ranges: layouts ? twoPeople : buildVisualRanges(transcript, segments) })}\n\n` : ''}${stills ? `${tagged('source', { width: stills.width, height: stills.height })}\n\n${tagged('frames', stills.frames.map(frame => frame.seconds))}\n\n` : ''}${message}`;
+          messages.push(...responseMessages, { role: 'user', content: stills ? [{ type: 'text', text }, ...stills.frames.map(frame => ({ type: 'file' as const, data: frame.data, mediaType: 'image/jpeg' }))] : text });
           const editSchema = jsonSchema<Record<string, unknown>>(schema);
           const editResult = await traceWorkerAwait('provider.anthropic-edit', () => generateText({
             model: anthropic(selectedModel), system: systemMessage, messages,

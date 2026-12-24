@@ -1,0 +1,5 @@
+# Layouts
+
+Where two people are in the frame together ("two_people" ranges), the short shows a split screen by default: the left person on top, the right person below, with the captions on the seam. Seeing both faces is the point when the talk passes between them. You do not mark splits; you mark the exceptions.
+
+A layout marks a stretch to show one person alone instead: the normal crop, always on the person whose face is larger in the frame, so mark one only when that person carries the stretch: their long answer or big moment where the other only listens, or a punch-in on the speaker. Mark nothing when the split works for the whole stretch, which is most of the time. Start and end a layout on whole lines, not mid-thought, and keep it at least 2 seconds; a layout lies inside one "two_people" visual range, and a punch-in shows only inside a layout. [code: splits where two faces are detected at render, only on sources wider than 9:16; switches land on caption page edges; no split or layout under 2 s]

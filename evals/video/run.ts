@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { generationBatchLimits } from '../../src/access/policy.js';
-import { createSourcePreparer } from '../../src/projects/adapters.js';
+import { createSourcePreparer, decodedMediaLimitsFromEnvironment } from '../../src/projects/adapters.js';
 import type { Project } from '../../src/projects/service.js';
 import { runMediaTool } from '../../src/shared/media-tool.js';
 import { createAudioExtractor } from '../../src/generation/audio.js';
@@ -14,7 +14,7 @@ import { estimateCost } from '../../src/generation/firestore.js';
 import { shortVideoPromptVersion } from '../../src/generation/prompts/short-video.js';
 import { createGenerationProviders } from '../../src/generation/providers.js';
 import { GenerationError, unknownUsage, type AttemptResult, type GenerationClaim, type ProviderRequest, type Selection, type ShortVideoContent, type Slot, type Transcript } from '../../src/generation/service.js';
-import { createVideoRenderer, type VideoTimeline } from '../../src/generation/video.js';
+import { createVideoRenderer, editFrames, type VideoTimeline } from '../../src/generation/video.js';
 import { createVideoElements, elementsPromptVersion } from '../../src/generation/elements/design.js';
 import { addTextCalls } from '../../src/generation/worker.js';
 
@@ -103,7 +103,8 @@ export async function runVideoEvaluation(options: ReturnType<typeof parseVideoEv
         let at = performance.now();
         // ponytail: previousOutputs stays empty; add earlier slots' outputs if the batch limit grows past 1.
         const generated = await providers.generate(transcript, slot, selection, AbortSignal.timeout(config.stageTimeoutMilliseconds), async value => { metadata = value; },
-          { controls, actualDurationSeconds: entry.durationSeconds, previousOutputs: [], deadline: Date.now() + config.stageTimeoutMilliseconds });
+          { controls, actualDurationSeconds: entry.durationSeconds, previousOutputs: [], deadline: Date.now() + config.stageTimeoutMilliseconds,
+            frames: (segments, signal) => editFrames(entry.source, segments, dir, config.ffmpegPath, env.FFPROBE_PATH!, decodedMediaLimitsFromEnvironment().maxPixels, signal) });
         usage.generate = { model: generated.model, promptVersion: generated.promptVersion, usage: generated.usage, usd: usd(estimateCost(generated.usage, generated.rates, 'generate').amountMicros), elapsedMilliseconds: Math.round(performance.now() - at) };
         await writeFile(join(dir, 'plan.json'), JSON.stringify({ settings: controls.formats.short_videos, sourceSeconds: entry.durationSeconds, model: generated.model, promptVersion: generated.promptVersion, shorts: [{ ordinal, value: generated.value }] }, null, 2));
         at = performance.now();

@@ -4,7 +4,7 @@ import { anthropicDefaults, suggestedMomentLimits } from './config.js';
 import { readValidationIssue } from './diagnostics.js';
 import { createId, HttpError } from '../shared/id.js';
 import { isRetryableHttpStatus } from '../projects/source.js';
-import { GenerationError, unknownUsage, type GenerationProviders, type GenerationStore, type MomentsEventOutcome, type RateSnapshot, type GenerationUsage, type ShortVideoContent, type Transcript, type CarouselContent, type GenerationClaim, type OutputAsset, type ProviderRequest, type AttemptResult, type GenerationValue } from './service.js';
+import { GenerationError, unknownUsage, type GenerationProviders, type GenerationStore, type MomentsEventOutcome, type RateSnapshot, type GenerationUsage, type ShortVideoContent, type Transcript, type CarouselContent, type EditFrames, type ShortVideoSegment, type GenerationClaim, type OutputAsset, type ProviderRequest, type AttemptResult, type GenerationValue } from './service.js';
 import { validateCarousel, validateShortVideo } from './validation.js';
 
 export function addTextCalls(usage: GenerationUsage, calls: NonNullable<GenerationUsage['textCalls']>): GenerationUsage {
@@ -15,11 +15,13 @@ export function addTextCalls(usage: GenerationUsage, calls: NonNullable<Generati
   return total;
 }
 
-export function createGenerationWorker({ store, providers, now = Date.now, workerId = createId(), leaseMilliseconds = 60_000, stageTimeoutMilliseconds = anthropicDefaults.stageTimeoutMilliseconds, renderTimeoutMilliseconds, renderCarousel, renderVideo, deleteAsset }: {
+export function createGenerationWorker({ store, providers, now = Date.now, workerId = createId(), leaseMilliseconds = 60_000, stageTimeoutMilliseconds = anthropicDefaults.stageTimeoutMilliseconds, renderTimeoutMilliseconds, renderCarousel, renderVideo, stageSource, deleteAsset }: {
   store: GenerationStore; providers: GenerationProviders; now?: () => number; workerId?: string; leaseMilliseconds?: number; stageTimeoutMilliseconds?: number;
   renderTimeoutMilliseconds?: { carousels?: number; short_videos?: number };
   renderCarousel?: (plan: CarouselContent, claim: GenerationClaim, signal: AbortSignal) => Promise<OutputAsset[]>;
-  renderVideo?: (plan: ShortVideoContent, claim: GenerationClaim, transcript: Transcript, signal: AbortSignal, options: { deadline: number; onUsage: (calls: NonNullable<GenerationUsage['textCalls']>) => void }) => Promise<OutputAsset[]>;
+  renderVideo?: (plan: ShortVideoContent, claim: GenerationClaim, transcript: Transcript, signal: AbortSignal, options: { deadline: number; onUsage: (calls: NonNullable<GenerationUsage['textCalls']>) => void; localSource?: string }) => Promise<OutputAsset[]>;
+  /** Stages a short video's source once per claim: stills for the edit turn, then the same file for render. */
+  stageSource?: (claim: GenerationClaim, signal: AbortSignal) => Promise<{ source: string; frames: (segments: ShortVideoSegment[], signal: AbortSignal) => Promise<EditFrames>; cleanup: () => Promise<void> }>;
   deleteAsset?: (path: string) => Promise<void>;
 }) {
     async function runClaim(claim: GenerationClaim, shutdown?: AbortSignal, localSource?: string) {
@@ -41,6 +43,8 @@ export function createGenerationWorker({ store, providers, now = Date.now, worke
       let pendingRenewal: Promise<void> | undefined;
       let completed: { usage: GenerationUsage; provider: string; model: string; rates: RateSnapshot | null; promptVersion: string | null } | undefined;
       let rendered: OutputAsset[] = [];
+      const stagingStop = new AbortController();
+      let staging: Promise<Awaited<ReturnType<NonNullable<typeof stageSource>>> | undefined> | undefined;
       const cleanupAssets = async () => {
         if (!store.referencesAssets) return;
         try { if (await traceWorkerAwait('generation.check-saved-assets', () => store.referencesAssets!(claim.project.uid, claim.project.id, claim.slot!.id, rendered.map(asset => asset.storagePath)), trace)) return; }
@@ -163,7 +167,19 @@ export function createGenerationWorker({ store, providers, now = Date.now, worke
             if (result) await onRequest({ provider: plan.provider, model: plan.model, rates: plan.rates, promptVersion: plan.promptVersion });
           }
           if (!result) {
-            result = await traceWorkerAwait('generation.provider', () => providers.generate(transcript, claim.slot!, claim.batch.selection, controller.signal, onRequest, { controls: claim.batch.controls, actualDurationSeconds: claim.project.source.durationSeconds ?? undefined, brand: claim.batch.brand, previousOutputs, deadline: effectiveDeadline() }), trace, false, stageWatchdog);
+            // Download the source while Claude picks the selection; any staging failure leaves the edit and render as they were.
+            const stagingSignal = AbortSignal.any([controller.signal, stagingStop.signal]);
+            staging = feature === 'short_videos' && stageSource ? stageSource(claim, stagingSignal).catch(error => {
+              // An abort is the claim ending, not a skipped stage.
+              if (!stagingSignal.aborted) workerEvent('generation.source_stage_skipped', { ...trace, code: safeWorkerCode(error) }, 'warn');
+              return undefined;
+            }) : undefined;
+            const frames = staging && (async (segments: ShortVideoSegment[], signal: AbortSignal) => {
+              const staged = await staging;
+              if (!staged) throw new Error('Source is not staged.');
+              return staged.frames(segments, signal);
+            });
+            result = await traceWorkerAwait('generation.provider', () => providers.generate(transcript, claim.slot!, claim.batch.selection, controller.signal, onRequest, { controls: claim.batch.controls, actualDurationSeconds: claim.project.source.durationSeconds ?? undefined, brand: claim.batch.brand, previousOutputs, deadline: effectiveDeadline(), ...(frames ? { frames } : {}) }), trace, false, stageWatchdog);
             completed = result;
             if (renders && store.savePlan && !await traceWorkerAwait('generation.save-plan', () => store.savePlan!(claim, result!, now()), trace)) { leaseLost = true; stale(); }
           }
@@ -186,7 +202,8 @@ export function createGenerationWorker({ store, providers, now = Date.now, worke
               if (!renderVideo) throw new GenerationError(503, 'video_not_configured', 'Video rendering is not configured.');
               // Graphics calls bill on this attempt: fold them into the usage that both success and failure save.
               const onUsage = (calls: NonNullable<GenerationUsage['textCalls']>) => { result!.usage = addTextCalls(result!.usage, calls); };
-              rendered = await traceWorkerAwait('generation.render-video', () => renderVideo(result!.value as ShortVideoContent, claim, transcript, controller.signal, { deadline: effectiveDeadline(), onUsage }), trace, false, renderWatchdog);
+              const localSource = (await staging)?.source;
+              rendered = await traceWorkerAwait('generation.render-video', () => renderVideo(result!.value as ShortVideoContent, claim, transcript, controller.signal, { deadline: effectiveDeadline(), onUsage, ...(localSource ? { localSource } : {}) }), trace, false, renderWatchdog);
             }
             result.assets = rendered;
           }
@@ -218,6 +235,8 @@ export function createGenerationWorker({ store, providers, now = Date.now, worke
         finished = true;
         clearInterval(heartbeat); clearTimeout(timeout); if (resourceTimeout) clearTimeout(resourceTimeout);
         shutdown?.removeEventListener('abort', stop);
+        stagingStop.abort();
+        await (await staging)?.cleanup().catch(() => undefined);
         await pendingRenewal;
         workerTrace('generation:attempt-finished', trace);
       }

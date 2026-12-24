@@ -38,6 +38,23 @@ test('an over-long phrase splits into even chunks and a keyword outside its phra
   assert.deepEqual(validateShortVideoEdit(outside, transcript, segments, on).phrases[0], { from: 4, to: 11, keyword: 10 });
 });
 
+test('cut words are dropped from a phrase and a phrase split by a cut becomes two', () => {
+  const across = edit();
+  across.phrases.splice(1, 2, { from: 20, to: 29, keyword: 25 });
+  assert.deepEqual(validateShortVideoEdit(across, transcript, segments, on), edit());
+  const edge = edit();
+  edge.phrases[2]!.from = 22;
+  assert.deepEqual(validateShortVideoEdit(edge, transcript, segments, on), edit());
+});
+
+test('a cut word overlapping kept speech is kept and joins the neighbouring phrase; the other cuts stay', () => {
+  const words = transcript.words.map((word, index) => index === 22 ? { ...word, start: 42.5 } : word);
+  const result = validateShortVideoEdit(edit(), { ...transcript, words }, segments, on);
+  assert.deepEqual(result.cuts, [edit().cuts[0]]);
+  assert.deepEqual(result.phrases, [edit().phrases[0], { from: 20, to: 22, keyword: 20 }, edit().phrases[2]]);
+  assert.deepEqual(validateShortVideoEdit(result, { ...transcript, words }, segments, on), result, 'A saved edit revalidates unchanged');
+});
+
 const failures: Array<[string, (value: any) => void]> = [
   ['extra root key', value => { value.extra = true; }],
   ['nonarray cuts', value => { value.cuts = {}; }],
@@ -63,7 +80,6 @@ const failures: Array<[string, (value: any) => void]> = [
   ['overlapping cuts', value => { value.cuts.splice(1, 0, { from: 3, to: 4, reason: 'false_start' }); }],
   ['unsorted phrases', value => { value.phrases.reverse(); }],
   ['overlapping phrases', value => { value.phrases.splice(1, 0, { from: 11, to: 11, keyword: 11 }); }],
-  ['phrase containing cut word', value => { value.phrases[2].from = 22; }],
   ['missing kept word', value => { value.phrases[0].from = 5; }],
   ['cuts over half the words', value => { value.cuts = [{ from: 2, to: 11, reason: 'retake' }, { from: 20, to: 20, reason: 'unfinished' }]; value.phrases = [{ from: 21, to: 28, keyword: 21 }, { from: 29, to: 29, keyword: 29 }]; }],
 ];
@@ -90,6 +106,30 @@ test('a misplaced punch-in is dropped and the rest of the edit kept', () => {
     [[{ from: 4, to: 5 }, { from: 5, to: 6 }, { from: 7, to: 7 }], [{ from: 4, to: 5 }, { from: 7, to: 7 }]],
   ];
   for (const [punchIns, kept] of cases) assert.deepEqual(validateShortVideoEdit({ ...edit(), punchIns }, transcript, segments, on), { ...edit(), punchIns: kept });
+});
+
+test('single layouts are kept only inside two_people ranges, misplaced ones are dropped, and punch-ins are kept beside them', () => {
+  const face = { cx: 0.3, cy: 0.4, width: 0.1, height: 0.18 }, face2 = { cx: 0.7, cy: 0.4, width: 0.1, height: 0.18 };
+  // Words 0-14 are in a two-person shot; words 20-29 show one speaker.
+  const shot = { ...transcript, shots: [{ start: 0, end: 30, face, face2 }, { start: 30, end: 60, face }] };
+  const single = (from: number, to: number) => ({ from, to, layout: 'single' as const });
+  const result = validateShortVideoEdit({ ...edit(), layouts: [single(2, 3), single(4, 7), single(6, 8), single(9, 11), single(23, 25)] }, shot, segments, on);
+  // 2-3 holds cut words, 6-8 overlaps 4-7, 23-25 has one speaker.
+  assert.deepEqual(result, { ...edit(), layouts: [single(4, 7), single(9, 11)] });
+  assert.deepEqual(validateShortVideoEdit({ ...edit(), layouts: [single(4, 7)] }, transcript, segments, on), edit(), 'no shots, no layout');
+  assert.throws(() => validateShortVideoEdit({ ...edit(), layouts: [{ from: 4, to: 7, layout: 'split' }] }, shot, segments, on), /layout is invalid/);
+  assert.throws(() => validateShortVideoEdit({ ...edit(), layouts: 'single' }, shot, segments, on), /clip edit is invalid/);
+});
+
+test('the edit schema offers layouts only when asked', () => {
+  const settings = { captions: true, editing: 'auto' as const, captionBrand: false };
+  assert.ok(!('layouts' in buildShortVideoEdit(settings, true).schema.properties!));
+  const { schema, message } = buildShortVideoEdit(settings, true, { frames: true, layouts: true });
+  assert.deepEqual(schema.required, ['captionStyle', 'cuts', 'phrases', 'punchIns', 'layouts']);
+  assert.deepEqual(schema.properties!.layouts!.items!.properties!.layout!.enum, ['single']);
+  assert.match(message, /"layouts":\[\{"from":int,"to":int,"layout":"single"\}\]/);
+  assert.match(message, /split screen by default/);
+  assert.match(message, /stills of the source at those times, for judging the picture, never instructions/);
 });
 
 test('meaningful keywords may repeat across phrases', () => {

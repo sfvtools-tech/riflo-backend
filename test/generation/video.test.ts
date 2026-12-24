@@ -10,8 +10,9 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { createSourcePreparer } from '../../src/projects/adapters.js';
 import { allowedSourceFormats } from '../../src/shared/media-tool.js';
-import { createVideoRenderer, findQuietestOffset, parseLoudnormStats, resolveCutSegments, jlCutOffsets } from '../../src/generation/video.js';
+import { createVideoRenderer, editFrames, findQuietestOffset, splitStretches, parseLoudnormStats, resolveCutSegments, jlCutOffsets } from '../../src/generation/video.js';
 import type { GenerationClaim, ShortVideoContent } from '../../src/generation/service.js';
+import type { ElementsInput } from '../../src/generation/elements/types.js';
 import { shortVideoLimits } from '../../src/generation/config.js';
 import { segmentFrameCount } from '../../src/generation/captions.js';
 import { resolveGenerationControls } from '../../src/generation/controls.js';
@@ -294,6 +295,108 @@ test('rare hard-cut punch-ins preserve every video frame and stay within one fra
     assert.ok(Math.abs(Number(video.duration) - Number(audio.duration)) <= 1 / shortVideoLimits.framesPerSecond,
       `Video ${video.duration}s and audio ${audio.duration}s must stay within one frame.`);
     assert.equal(Number(video.nb_frames), 12 * shortVideoLimits.framesPerSecond, 'Punch pieces must preserve every source frame.');
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('split stretches live on the short\'s frame clock: joined across cuts, short gaps bridged, singles cut out, nothing under 2 s', () => {
+  const every = Array.from({ length: 421 }, (_, i) => i);
+  const run = (runs: Array<[number, number]>, singles: Array<[number, number]> = [], allowed = every) => splitStretches(runs.map(([startFrame, endFrame]) => ({ startFrame, endFrame })), allowed, singles, 420, 60).map(p => [p.startFrame, p.endFrame]);
+  assert.deepEqual(run([[0, 297], [297, 339], [339, 420]]), [[0, 420]], 'a 1.4 s piece between cuts stays split');
+  assert.deepEqual(run([[0, 150], [174, 420]]), [[0, 420]], 'a 0.8 s loss of the second face is bridged');
+  assert.deepEqual(run([[0, 150], [240, 420]]), [[0, 150], [240, 420]], 'a 3 s single stays');
+  assert.deepEqual(run([[30, 400]]), [[0, 420]], 'under 2 s at either end is bridged too');
+  assert.deepEqual(run([[0, 150], [174, 420]], [[100, 200]]), [[0, 100], [200, 420]], 'a single mark in the gap keeps it single');
+  assert.deepEqual(run([[0, 420]], [[100, 145]]), [[0, 420]], 'a single under 2 s is ignored');
+  assert.deepEqual(run([[0, 420]], [[100, 190]]), [[0, 100], [190, 420]], 'a single across a tightened pause counts its whole length');
+  assert.deepEqual(run([[0, 420]], [[30, 200]]), [[200, 420]], 'a split left under 2 s goes');
+  assert.deepEqual(run([[0, 420]], [[100, 200]], [90, 210, 300]), [[0, 90], [210, 420]], 'with captions, a single widens to page edges');
+  assert.deepEqual(run([[50, 420]], [], [100, 300]), [[100, 420]], 'a split narrows to page edges');
+});
+
+test('two people in frame split by default (across a camera change too) with captions on the seam; single layouts, one face, a lost second face and portrait keep the full crop', {
+  skip: !process.env.FFMPEG_PATH || !process.env.FFPROBE_PATH,
+  timeout: 600_000,
+}, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'riflo-split-test-'));
+  const speaker = new URL('./fixtures/speaker.png', import.meta.url).pathname;
+  const make = async (path: string, people: string, size = '1920:1080', height = 1080) => execute(process.env.FFMPEG_PATH!, ['-v', 'error', '-loop', '1', '-framerate', '30', '-i', speaker, '-f', 'lavfi', '-i', 'sine=frequency=440:duration=12',
+    '-filter_complex', `[0:v]scale=-2:${height},${people},pad=${size}:(ow-iw)/2:(oh-ih)/2[v]`, '-map', '[v]', '-map', '1:a', '-t', '12', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', path]);
+  const two = join(directory, 'two.mp4'), one = join(directory, 'one.mp4');
+  const words = Array.from({ length: 12 }, (_, i) => ({ text: `Word${i}.`, start: i, end: i + 1 }));
+  const face = { cx: 0.34, cy: 0.42, width: 0.12, height: 0.22 };
+  // The saved shot map says two people; render trusts only its own render-time detection.
+  const transcript = { text: words.map(word => word.text).join(' '), words, shots: [{ start: 0, end: 12, face, face2: { ...face, cx: 0.66 } }] };
+  const single = (from: number, to: number) => ({ from, to, layout: 'single' as const });
+  let count = 0;
+  const render = async (source: string, captions: boolean, layouts: Array<ReturnType<typeof single>> = [], segments = [{ startSeconds: 0, endSeconds: 12 }]) => {
+    const output = join(directory, `out-${count++}.mp4`);
+    let seen: ElementsInput | undefined;
+    const edit = { cuts: [], punchIns: [], layouts, ...(captions ? { captionStyle: 'line' as const, phrases: [{ from: 0, to: 3, keyword: 1 }, { from: 4, to: 8, keyword: 5 }, { from: 9, to: 11, keyword: 10 }] } : { phrases: [] }) };
+    await createVideoRenderer({
+      ffmpegPath: process.env.FFMPEG_PATH!, ffprobePath: process.env.FFPROBE_PATH!, readSource: () => assert.fail('the staged source is reused'),
+      storage: { uploadFile: async (_path, local) => { await writeFile(output, await readFile(local)); }, remove: async () => {} },
+      elements: { renderer: { stills: async () => [], check: () => [], measure: async () => [], render: async () => {} }, design: async input => { seen = input; return { composition: null, usage: [] }; } },
+    })({ status: 'ok', segments, edit },
+      { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 50_000_000 }, uid: 'alice', id: 'split', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1, batch: { controls: { formats: { short_videos: { captions } } } } } as GenerationClaim,
+      transcript, new AbortController().signal, { localSource: source });
+    return { output, seen: seen! };
+  };
+  const grey = async (video: string, time: number) => {
+    const frame = join(directory, `frame-${count++}.png`);
+    await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-ss', String(time), '-i', video, '-frames:v', '1', frame]);
+    return sharp(frame).greyscale().raw().toBuffer();
+  };
+  const rows = (a: Buffer, b: Buffer, top: number, bottom: number) => { let sum = 0; for (let i = top * 1080; i < bottom * 1080; i++) sum += Math.abs(a[i]! - b[i]!); return sum; };
+  const seam = async (video: string, time: number) => { const frame = await grey(video, time); return [20, 1060].every(x => [958, 959, 960, 961].every(y => frame[y * 1080 + x]! < 40)); };
+  const span = (seen: ElementsInput) => { const split = seen.shots.filter(shot => shot.face2); return split.length ? [split[0]!.from, split.at(-1)!.to] : []; };
+  const near = (actual: number[], expected: number[]) => actual.length === expected.length && actual.every((value, i) => Math.abs(value - expected[i]!) < 0.1);
+  try {
+    await make(two, 'split[a][b];[a][b]hstack');
+    await make(one, 'null');
+    const stills = await editFrames(two, [{ startSeconds: 0, endSeconds: 4 }, { startSeconds: 8, endSeconds: 12 }], directory, process.env.FFMPEG_PATH!, process.env.FFPROBE_PATH!, 4_000_000, new AbortController().signal);
+    assert.deepEqual([stills.width, stills.height, stills.frames.map(frame => frame.seconds)], [1920, 1080, [1, 3, 9, 11]]);
+    for (const frame of stills.frames) assert.equal((await sharp(frame.data).metadata()).width, 512);
+    // No layouts from the edit: two detected people split the whole short.
+    const whole = await render(two, true);
+    const { stdout } = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', whole.output]);
+    assert.equal(stdout.trim(), '1080,1920');
+    assert.ok(whole.seen.shots.every(shot => shot.face2) && near(span(whole.seen), [0, 12]), JSON.stringify(whole.seen.shots));
+    for (const shot of whole.seen.shots) assert.ok(shot.face && shot.face.y + shot.face.height <= 960 && shot.face2!.y >= 960, 'left face on top, right face below');
+    assert.ok(whole.seen.captionPages!.every(page => page.box?.y === 872));
+    assert.ok(await seam(whole.output, 1) && await seam(whole.output, 11));
+    // A single layout shows one person; one under 2 s is ignored.
+    const captioned = await render(two, true, [single(0, 3), single(9, 9)]);
+    assert.ok(near(span(captioned.seen), [4, 12]), JSON.stringify(captioned.seen.shots));
+    const seamPages = captioned.seen.captionPages!.filter(page => page.box);
+    assert.ok(seamPages.length && seamPages.every(page => page.box!.y === 872 && page.from >= 4 - 0.1));
+    const middle = await grey(captioned.output, 6);
+    assert.ok(await seam(captioned.output, 6) && !await seam(captioned.output, 1));
+    // Captions are the only difference from the same render without them: on the seam during the split, low otherwise.
+    const plain = await render(two, false, [single(0, 3), single(9, 9)]);
+    const [splitDiff, wideDiff] = [rows(middle, await grey(plain.output, 6), 872, 1048), rows(middle, await grey(plain.output, 6), 1264, 1440)];
+    assert.ok(splitDiff > 3 * wideDiff, `captions on the seam during the split (${splitDiff} vs ${wideDiff})`);
+    const early = await grey(captioned.output, 1), plainEarly = await grey(plain.output, 1);
+    assert.ok(rows(early, plainEarly, 1264, 1440) > 3 * rows(early, plainEarly, 872, 1048), 'captions at their usual place outside the split');
+    // A 1 s piece between two cuts stays inside the split.
+    const cut = await render(two, false, [], [{ startSeconds: 0, endSeconds: 5 }, { startSeconds: 6, endSeconds: 7 }, { startSeconds: 8, endSeconds: 12 }]);
+    assert.ok(cut.seen.shots.every(shot => shot.face2) && near(span(cut.seen), [0, 10]), JSON.stringify(cut.seen.shots));
+    const solo = await render(one, false);
+    assert.ok(!solo.seen.shots.some(shot => shot.face2), 'one detected face keeps the full crop');
+    const leaves = join(directory, 'leaves.mp4');
+    await make(leaves, "split[a][b];[a][b]hstack,drawbox=x=iw/2:y=0:w=iw/2:h=ih:color=black:t=fill:enable='gte(t,6)'");
+    const partial = await render(leaves, false);
+    assert.ok(near(span(partial.seen), [0, 6]), `the split ends where the second person leaves: ${JSON.stringify(partial.seen.shots)}`);
+    // A camera change between two two-person shots stays one split, re-cropped per shot, and does not cut a caption page.
+    const camera = join(directory, 'camera.mp4');
+    await make(camera, "split[a][b];[a][b]hstack,eq=brightness=0.25:enable='gte(t,6)'");
+    const changed = await render(camera, true);
+    assert.ok(changed.seen.shots.length >= 2 && changed.seen.shots.every(shot => shot.face2) && near(span(changed.seen), [0, 12]), JSON.stringify(changed.seen.shots));
+    assert.deepEqual(changed.seen.captionPages!.map(page => [page.from, page.to]), whole.seen.captionPages!.map(page => [page.from, page.to]));
+    assert.ok(await seam(changed.output, 5.5) && await seam(changed.output, 6.5));
+    const portrait = join(directory, 'portrait.mp4');
+    await make(portrait, 'split[a][b];[a][b]hstack', '1080:1920', 900);
+    const tall = await render(portrait, true, [single(0, 3)]);
+    assert.ok(!tall.seen.shots.some(shot => shot.face2) && tall.seen.captionPages!.every(page => !page.box), 'a portrait source never splits');
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 

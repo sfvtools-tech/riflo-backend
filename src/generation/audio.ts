@@ -48,7 +48,7 @@ export async function stageSourceScratch(
   try {
     let bytes = 0;
     if (localSource) {
-      // Only the importer supplies this path, after its complete media validation.
+      // Only the importer (after its complete media validation) or this claim's own staged download supplies this path.
       const details = await stat(localSource);
       bytes = details.size;
       if (!details.isFile() || bytes <= 0 || bytes > maxSourceBytes || (project.source?.bytes != null && bytes !== project.source.bytes)) throw new Error('Local source changed after validation.');
@@ -58,6 +58,7 @@ export async function stageSourceScratch(
         bytes += chunk.length;
         done(bytes > maxSourceBytes ? new Error('Source exceeds its bound.') : null, chunk);
       } }), createWriteStream(source, { flags: 'wx' }), { signal }), trace, false, 190_000);
+      scratch.releaseSource();
     }
     return { directory: scratch.directory, source, bytes, cleanup: scratch.cleanup };
   } catch (error) {
