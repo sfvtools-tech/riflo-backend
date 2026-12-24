@@ -4,8 +4,9 @@ set -euo pipefail
 test "$(uname -s)" = Linux
 test "$(uname -m)" = x86_64
 node -e 'if (+process.versions.node.split(".")[0] < 22) process.exit(1)'
-npm ci
+# CPU only: skip onnxruntime-node's CUDA download on linux/x64.
+ONNXRUNTIME_NODE_INSTALL=skip npm ci
 npm run build
 npm prune --omit=dev
-node --input-type=module -e 'import sharp from "sharp"; await sharp({create:{width:1,height:1,channels:4,background:"white"}}).png().toBuffer()'
+bash deploy/prune-runtime.sh
 tar -czf "../riflo-$(cat RELEASE)-linux-amd64.tar.gz" dist node_modules package.json package-lock.json RELEASE deploy
