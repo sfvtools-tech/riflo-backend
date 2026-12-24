@@ -643,6 +643,26 @@ test('optional video edit failures keep selection, but abort and shutdown stop d
   }
 });
 
+test('a failed video edit is recorded as unknown usage unless it has an HTTP error status', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const source = { text: 'Source.', words: Array.from({ length: 20 }, (_, index) => ({ text: `word${index}.`, start: index, end: index + 1 })) };
+  const answer = { status: 'ok', segments: [{ startSeconds: 2, endSeconds: 8 }, { startSeconds: 12, endSeconds: 18 }] };
+  for (const mode of ['rate-limited', 'transport'] as const) {
+    let calls = 0;
+    const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async () => {
+      if (++calls === 1) return anthropicResponse(answer);
+      if (mode === 'transport') throw new TypeError('fetch failed');
+      return Response.json({ error: { type: 'rate_limit_error', message: 'Slow down' } }, { status: 429 });
+    } });
+    const delivered = await providers.generate(source, { id: mode, feature: 'short_videos', ordinal: 1, attempts: 1, status: 'pending', errorCode: null }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, signal(), markRequest, { deadline: Date.now() + 180_000, actualDurationSeconds: 20 });
+    assert.deepEqual(delivered.value, answer);
+    assert.equal(calls, 2);
+    const edit = delivered.usage.textCalls?.find(call => call.purpose === 'edit');
+    if (mode === 'rate-limited') assert.equal(edit, undefined, 'a 429 was not billed');
+    else assert.equal(edit?.usage.inputTokens, null, 'a transport failure may have been processed, so its cost is unknown');
+  }
+});
+
 test('with captions off and a brand, the edit asks only for cuts and punch-ins, and an unreadable edit ships the selection', async (t) => {
   const warnings: any[] = [];
   t.mock.method(console, 'warn', (_prefix: string, json: string) => warnings.push(JSON.parse(json)));

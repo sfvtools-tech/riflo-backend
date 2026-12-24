@@ -15,6 +15,8 @@ import { shortVideoPromptVersion } from '../../src/generation/prompts/short-vide
 import { createGenerationProviders } from '../../src/generation/providers.js';
 import { GenerationError, unknownUsage, type AttemptResult, type GenerationClaim, type ProviderRequest, type Selection, type ShortVideoContent, type Slot, type Transcript } from '../../src/generation/service.js';
 import { createVideoRenderer, type VideoTimeline } from '../../src/generation/video.js';
+import { createVideoElements, elementsPromptVersion } from '../../src/generation/elements/design.js';
+import { addTextCalls } from '../../src/generation/worker.js';
 
 type CachedTranscript = AttemptResult<Transcript> & { elapsedMilliseconds: number };
 type Usage = {
@@ -52,7 +54,7 @@ export async function runVideoEvaluation(options: ReturnType<typeof parseVideoEv
   const selection: Selection = { x_posts: 0, linkedin_posts: 0, short_videos: count };
   // The app always resolves controls against its built-in defaults (captions on, editing auto).
   const controls = resolveGenerationControls(parseGenerationControls(Object.keys(options.formats).length ? { formats: { short_videos: options.formats } } : undefined, selection), selection, { status: 'resolved', defaults: {} });
-  const runDir = join(options.output, 'runs', shortVideoPromptVersion + (options.settings ? `+${options.settings}` : ''));
+  const runDir = join(options.output, 'runs', shortVideoPromptVersion + (options.settings ? `+${options.settings}` : '') + (env.GENERATION_SHORT_VIDEO_ELEMENTS?.trim() === '1' ? `+${elementsPromptVersion}` : ''));
   const ffprobePath = env.FFPROBE_PATH?.trim() || 'ffprobe';
   const prepare = createSourcePreparer(ffprobePath);
   const plan = [];
@@ -69,6 +71,7 @@ export async function runVideoEvaluation(options: ReturnType<typeof parseVideoEv
   if (!config || !env.FFPROBE_PATH) throw new Error('Paid runs need ANTHROPIC_API_KEY, DEEPGRAM_API_KEY, FFMPEG_PATH and FFPROBE_PATH (node --env-file=.env).');
   // The worker's own adapters, with the local file standing in for the Storage download.
   const providers = createGenerationProviders({ config, audio: createAudioExtractor({ ffmpegPath: config.ffmpegPath, readSource: () => { throw new Error('Eval reads the local source only.'); } }) });
+  const elements = createVideoElements(config, env.FFPROBE_PATH);
   await mkdir(join(options.output, 'transcripts'), { recursive: true });
   const results = [];
   for (const entry of plan) {
@@ -106,9 +109,15 @@ export async function runVideoEvaluation(options: ReturnType<typeof parseVideoEv
         at = performance.now();
         const file = join(dir, `short-${ordinal}.mp4`);
         let timeline: VideoTimeline | undefined;
-        const render = createVideoRenderer({ storage: { uploadFile: async (_path, local) => copyFile(local, file), remove: async () => {} }, readSource: () => createReadStream(entry.source), ffmpegPath: config.ffmpegPath, ffprobePath: env.FFPROBE_PATH, onTimeline: value => { timeline = value; } });
+        const render = createVideoRenderer({ storage: { uploadFile: async (_path, local) => copyFile(local, file), remove: async () => {} }, readSource: () => createReadStream(entry.source), ffmpegPath: config.ffmpegPath, ffprobePath: env.FFPROBE_PATH, onTimeline: value => { timeline = value; }, elements });
         const claim = { project, batch: { controls }, slot, attempt: 1 } as GenerationClaim;
-        const [asset] = await render(generated.value as ShortVideoContent, claim, transcript, AbortSignal.timeout(config.videoRenderTimeoutMilliseconds ?? 600_000));
+        const renderTimeout = config.videoRenderTimeoutMilliseconds ?? 600_000;
+        // Graphics calls bill on the short's generate usage, as in the worker.
+        const onUsage = (calls: NonNullable<AttemptResult<unknown>['usage']['textCalls']>) => {
+          const total = addTextCalls(usage.generate!.usage, calls);
+          usage.generate = { ...usage.generate!, usage: total, usd: usd(estimateCost(total, generated.rates, 'generate').amountMicros) };
+        };
+        const [asset] = await render(generated.value as ShortVideoContent, claim, transcript, AbortSignal.timeout(renderTimeout), { deadline: Date.now() + renderTimeout, onUsage });
         usage.render = { elapsedMilliseconds: Math.round(performance.now() - at) };
         const tiles = 18;
         await runMediaTool(config.ffmpegPath, ['-nostdin', '-v', 'error', '-y', '-i', file, '-vf', `fps=${tiles / asset!.durationSeconds!},scale=180:-1,tile=6x3`, '-frames:v', '1', join(dir, `short-${ordinal}-sheet.jpg`)], { timeout: 120_000 });

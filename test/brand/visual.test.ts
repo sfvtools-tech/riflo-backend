@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { brandFonts, readBrandFontBytes, resolveBrandFont } from '../../src/brand/fonts.js';
 import { createHandler } from '../../src/http/app.js';
-import { contrastRatio, resolveCaptionColour, resolveCarouselTheme } from '../../src/brand/visual.js';
+import { contrastRatio, defaultCarouselThemes, resolveCaptionColour, resolveCarouselTheme, resolveGraphicsSurface } from '../../src/brand/visual.js';
 import { createGenerationProviders } from '../../src/generation/providers.js';
 import { readsSkill } from '../generation/tagged.js';
 
@@ -294,4 +294,13 @@ test('caption accents skip neutral colours and choose contrasting text or brand-
     assert.equal(resolveCaptionColour({ colours: [colour] }, true), colour);
     assert.equal(resolveCaptionColour({ colours: [colour] }), contrastRatio(colour, '#000000') >= 4.5 ? colour : '#FFD400');
   }
+});
+
+test('graphics surfaces follow the brand palette and fall back to dark defaults when white ink would not read', () => {
+  const dark = defaultCarouselThemes.dark;
+  assert.deepEqual(resolveGraphicsSurface(undefined), { surface: dark.background, muted: dark.body });
+  assert.deepEqual(resolveGraphicsSurface({ colours: ['#1A237E', '#f8fafc'] }), { surface: '#1A237E', muted: '#f8fafc' });
+  assert.deepEqual(resolveGraphicsSurface({ colours: ['#1A237E', '#283593'] }), { surface: '#1A237E', muted: dark.body });
+  assert.deepEqual(resolveGraphicsSurface({ colours: ['#FFFF00', '#f8fafc'] }), { surface: dark.background, muted: '#f8fafc' });
+  assert.deepEqual(resolveGraphicsSurface({ colours: ['#747474'] }), { surface: '#747474', muted: '#ffffff' });
 });

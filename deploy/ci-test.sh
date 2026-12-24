@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 : "${FIREBASE_AUTH_EMULATOR_HOST:?}" "${FIRESTORE_EMULATOR_HOST:?}" "${FIREBASE_STORAGE_EMULATOR_HOST:?}"
-: "${FFMPEG_PATH:?}" "${FFPROBE_PATH:?}" "${YT_DLP_PATH:?}"
-[[ -x $FFMPEG_PATH && -x $FFPROBE_PATH && -x $YT_DLP_PATH ]]
+: "${FFMPEG_PATH:?}" "${FFPROBE_PATH:?}" "${YT_DLP_PATH:?}" "${PRODUCER_HEADLESS_SHELL_PATH:?}"
+[[ -x $FFMPEG_PATH && -x $FFPROBE_PATH && -x $YT_DLP_PATH && -x $PRODUCER_HEADLESS_SHELL_PATH ]]
 log=$(mktemp) serial_log=$(mktemp)
 trap 'rm -f "$log" "$serial_log"' EXIT
 # Test files run in parallel; each emulator test file uses its own demo project (test/helpers/emulator.ts).

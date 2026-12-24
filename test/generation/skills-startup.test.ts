@@ -4,6 +4,7 @@ import { verifyPinnedSkills } from '../../src/admin/skills.js';
 import { readdir, readFile } from 'node:fs/promises';
 import { uploadedSkills } from '../../src/generation/skills/ids.js';
 import { skillNames } from '../../src/generation/providers.js';
+import { graphicsSkills } from '../../src/generation/elements/design.js';
 
 const skills = { blog: { id: 'skill_a', version: '1' }, 'x-post': { id: 'skill_b', version: '2' } };
 
@@ -30,10 +31,10 @@ test('a pinned version with another skill name fails startup; an unreachable API
 test('every SKILL.md header meets Anthropic limits, matches its folder and is pinned', async () => {
   const root = new URL('../../src/generation/skills/', import.meta.url);
   const folders = (await readdir(root, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
-  assert.deepEqual(folders, [...skillNames].sort());
+  assert.deepEqual(folders, [...skillNames, ...graphicsSkills].sort());
   assert.deepEqual(Object.keys(uploadedSkills).sort(), folders);
   for (const folder of folders) {
-    const header = /^---\nname: (.+)\ndescription: "(.+)"\n---\n/.exec(await readFile(new URL(`${folder}/SKILL.md`, root), 'utf8'));
+    const header = /^---\nname: (.+)\ndescription: "?(.+?)"?\n---\n/.exec(await readFile(new URL(`${folder}/SKILL.md`, root), 'utf8'));
     assert.ok(header, `${folder}: missing name/description frontmatter`);
     const [, name, description] = header;
     // The uploaded folder is named after the repo folder, and Anthropic requires it to equal the skill name.

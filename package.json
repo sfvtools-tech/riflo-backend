@@ -9,7 +9,7 @@
     "typecheck": "tsc",
     "access:admin": "tsx src/admin/access.ts",
     "test": "node --import tsx --test --test-timeout=60000 'test/**/*.test.ts'",
-    "build": "tsc --project tsconfig.build.json && cp src/generation/face/facefinder src/generation/face/LICENSE dist/generation/face/",
+    "build": "tsc --project tsconfig.build.json && cp src/generation/face/facefinder src/generation/face/LICENSE dist/generation/face/ && cp -R src/generation/elements/guide.md src/generation/elements/fonts dist/generation/elements/",
     "worker": "node dist/worker.js",
     "dev:worker": "tsx watch --clear-screen=false --env-file=.env src/worker.ts",
     "skills:upload": "node --env-file=.env --import tsx src/admin/skills.ts"
@@ -17,8 +17,11 @@
   "type": "module",
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.82",
+    "@hyperframes/core": "0.10.61",
+    "@hyperframes/producer": "0.10.61",
     "ai": "^7.0.143",
     "firebase-admin": "^14.5.0",
+    "gsap": "3.15.1",
     "sharp": "^0.35.5",
     "twitter-text": "^3.1.0",
     "uuid": "^14.0.3"
@@ -40,5 +43,8 @@
     "@firebase/firestore": {
       "@grpc/grpc-js": "1.14.6"
     }
+  },
+  "puppeteer": {
+    "skipDownload": true
   }
 }
