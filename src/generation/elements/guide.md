@@ -91,7 +91,7 @@ Finish
 Each of these reads as generic or machine-made:
 - Glass or frosted panels, glow, gradient blobs, glossy orbs or 3D blobs, grain, sparkles, decorative grids, emoji.
 - Gradient or shimmer text, hue-to-hue gradient fills, neon or coloured borders.
-- Pills or badges, small wide-tracked uppercase labels above a headline, 01/02 numbering, generic labels nobody said ("Key takeaway", "Step 1").
+- Pills or badges, small wide-tracked uppercase labels above a headline, numbers or labels nobody said (01/02 numbering, "Key takeaway", "Step 1").
 - Logos, app icons or look-alikes of real brands and products: name them in type instead.
 - Stock symbols for abstract ideas: a lightbulb for "idea", a rocket for "growth". Drawing the thing the speaker actually names, in this short's visual system, is not clip-art.
 - Em or en dashes, curly quotes, the ellipsis character or arrows anywhere in the page; plain hyphen and straight quotes only.

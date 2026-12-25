@@ -35,6 +35,7 @@ A plan with too few graphics fails quietly, and long unchanged stretches lose vi
 ## Shape the whole short
 
 - The turn gets the strongest element in the plan, and nothing earlier uses its form or scale first.
+- A section marker belongs only where the speaker announces structure aloud: counts through points or names the next part. It shows where the viewer is in the whole, which the ear loses, not the caption's words. A short that makes one point has no sections.
 - When the speaker returns to something said earlier, the graphic can return too: same place, type and shape, now in the state the speech has moved it to.
 
 ## Check the plan
