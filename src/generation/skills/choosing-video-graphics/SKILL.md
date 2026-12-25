@@ -25,7 +25,7 @@ A metaphor has to read cold, in the second it is up.
 
 ## Hard to show is not a reason to skip
 
-A plan with too few graphics fails quietly, and long unchanged stretches lose viewers the way they would in any edit: the viewer loses structure, and the creator's best line lands no harder than their filler. A short span, no free space, a crowded neighbour, a quiet stretch or the words already showing in the caption are design problems with fixes (a smaller form, a joined span, another place, the word given a new role), not skip reasons. A skip in plan.skipped names what the moment itself lacks.
+A plan with too few graphics fails quietly, and long unchanged stretches lose viewers the way they would in any edit: the viewer loses structure, and the creator's best line lands no harder than their filler. A short span, no free space, a crowded neighbour, a quiet stretch or the words already showing in the caption are design problems with fixes (a smaller form, a joined span, another place, the whole frame, the picture moved, the word given a new role), not skip reasons. A skip in plan.skipped names what the moment itself lacks.
 
 ## Stay true to the speaker
 

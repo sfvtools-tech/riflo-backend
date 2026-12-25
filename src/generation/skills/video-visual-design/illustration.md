@@ -36,7 +36,7 @@ Read before drawing an illustration, diagram or full-frame panel. finish.md cove
 - The ground is designed: --brand-surface plus at most one large form in a nearby value (a floor band, a big shape bleeding off an edge), so there is a place, not a void. The subject holds the strongest contrast and the accent; the ground stays quiet.
 - Size the subject from the panel, its visual weight slightly above the centre of its area, margins clear and uneven.
 - Three depths read as space: ground, subject, and one nearer element overlapping it or cropped by the frame edge.
-- A panel sharing the frame with the speaker has a straight, full-width seam placed for a reason, and is tall enough that its subject reads as the frame's subject; a strip that only holds a thumbnail is a lower third. For the idea the short turns on, the panel can take the face's place for its seconds.
+- A panel sharing the frame with the speaker never crosses them: its straight seam sits where the picture has been moved clear, and it is tall enough that its subject reads as the frame's subject; a strip that only holds a thumbnail is a lower third. For the idea the short turns on, the panel can take the face's place for its seconds.
 - A cutaway shows the shell first, then opens on the word. The cut face takes its own flat tone, darker than outside and inside, so the two separate.
 
 ## One language across the short
