@@ -40,6 +40,7 @@ The output is H.264 in yuv420p at CRF 23, and the platform re-encodes it again. 
 
 - Colour is stored at half resolution in each direction. Brightness keeps full detail; hue does not. A thin coloured line, small coloured text or a coloured edge against a different hue of similar lightness smears and loses its colour at 2-4 px. Let lightness carry every edge that matters; hue can only tint areas.
 - Large smooth gradients and soft vignettes band into visible steps, and fine noise turns to blocks. Flat fills and hard edges survive compression best.
+- When a fade edge or scrim is needed, ease its stops the way the eye reads light: several stops along an exponential curve (opacity roughly 0, 0.02, 0.06, 0.15, 0.3, 0.55, 0.8, 1 across the fade), not two linear stops, which leave a visible line where the fade starts and ends.
 
 ## Colour as meaning
 

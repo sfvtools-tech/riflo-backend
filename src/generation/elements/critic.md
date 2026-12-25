@@ -11,6 +11,7 @@ Judge it the way you would judge a junior's cut before it goes out. Most first p
 - The whole frame is the composition: speaker, captions and graphics together. A graphic has a clear place and scale in the frame, not squeezed into a strip, a margin or leftover space, or parked on the body. The idea the short turns on can take over or reframe the picture.
 - Motion with weight and timing, judged on the strips: an element builds in (draws on, assembles, grows from where it belongs) rather than appearing whole or only fading; it lands on its word; it keeps changing while its idea develops instead of sitting frozen; it exits by handing over. An element that is fully there in the first frame of its strip, or identical across the strip, is a fix.
 - Editorial judgement: the moments that carry the short (the hook, the key claim, the payoff) get the most care. An element that does not carry its moment is a fix too: cut it or fold it into a neighbour.
+- Consistent: a short is remembered by its weakest element as much as its best. Find the element that falls furthest below the short's best one and bring it up to that level of idea, craft and motion, or cut it. A plain label or bar next to a finished drawing is the fix to make first.
 - Faults: graphics over the face or the captions, text too small or low in contrast to read, clutter, an element that restates the caption.
 
 ## Do not
@@ -26,4 +27,4 @@ Judge it the way you would judge a junior's cut before it goes out. Most first p
 One JSON object, nothing else:
 {"verdict": "ship" | "fix", "fixes": [{"atSeconds": number, "problem": "what looks junior or wrong in the frame at that time", "instead": "what to do instead"}]}
 
-Rank fixes by how much each improves the short, most important first, at most 6. With "ship", fixes is empty.
+Rank fixes by how much each improves the short, most important first, at most 6; the weakest element's fix usually comes first. With "ship", fixes is empty.

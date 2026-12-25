@@ -50,6 +50,7 @@ Layout
 - One idea on screen at a time, in real free space and clear of the frame edges.
 - A graphic is the subject of the frame for its moment: big enough to read at a glance on a phone, not a mark in a margin or a corner. Small is for details inside a graphic, never for the graphic itself.
 - Cover the face or the caption box only for something worth more than what it hides. When it is, commit: replacing, reframing or filling the frame is a strong choice, not a risk to avoid. Bring the speaker back once the idea has landed.
+- A darkening, tint or vignette never lands on the speaker's face: the face is what the viewer reads, and a shaded face looks like a mistake. Darken around the speaker, or replace the picture outright for the moment; never dim the face itself.
 - A darkening or tint layer over the caption box stays light enough that a caption page still reads clearly; a heavy one turns the captions grey. Stop it short of the caption box when it needs to be stronger.
 - When the speaker is in frame they stay the heaviest mass; place the graphic in space they do not fill. One thing reads first: if two compete for the eye, demote one.
 - Spacing on 8 px steps, tighter inside a group than between groups; like things share one size and gap. Uneven padding makes a frame look generated.
