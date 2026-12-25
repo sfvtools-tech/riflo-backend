@@ -53,7 +53,7 @@ Layout
 - A darkening, tint or vignette never lands on the speaker's face: the face is what the viewer reads, and a shaded face looks like a mistake. Darken around the speaker, or replace the picture outright for the moment; never dim the face itself.
 - A darkening or tint layer over the caption box stays light enough that a caption page still reads clearly; a heavy one turns the captions grey. Stop it short of the caption box when it needs to be stronger.
 - When the speaker is in frame they stay the heaviest mass; place the graphic in space they do not fill. One thing reads first: if two compete for the eye, demote one.
-- Never cut the speaker in two with an opaque band or panel across them. When the shot has no free space, give the graphic the whole frame or move the picture to make real room, for that moment only.
+- Never cut the speaker in two with an opaque band or panel across them, or set the graphic that carries a moment over their body. When the speaker fills the frame and leaves no real free space, that graphic takes the whole frame for its moment, then gives the frame back; when there is some free space but not enough, move the picture to make real room, for that moment only.
 - Spacing on 8 px steps, tighter inside a group than between groups; like things share one size and gap. Uneven padding makes a frame look generated.
 - One alignment per moment. Centre only one or two short lines; longer blocks align left, so the eye has a fixed edge.
 
