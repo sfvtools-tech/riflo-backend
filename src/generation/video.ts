@@ -32,6 +32,26 @@ export function wideCards(width: number, height: number) {
   const top = { x: 48, y: 150, width: 984, height: Math.round(984 * height / width / 2) * 2 }, closeY = top.y + top.height + 190;
   return { top, close: { x: 48, y: closeY, width: 984, height: 1920 - 150 - closeY }, captionY: top.y + top.height + 95 - captionLayout.height / 2 };
 }
+type Rect = { x: number; y: number; width: number; height: number };
+/** The expand transition: 10 frames into a wide stretch and 10 out of it, eased in and out. */
+export const morphFrames = 10;
+export const morphEase = (p: number) => p < 0.5 ? 4 * p ** 3 : 1 - (-2 * p + 2) ** 3 / 2;
+/** The picture at ease e (0 the normal crop, 1 the wide cards): the close-up rect, its source crop and corner radius, and the top card's y, which follows the rect and never crosses it. */
+export function wideMorph(source: { width: number; height: number }, face: { cx: number; cy: number; height: number }, close: Rect, cards: ReturnType<typeof wideCards>, e: number) {
+  const lerp = (a: number, b: number) => a + (b - a) * e, even = (v: number) => Math.round(v / 2) * 2;
+  const rect = { x: Math.round(lerp(0, cards.close.x)), y: Math.round(lerp(0, cards.close.y)), width: even(lerp(1080, cards.close.width)), height: even(lerp(1920, cards.close.height)) };
+  const height = lerp(source.height, close.height), width = Math.min(source.width, height * rect.width / rect.height), eyeY = (face.cy - face.height * 0.15) * source.height;
+  const crop = { width: Math.floor(width), height: Math.floor(height), x: Math.floor(Math.max(0, Math.min(source.width - width, face.cx * source.width - width / 2))), y: Math.floor(Math.max(0, Math.min(source.height - height, eyeY - height / 3))) };
+  return { rect, crop, radius: lerp(0, 32), topY: rect.y - 190 - cards.top.height };
+}
+/** Where the expand plays: in where the frame before a wide stretch is a normal one, out where the frame after is; never at the clip's ends or beside a split. */
+export function wideTransitions(wides: Array<{ startFrame: number; endFrame: number }>, splits: Array<{ startFrame: number; endFrame: number }>, total: number) {
+  const inSplit = (frame: number) => splits.some(s => frame >= s.startFrame && frame < s.endFrame);
+  return wides.flatMap(w => [
+    ...(w.startFrame > 0 && !inSplit(w.startFrame - 1) ? [{ startFrame: w.startFrame, into: true }] : []),
+    ...(w.endFrame < total && !inSplit(w.endFrame) ? [{ startFrame: w.endFrame - morphFrames, into: false }] : []),
+  ]);
+}
 // A source face box in output pixels, through a crop scaled into an output rectangle and clamped to it.
 function panelFace(face: { cx: number; cy: number; width: number; height: number }, source: { width: number; height: number }, crop: { x: number; y: number; width: number; height: number }, box: { x: number; y: number; width: number; height: number }) {
   const scale = box.height / crop.height;
@@ -140,7 +160,9 @@ export function wideStretches(marks: Array<[number, number]>, runs: Array<{ star
   // Page edges floor word starts and `at` ceils them: a mark starts a frame early so a page it starts on is kept.
   let pieces = marks.flatMap(([from, to]) => joined.map(([a, b]) => [Math.max(from - 1, a), Math.min(to, b)] as [number, number]));
   for (const split of splits) pieces = pieces.flatMap(([a, b]) => split.endFrame <= a || split.startFrame >= b ? [[a, b] as [number, number]] : [[a, split.startFrame], [split.endFrame, b]] as Array<[number, number]>);
-  return pieces.map(([a, b]) => ({ startFrame: edges.find(e => e >= a)!, endFrame: edges.findLast(e => e <= b)! })).filter(p => p.endFrame - p.startFrame >= minimum);
+  // Touching pieces join, so the picture never expands out and straight back in.
+  return pieces.map(([a, b]) => ({ startFrame: edges.find(e => e >= a)!, endFrame: edges.findLast(e => e <= b)! })).filter(p => p.endFrame - p.startFrame >= minimum)
+    .reduce<Array<{ startFrame: number; endFrame: number }>>((joined, p) => { const last = joined.at(-1); if (last && last.endFrame >= p.startFrame) last.endFrame = p.endFrame; else joined.push(p); return joined; }, []);
 }
 
 /** 4 stills (JPEG within 512x512) spread evenly over the kept selection, for the edit turn; none for a portrait source, whose edit never uses them. */
@@ -556,6 +578,12 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         ?? paired.toSorted((a, b) => Math.max(a.startFrame - frame, frame - a.endFrame) - Math.max(b.startFrame - frame, frame - b.endFrame))[0])!.value;
       const stretches = punchSchedule({ ...plan, segments: original.segments }, { ...transcript, shots }, renderSegments, offsets, framing, [...splits, ...wides].sort((a, b) => a.startFrame - b.startFrame));
       const splitSpans: Array<[number, number]> = [], wideSpans: Array<[number, number]> = [];
+      const transitions = cards ? wideTransitions(wides, splits, totalFrames) : [];
+      const morphAt = (frame: number) => {
+        const into = transitions.find(t => frame >= t.startFrame && frame < t.startFrame + morphFrames);
+        const p = into && (frame - into.startFrame + 1) / (morphFrames + 1);
+        return into ? morphEase(into.into ? p! : 1 - p!) : undefined;
+      };
       const inputs = [...segmentInputs];
       const pictureShots: ElementsInput['shots'] = [];
       if (captions) inputs.push('-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '0', '-i', captions.path);
@@ -565,6 +593,8 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         // Keep seek-relative PTS so picture and shot boundaries share the same frame clock.
         const chain = `[${index}:V:0]trim=start=${lead.toFixed(6)},setpts=PTS-${lead.toFixed(6)}/TB,fps=${fps}:start_time=0,trim=end_frame=${frames},setpts=PTS-STARTPTS`;
         const points = [...new Set([0, frames, ...stretches[index]!.flatMap(p => [p.startFrame, p.endFrame]), ...[...splits, ...wides].flatMap(p => [p.startFrame, p.endFrame]).map(f => f - bases[index]!).filter(f => f > 0 && f < frames),
+          // Each transition frame is its own piece.
+          ...transitions.flatMap(t => Array.from({ length: morphFrames + 1 }, (_, k) => t.startFrame + k - bases[index]!)).filter(f => f > 0 && f < frames),
           ...(shots ?? []).flatMap(s => [s.start, s.end]).map(t => Math.round((t - segment.startSeconds) * fps) - offsets[index]!).filter(f => f > 0 && f < frames)])].sort((a, b) => a - b);
         const ranges = points.slice(0, -1).map((start, i) => ({ start, end: points[i + 1]! }));
         const parts = [`${chain},split=${ranges.length}${ranges.map((_, i) => `[part${index}_${i}]`).join('')}`];
@@ -591,20 +621,26 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
           }
           const close = cards && wides.some(p => start >= p.startFrame && start < p.endFrame) ? closeUps.find(p => start >= p.startFrame && start < p.endFrame) : undefined;
           if (close) {
-            const { top, close: bottom } = cards!, crop = close.value, face = close.shot.face!;
+            const { top, close: bottom } = cards!, face = close.shot.face!, e = morphAt(start);
+            // Static wide pieces use the close-up crop as is; transition frames are framed between the normal crop and it.
+            const morph = e === undefined ? { rect: bottom, crop: close.value, radius: 32, topY: top.y } : wideMorph(framing, face, close.value, cards!, e);
+            const upper = { ...top, y: morph.topY }, showTop = upper.y + upper.height > 0;
             const from = (pictureFrame + range.start) / fps, to = (pictureFrame + range.end) / fps;
             if (wideSpans.at(-1)?.[1] === from) wideSpans.at(-1)![1] = to;
             else wideSpans.push([from, to]);
-            pictureShots.push({ from, to, zoom: 1, face: panelFace(face, framing, crop, bottom), face2: panelFace(face, framing, { x: 0, y: 0, width: framing.width, height: framing.height }, top) });
+            const face2 = showTop ? panelFace(face, framing, { x: 0, y: 0, width: framing.width, height: framing.height }, upper) : undefined;
+            pictureShots.push({ from, to, zoom: 1, face: panelFace(face, framing, morph.crop, morph.rect), ...(face2 && face2.y >= 0 ? { face2 } : {}) });
             // Rounded corners: one mask frame per card, which alphamerge repeats for the whole piece.
-            const mask = (box: typeof top, name: string) => `color=black:s=${box.width}x${box.height}:r=${fps}:d=1,trim=end_frame=1,format=gray,geq=lum='255*clip(32.5-hypot(max(0,abs(X-${(box.width - 1) / 2})-${box.width / 2 - 32}),max(0,abs(Y-${(box.height - 1) / 2})-${box.height / 2 - 32})),0,1)'[${name}${id}]`;
+            const mask = (box: Rect, r: number, name: string) => `color=black:s=${box.width}x${box.height}:r=${fps}:d=1,trim=end_frame=1,format=gray,geq=lum='255*clip(${r + 0.5}-hypot(max(0,abs(X-${(box.width - 1) / 2})-${box.width / 2 - r}),max(0,abs(Y-${(box.height - 1) / 2})-${box.height / 2 - r})),0,1)'[${name}m${id}]`;
+            const card = (name: string, filters: string[], box: Rect, r: number) => r < 1 ? [`[${name}${id}]${[...filters, `scale=${box.width}:${box.height}`, 'setsar=1'].join(',')}[${name}c${id}]`]
+              : [mask(box, r, name), `[${name}${id}]${[...filters, `scale=${box.width}:${box.height}`, 'setsar=1', 'format=yuva420p'].join(',')}[${name}f${id}]`, `[${name}f${id}][${name}m${id}]alphamerge[${name}c${id}]`];
+            const { rect, crop } = morph;
             // An HDR source goes to SDR first, so the 8-bit cards and darkening work on SDR values; the final conversion is then a no-op.
-            parts.push(`[part${id}]trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS${toSdr ? `,scale=w=iw:h=ih${toSdr}` : ''},split=3[wb${id}][wt${id}][wc${id}]`,
+            parts.push(`[part${id}]trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS${toSdr ? `,scale=w=iw:h=ih${toSdr}` : ''},split=${showTop ? 3 : 2}[wb${id}][wc${id}]${showTop ? `[wt${id}]` : ''}`,
               // A blurred, darkened copy of the scene behind the cards, blurred small to keep it cheap.
               `[wb${id}]scale=135:240:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=135:240,boxblur=5:2,lutyuv=y=16+(val-16)*0.45,scale=1080:1920:flags=bilinear,setsar=1[wbg${id}]`,
-              mask(top, 'wtm'), `[wt${id}]scale=${top.width}:${top.height},setsar=1,format=yuva420p[wtf${id}]`, `[wtf${id}][wtm${id}]alphamerge[wtc${id}]`,
-              mask(bottom, 'wcm'), `[wc${id}]crop=${crop.width}:${crop.height}:${crop.x}:${crop.y},scale=${bottom.width}:${bottom.height},setsar=1,format=yuva420p[wcf${id}]`, `[wcf${id}][wcm${id}]alphamerge[wcc${id}]`,
-              `[wbg${id}][wtc${id}]overlay=${top.x}:${top.y}[wo${id}]`, `[wo${id}][wcc${id}]overlay=${bottom.x}:${bottom.y},setsar=1[piece${id}]`);
+              ...(showTop ? card('wt', [], top, 32) : []), ...card('wc', [`crop=${crop.width}:${crop.height}:${crop.x}:${crop.y}`], rect, morph.radius),
+              showTop ? `[wbg${id}][wtc${id}]overlay=${top.x}:${upper.y}[wo${id}]` : `[wbg${id}]null[wo${id}]`, `[wo${id}][wcc${id}]overlay=${rect.x}:${rect.y},setsar=1[piece${id}]`);
             return;
           }
           // Never letterbox: a no-speaker shot (card, screen) keeps the portrait crop of the nearest speaker shot.
@@ -644,7 +680,13 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
       if (captions) {
         // While a split piece shows, the captions sit centred on the seam, in a wide piece in the gap between the cards; half-frame-early edges keep rounding off frame times.
         const during = (spans: Array<[number, number]>) => spans.map(([a, b]) => `gte(t,${(a - 0.5 / fps).toFixed(4)})*lt(t,${(b - 0.5 / fps).toFixed(4)})`).join('+') || '0';
-        const y = splitSpans.length || wideSpans.length ? `'if(${during(splitSpans)},${seamCaptionY},if(${during(wideSpans)},${cards?.captionY ?? captionLayout.y},${captionLayout.y}))'` : captionLayout.y;
+        // During a transition they glide between their usual place and the gap on the picture's eased curve.
+        const gapY = cards?.captionY ?? captionLayout.y;
+        const glides = transitions.map(t => {
+          const p = `(${t.into ? '' : '1-'}(floor(t*${fps}+0.5)-${t.startFrame - 1})/${morphFrames + 1})`;
+          return [during([[t.startFrame / fps, (t.startFrame + morphFrames) / fps]]), `${captionLayout.y}+${gapY - captionLayout.y}*if(lt(${p},0.5),4*pow(${p},3),1-pow(2-2*${p},3)/2)`];
+        });
+        const y = splitSpans.length || wideSpans.length ? `'if(${during(splitSpans)},${seamCaptionY},${glides.map(([when, at]) => `if(${when},${at},`).join('')}if(${during(wideSpans)},${gapY},${captionLayout.y}))${')'.repeat(glides.length)}'` : captionLayout.y;
         filters.push(`[${renderSegments.length}:v]fps=${fps}[cap]`, `[scaled][cap]overlay=x=${captionLayout.x}:y=${y}:eof_action=pass:repeatlast=0[out]`);
       }
 

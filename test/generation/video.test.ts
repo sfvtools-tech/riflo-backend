@@ -10,7 +10,7 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { createSourcePreparer } from '../../src/projects/adapters.js';
 import { allowedSourceFormats } from '../../src/shared/media-tool.js';
-import { createVideoRenderer, editFrames, findQuietestOffset, splitStretches, wideCards, wideStretches, parseLoudnormStats, resolveCutSegments, jlCutOffsets } from '../../src/generation/video.js';
+import { createVideoRenderer, editFrames, findQuietestOffset, splitStretches, wideCards, wideMorph, wideStretches, wideTransitions, morphEase, morphFrames, parseLoudnormStats, resolveCutSegments, jlCutOffsets } from '../../src/generation/video.js';
 import type { GenerationClaim, ShortVideoContent } from '../../src/generation/service.js';
 import type { ElementsInput } from '../../src/generation/elements/types.js';
 import { shortVideoLimits } from '../../src/generation/config.js';
@@ -324,6 +324,28 @@ test('wide stretches keep only close-up frames outside splits, snapped inward to
   assert.deepEqual(run([[31, 195]], [[0, 420]], [], [30, 75, 120, 195]), [[30, 195]], 'a mark starting a frame after its page edge keeps that page');
   assert.deepEqual(run([[31, 195]], [[31, 420]], [], [30, 75, 120, 195]), [[75, 195]], 'but never before its close-up run');
   assert.deepEqual(wideCards(1920, 1080), { top: { x: 48, y: 150, width: 984, height: 554 }, close: { x: 48, y: 894, width: 984, height: 876 }, captionY: 711 });
+  assert.deepEqual(run([[30, 150], [150, 300]], [[0, 420]]), [[29, 300]], 'touching pieces join, so there is no out-then-in');
+});
+
+test('the expand morph starts at the normal crop, ends at the cards, and the top card never crosses the close-up', async () => {
+  const { faceCrop, splitCrop } = await import('../../src/generation/face.js');
+  const source = { width: 1920, height: 1080 }, face = { cx: 0.6, cy: 0.35, width: 0.12, height: 0.25 }, cards = wideCards(1920, 1080);
+  const close = splitCrop(1920, 1080, face, cards.close, false)!, normal = faceCrop(1920, 1080, { ...face, found: true });
+  const start = wideMorph(source, face, close, cards, 0), end = wideMorph(source, face, close, cards, 1);
+  assert.deepEqual(start.rect, { x: 0, y: 0, width: 1080, height: 1920 });
+  assert.ok(start.radius === 0 && start.crop.height === 1080 && start.crop.y === 0 && Math.abs(start.crop.x - normal.x) <= 2 && Math.abs(start.crop.width - normal.width) <= 2, JSON.stringify([start.crop, normal]));
+  assert.deepEqual([end.rect, end.radius, end.topY], [cards.close, 32, cards.top.y]);
+  assert.ok(['x', 'y', 'width', 'height'].every(key => Math.abs(end.crop[key as 'x'] - close[key as 'x']) <= 1), JSON.stringify([end.crop, close]));
+  for (let k = 0; k < morphFrames; k++) {
+    const { rect, topY } = wideMorph(source, face, close, cards, morphEase((k + 1) / (morphFrames + 1)));
+    assert.ok(topY + cards.top.height < rect.y, `frame ${k}`);
+  }
+});
+
+test('the expand plays only after a normal frame and before one: never at the clip ends or beside a split', () => {
+  const pieces = (list: Array<[number, number]>) => list.map(([startFrame, endFrame]) => ({ startFrame, endFrame }));
+  assert.deepEqual(wideTransitions(pieces([[0, 100], [200, 300], [400, 420]]), pieces([[300, 350]]), 420), [{ startFrame: 90, into: false }, { startFrame: 200, into: true }, { startFrame: 400, into: true }]);
+  assert.deepEqual(wideTransitions(pieces([[100, 200]]), pieces([[50, 100], [200, 250]]), 420), []);
 });
 
 test('a wide mark on one speaker shows the whole frame above a close-up with captions in the gap', {
@@ -349,8 +371,12 @@ test('a wide mark on one speaker shows the whole frame above a close-up with cap
       transcript, new AbortController().signal, { localSource: source });
     const { stdout } = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', output]);
     assert.equal(stdout.trim(), '1080,1920');
-    const wide = seen!.shots.filter(shot => shot.face2);
-    assert.ok(wide.length && Math.abs(wide[0]!.from - 4) < 0.1 && Math.abs(wide.at(-1)!.to - 9) < 0.1, JSON.stringify(seen!.shots));
+    // 10 one-frame transition pieces expand in after 4 s and 10 collapse out before 9 s; the top card never overlaps the close-up.
+    const morph = seen!.shots.filter(shot => Math.abs(shot.to - shot.from - 1 / 30) < 1e-6);
+    assert.ok(morph.length === 20 && morph.filter(shot => shot.from < 6).every(shot => shot.from >= 4 - 0.1 && shot.to <= 4 + 11 / 30) && morph.filter(shot => shot.from > 6).every(shot => shot.from >= 9 - 11 / 30 && shot.to <= 9 + 0.1), JSON.stringify(morph));
+    for (const shot of seen!.shots.filter(shot => shot.face2)) assert.ok(shot.face2!.y + shot.face2!.height <= shot.face!.y);
+    const wide = seen!.shots.filter(shot => shot.face2 && !morph.includes(shot));
+    assert.ok(wide.length && Math.abs(wide[0]!.from - 4 - 1 / 3) < 0.1 && Math.abs(wide.at(-1)!.to - 9 + 1 / 3) < 0.1, JSON.stringify(seen!.shots));
     for (const shot of wide) assert.ok(shot.face!.y >= 894 && shot.face2!.y >= 150 && shot.face2!.y + shot.face2!.height <= 704, 'close-up face in the lower card, whole-frame face in the top card');
     assert.ok(seen!.captionPages!.filter(page => page.box).every(page => page.box!.y === 711 && page.from >= 4 - 0.1) && seen!.captionPages!.some(page => page.box));
     assert.ok(seen!.shots.every(shot => shot.zoom === 1), 'no punch-in inside a wide stretch');
