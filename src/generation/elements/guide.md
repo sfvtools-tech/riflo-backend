@@ -47,8 +47,8 @@ Content
 - The words are a machine transcript and can be misheard. A figure or name that does not fit what is said around it is never shown as heard; build the moment from the words you can trust. The only correction allowed is the spelling of a name.
 
 Layout
-- One idea on screen at a time, in real free space and clear of the frame edges.
-- A graphic is the subject of the frame for its moment: big enough to read at a glance on a phone, not a mark in a margin or a corner. Small is for details inside a graphic, never for the graphic itself.
+- Each element sits in real free space, with its text clear of the frame edges.
+- The graphic that carries a moment is big enough to read at a glance on a phone. A small element at an edge can stay up while it tracks what is said; the moment the speaker is talking about is never the small one.
 - Cover the face or the caption box only for something worth more than what it hides. When it is, commit: replacing, reframing or filling the frame is a strong choice, not a risk to avoid. Bring the speaker back once the idea has landed.
 - A darkening, tint or vignette never lands on the speaker's face: the face is what the viewer reads, and a shaded face looks like a mistake. Darken around the speaker, or replace the picture outright for the moment; never dim the face itself.
 - A darkening or tint layer over the caption box stays light enough that a caption page still reads clearly; a heavy one turns the captions grey. Stop it short of the caption box when it needs to be stronger.
@@ -82,7 +82,7 @@ Finish
 - Set transform-origin at the edge, word or point the element is anchored to; growing from the wrong point looks pasted on.
 - Exits leave the way the element came or continue its travel, and related elements share one direction, so the viewer can track them.
 - Eases: arrivals decelerate; exits accelerate (power2.in) and run shorter than the entrance, so the element lets go of the eye quickly. No elastic.
-- Between moments: when the next continues the same subject, carry the element across (move, resize, recolour it) instead of exit then enter. A new subject waits until the old one has left. Never crossfade two states in one spot, since every frame of the overlap shows both.
+- Between moments: when the next continues the same subject, carry the element across (move, resize, recolour it) instead of exit then enter. A new subject waits until the old one in that place has left. Never crossfade two states in one spot, since every frame of the overlap shows both.
 - At 30 fps, anything that travels more than about 100 px between frames shows as separate copies. Shorten the travel or blur it during the move.
 - No idle loops, pulses or orbiting; slow linear drift only as a deliberate hold.
 
