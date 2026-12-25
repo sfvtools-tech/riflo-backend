@@ -8,6 +8,7 @@ import { Readable } from 'node:stream';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { APICallError, generateText, jsonSchema, NoObjectGeneratedError, Output, type ModelMessage } from 'ai';
 import { isRecord } from '../shared/id.js';
+import { readWithTimeout, type BrandProfile } from '../brand/service.js';
 import { safeWorkerCode, workerEvent } from '../worker-health.js';
 import { GenerationError, unknownUsage, type EditFrames, type GenerationProviders, type GenerationUsage, type GenerationValue, type RateSnapshot, type Shot } from './service.js';
 import { anthropicDefaults, carouselLimits, carouselTextLimits, knownAnthropicModels, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, type GenerationConfig } from './config.js';
@@ -177,8 +178,9 @@ async function boundedJson(response: Response, signal: AbortSignal) {
   finally { reader.releaseLock(); }
 }
 
-export function createGenerationProviders({ config, audio, request = fetch, now = Date.now }: {
+export function createGenerationProviders({ config, audio, readBrand, request = fetch, now = Date.now }: {
   config: GenerationConfig;
+  readBrand?: (uid: string) => Promise<BrandProfile | null>;
   audio: (project: Project, signal: AbortSignal, localSource?: string) => Promise<{ path: string; shots?: Shot[]; cleanup: () => Promise<void> }>;
   request?: typeof fetch;
   now?: () => number;
@@ -200,6 +202,12 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
         const details = await traceWorkerAwait('transcription.audio-stat', () => stat(file.path), { projectId: project.id });
         if (details.size <= 0 || details.size > sourceAudioBytes(acceptedSourceLimits(project))) throw new GenerationError(422, 'audio_too_large', 'The extracted audio exceeds the processing limit.');
         const query = new URLSearchParams({ model: config.transcriptionModel, language: config.transcriptionLanguage, smart_format: 'true', punctuate: 'true' });
+        // The saved brand name helps Deepgram spell it. Without it, transcription goes on as before.
+        const brandName = readBrand && await readWithTimeout(readBrand(project.uid), 'Brand read').then(profile => profile?.name?.trim(), error => {
+          workerEvent('brand.read_failed', { code: safeWorkerCode(error) }, 'warn');
+          return undefined;
+        });
+        if (brandName && config.transcriptionModel.startsWith('nova-3')) query.append('keyterm', brandName);
         await traceWorkerAwait('transcription.mark-provider', () => onRequest({ provider: 'deepgram', model: config.transcriptionModel, rates: snapshot, promptVersion: null }), { projectId: project.id });
         try {
           upload = createReadStream(file.path);
