@@ -161,6 +161,7 @@ test('split framing keeps the face at or under 40% of the panel, inside the sour
   assert.equal(splitCrop(1920, 1080, { cx: 0.3, cy: 0.4, height: 0.6 }), null, 'a face too large to frame is not split');
   assert.equal(splitCrop(640, 360, { cx: 0.3, cy: 0.4, height: 0.2 }), null, 'a tiny source would need more than 2x upscale');
   assert.deepEqual(splitCrop(1920, 1080, { cx: 0.5, cy: 0.4, height: 0.44 }, { width: 984, height: 876 }, false), { width: 1213, height: 1080, x: 353, y: 0 }, 'a wide close-up takes the full height past 40%');
+  assert.equal(splitCrop(1920, 1080, { cx: 0.5, cy: 0.3, height: 0.34 }, { width: 984, height: 876 }, false)!.height, 918, 'a wide close-up frames the face at 40% of the card');
 });
 test('a punch-in never makes the face taller than 40% of the frame', () => {
   const run = (height: number) => punchSchedule(plan, { ...transcript, shots: [{ start: 0, end: 80, face: { cx: 0.5, cy: 0.4, width: 0.1, height } }] }, plan.segments, [0, 0], { width: 3840, height: 2160 })[0]!;
