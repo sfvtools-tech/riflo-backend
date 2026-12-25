@@ -455,6 +455,24 @@ test('tight gaps keep a frame of pad on silence instead of collapsing to 0ms', a
   assert.ok(cut!.endSeconds - 12 >= 1 / 30 - 1e-9 && cut!.endSeconds <= 12.05, `tail ${cut!.endSeconds}`);
 });
 
+test('the rendered frames keep the whole last word when the next cut word starts right after it', async () => {
+  const silence = async (_start: number, duration: number) => new Int16Array(Math.round(duration * 8000));
+  const shown = (cut: { startSeconds: number; endSeconds: number }) => cut.startSeconds + segmentFrameCount(cut) / 30;
+  const [roomy] = await resolveCutSegments({ status: 'ok', segments: [{ startSeconds: 2, endSeconds: 12.01 }] },
+    { text: 'Before. Inside. After.', words: [{ text: 'Before.', start: 0, end: 1.9 }, { text: 'Inside.', start: 2, end: 12.01 }, { text: 'After.', start: 12.01, end: 13 }] }, 15, silence);
+  assert.ok(Math.abs(shown(roomy!) - 12.01) < 1e-6 && roomy!.startSeconds >= 1.9, `roomy ${roomy!.startSeconds}..${shown(roomy!)}`);
+  const [tight] = await resolveCutSegments({ status: 'ok', segments: [{ startSeconds: 2, endSeconds: 12.01 }] },
+    { text: 'Before. Inside. After.', words: [{ text: 'Before.', start: 0, end: 2 }, { text: 'Inside.', start: 2, end: 12.01 }, { text: 'After.', start: 12.01, end: 13 }] }, 15, silence);
+  assert.equal(tight!.startSeconds, 2);
+  assert.ok(shown(tight!) >= 12.01 - 1e-6 && shown(tight!) < 12.01 + 1 / 30, `tight end ${shown(tight!)}`);
+  const [fileEnd] = await resolveCutSegments({ status: 'ok', segments: [{ startSeconds: 2, endSeconds: 12.01 }] },
+    { text: 'Before. Inside.', words: [{ text: 'Before.', start: 0, end: 2 }, { text: 'Inside.', start: 2, end: 12.01 }] }, 12.01, silence);
+  assert.ok(Math.abs(shown(fileEnd!) - 12.01) < 1e-6 && fileEnd!.startSeconds > 2 - 1 / 30, `file end ${fileEnd!.startSeconds}..${shown(fileEnd!)}`);
+  const joined = await resolveCutSegments({ status: 'ok', segments: [{ startSeconds: 2, endSeconds: 7.01 }, { startSeconds: 7.02, endSeconds: 12 }] },
+    { text: 'a b um c d', words: [{ text: 'a', start: 0, end: 2 }, { text: 'b', start: 2, end: 7.01 }, { text: 'um', start: 7.01, end: 7.02 }, { text: 'c', start: 7.02, end: 12 }, { text: 'd', start: 12, end: 13 }] }, 15, silence);
+  assert.ok(shown(joined[0]!) >= 7.01 - 1e-6 && shown(joined[0]!) <= joined[1]!.startSeconds + 1e-9 && joined[1]!.startSeconds >= 7.02 - 1e-9, `join ${shown(joined[0]!)} ${joined[1]!.startSeconds}`);
+});
+
 test('a killed media process fails the render without retrying generation', async () => {
   const render = createVideoRenderer({
     ffmpegPath: 'ffmpeg', ffprobePath: 'ffprobe',
