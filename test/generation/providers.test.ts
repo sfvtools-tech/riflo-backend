@@ -122,6 +122,7 @@ test('transcription sends the saved brand name as one keyterm, and nothing when 
       const providers = createGenerationProviders({ config, readBrand, audio, request: async input => {
         const url = new URL(String(input));
         keyterms = url.searchParams.getAll('keyterm');
+        assert.equal(url.searchParams.get('redact_usage'), expected.length ? 'true' : null);
         if (expected.length) assert.match(String(input), /keyterm=Riflo\+Studio/);
         return Response.json({ metadata: { duration: 60 }, results: { channels: [{ alternatives: [{ transcript: 'Hello.', words: [{ word: 'hello', punctuated_word: 'Hello.', start: 0, end: 1 }] }] }] } });
       } });

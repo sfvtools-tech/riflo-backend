@@ -207,7 +207,10 @@ export function createGenerationProviders({ config, audio, readBrand, request = 
           workerEvent('brand.read_failed', { code: safeWorkerCode(error) }, 'warn');
           return undefined;
         });
-        if (brandName && config.transcriptionModel.startsWith('nova-3')) query.append('keyterm', brandName);
+        if (brandName && config.transcriptionModel.startsWith('nova-3')) {
+          query.append('keyterm', brandName);
+          query.set('redact_usage', 'true');
+        }
         await traceWorkerAwait('transcription.mark-provider', () => onRequest({ provider: 'deepgram', model: config.transcriptionModel, rates: snapshot, promptVersion: null }), { projectId: project.id });
         try {
           upload = createReadStream(file.path);
