@@ -9,4 +9,4 @@ ONNXRUNTIME_NODE_INSTALL=skip npm ci
 npm run build
 npm prune --omit=dev
 bash deploy/prune-runtime.sh
-tar -czf "../riflo-$(cat RELEASE)-linux-amd64.tar.gz" dist node_modules package.json package-lock.json RELEASE deploy
+tar --hard-dereference -czf "../riflo-$(cat RELEASE)-linux-amd64.tar.gz" dist node_modules package.json package-lock.json RELEASE deploy

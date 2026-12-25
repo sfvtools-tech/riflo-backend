@@ -87,7 +87,7 @@ jobs:
           bash deploy/prune-runtime.sh
           printf '%s\n' "$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" > RELEASE
           mkdir -p artifact
-          tar -czf artifact/release.tar.gz dist node_modules package.json package-lock.json RELEASE
+          tar --hard-dereference -czf artifact/release.tar.gz dist node_modules package.json package-lock.json RELEASE
           (cd artifact && sha256sum release.tar.gz > release.sha256)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
