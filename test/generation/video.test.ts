@@ -316,11 +316,13 @@ test('split stretches live on the short\'s frame clock: joined across cuts, shor
 test('wide stretches keep only close-up frames outside splits, snapped inward to allowed edges, nothing under 2 s', () => {
   const run = (marks: Array<[number, number]>, runs: Array<[number, number]>, splits: Array<[number, number]> = [], allowed = Array.from({ length: 421 }, (_, i) => i)) =>
     wideStretches(marks, runs.map(([startFrame, endFrame]) => ({ startFrame, endFrame })), splits.map(([startFrame, endFrame]) => ({ startFrame, endFrame })), allowed, 420, 60).map(p => [p.startFrame, p.endFrame]);
-  assert.deepEqual(run([[30, 300]], [[0, 150], [150, 420]]), [[30, 300]], 'joined across a camera change');
-  assert.deepEqual(run([[30, 300]], [[0, 100], [200, 420]]), [[30, 100], [200, 300]], 'a shot without a small face stays full crop');
-  assert.deepEqual(run([[30, 300]], [[0, 420]], [[100, 250]]), [[30, 100]], 'a split wins; the leftover under 2 s goes');
+  assert.deepEqual(run([[30, 300]], [[0, 150], [150, 420]]), [[29, 300]], 'joined across a camera change');
+  assert.deepEqual(run([[30, 300]], [[0, 100], [200, 420]]), [[29, 100], [200, 300]], 'a shot without a small face stays full crop');
+  assert.deepEqual(run([[30, 300]], [[0, 420]], [[100, 250]]), [[29, 100]], 'a split wins; the leftover under 2 s goes');
   assert.deepEqual(run([[30, 300]], [[0, 420]], [], [0, 50, 120, 290, 420]), [[50, 290]], 'narrows to page edges');
   assert.deepEqual(run([[30, 80]], [[0, 420]]), [], 'under 2 s goes');
+  assert.deepEqual(run([[31, 195]], [[0, 420]], [], [30, 75, 120, 195]), [[30, 195]], 'a mark starting a frame after its page edge keeps that page');
+  assert.deepEqual(run([[31, 195]], [[31, 420]], [], [30, 75, 120, 195]), [[75, 195]], 'but never before its close-up run');
   assert.deepEqual(wideCards(1920, 1080), { top: { x: 48, y: 150, width: 984, height: 554 }, close: { x: 48, y: 894, width: 984, height: 876 }, captionY: 711 });
 });
 

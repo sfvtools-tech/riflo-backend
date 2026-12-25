@@ -137,7 +137,8 @@ export function wideStretches(marks: Array<[number, number]>, runs: Array<{ star
     if (last && last[1] >= startFrame) last[1] = Math.max(last[1], endFrame);
     else joined.push([startFrame, endFrame]);
   }
-  let pieces = marks.flatMap(([from, to]) => joined.map(([a, b]) => [Math.max(from, a), Math.min(to, b)] as [number, number]));
+  // Page edges floor word starts and `at` ceils them: a mark starts a frame early so a page it starts on is kept.
+  let pieces = marks.flatMap(([from, to]) => joined.map(([a, b]) => [Math.max(from - 1, a), Math.min(to, b)] as [number, number]));
   for (const split of splits) pieces = pieces.flatMap(([a, b]) => split.endFrame <= a || split.startFrame >= b ? [[a, b] as [number, number]] : [[a, split.startFrame], [split.endFrame, b]] as Array<[number, number]>);
   return pieces.map(([a, b]) => ({ startFrame: edges.find(e => e >= a)!, endFrame: edges.findLast(e => e <= b)! })).filter(p => p.endFrame - p.startFrame >= minimum);
 }
@@ -597,7 +598,8 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
             pictureShots.push({ from, to, zoom: 1, face: panelFace(face, framing, crop, bottom), face2: panelFace(face, framing, { x: 0, y: 0, width: framing.width, height: framing.height }, top) });
             // Rounded corners: one mask frame per card, which alphamerge repeats for the whole piece.
             const mask = (box: typeof top, name: string) => `color=black:s=${box.width}x${box.height}:r=${fps}:d=1,trim=end_frame=1,format=gray,geq=lum='255*clip(32.5-hypot(max(0,abs(X-${(box.width - 1) / 2})-${box.width / 2 - 32}),max(0,abs(Y-${(box.height - 1) / 2})-${box.height / 2 - 32})),0,1)'[${name}${id}]`;
-            parts.push(`[part${id}]trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS,split=3[wb${id}][wt${id}][wc${id}]`,
+            // An HDR source goes to SDR first, so the 8-bit cards and darkening work on SDR values; the final conversion is then a no-op.
+            parts.push(`[part${id}]trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS${toSdr ? `,scale=w=iw:h=ih${toSdr}` : ''},split=3[wb${id}][wt${id}][wc${id}]`,
               // A blurred, darkened copy of the scene behind the cards, blurred small to keep it cheap.
               `[wb${id}]scale=135:240:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=135:240,boxblur=5:2,lutyuv=y=16+(val-16)*0.45,scale=1080:1920:flags=bilinear,setsar=1[wbg${id}]`,
               mask(top, 'wtm'), `[wt${id}]scale=${top.width}:${top.height},setsar=1,format=yuva420p[wtf${id}]`, `[wtf${id}][wtm${id}]alphamerge[wtc${id}]`,
