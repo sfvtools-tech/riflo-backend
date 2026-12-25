@@ -52,6 +52,10 @@ export function wideTransitions(wides: Array<{ startFrame: number; endFrame: num
     ...(w.endFrame < total && !inSplit(w.endFrame) ? [{ startFrame: w.endFrame - morphFrames, into: false }] : []),
   ]);
 }
+/** Wide stretches widened by a transition's length where one plays, so a punch ends (or is dropped) before the morph, never beside it. */
+export function punchClear(wides: Array<{ startFrame: number; endFrame: number }>, transitions: ReturnType<typeof wideTransitions>) {
+  return wides.map(w => ({ startFrame: w.startFrame - (transitions.some(t => t.into && t.startFrame === w.startFrame) ? morphFrames : 0), endFrame: w.endFrame + (transitions.some(t => !t.into && t.startFrame === w.endFrame - morphFrames) ? morphFrames : 0) }));
+}
 // A source face box in output pixels, through a crop scaled into an output rectangle and clamped to it.
 function panelFace(face: { cx: number; cy: number; width: number; height: number }, source: { width: number; height: number }, crop: { x: number; y: number; width: number; height: number }, box: { x: number; y: number; width: number; height: number }) {
   const scale = box.height / crop.height;
@@ -160,9 +164,10 @@ export function wideStretches(marks: Array<[number, number]>, runs: Array<{ star
   // Page edges floor word starts and `at` ceils them: a mark starts a frame early so a page it starts on is kept.
   let pieces = marks.flatMap(([from, to]) => joined.map(([a, b]) => [Math.max(from - 1, a), Math.min(to, b)] as [number, number]));
   for (const split of splits) pieces = pieces.flatMap(([a, b]) => split.endFrame <= a || split.startFrame >= b ? [[a, b] as [number, number]] : [[a, split.startFrame], [split.endFrame, b]] as Array<[number, number]>);
-  // Touching pieces join, so the picture never expands out and straight back in.
+  // Touching pieces join, and so do pieces a gap too short for an out and an in apart when a close-up frames the gap and no split is in it.
+  const bridge = (from: number, to: number) => to - from < 2 * morphFrames && joined.some(([a, b]) => a <= from && b >= to) && !splits.some(s => s.startFrame < to && s.endFrame > from);
   return pieces.map(([a, b]) => ({ startFrame: edges.find(e => e >= a)!, endFrame: edges.findLast(e => e <= b)! })).filter(p => p.endFrame - p.startFrame >= minimum)
-    .reduce<Array<{ startFrame: number; endFrame: number }>>((joined, p) => { const last = joined.at(-1); if (last && last.endFrame >= p.startFrame) last.endFrame = p.endFrame; else joined.push(p); return joined; }, []);
+    .reduce<Array<{ startFrame: number; endFrame: number }>>((kept, p) => { const last = kept.at(-1); if (last && (last.endFrame >= p.startFrame || bridge(last.endFrame, p.startFrame))) last.endFrame = p.endFrame; else kept.push(p); return kept; }, []);
 }
 
 /** 4 stills (JPEG within 512x512) spread evenly over the kept selection, for the edit turn; none for a portrait source, whose edit never uses them. */
@@ -576,9 +581,9 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
       }
       const pairAt = (frame: number) => (paired.find(p => frame >= p.startFrame && frame < p.endFrame)
         ?? paired.toSorted((a, b) => Math.max(a.startFrame - frame, frame - a.endFrame) - Math.max(b.startFrame - frame, frame - b.endFrame))[0])!.value;
-      const stretches = punchSchedule({ ...plan, segments: original.segments }, { ...transcript, shots }, renderSegments, offsets, framing, [...splits, ...wides].sort((a, b) => a.startFrame - b.startFrame));
-      const splitSpans: Array<[number, number]> = [], wideSpans: Array<[number, number]> = [];
       const transitions = cards ? wideTransitions(wides, splits, totalFrames) : [];
+      const stretches = punchSchedule({ ...plan, segments: original.segments }, { ...transcript, shots }, renderSegments, offsets, framing, [...splits, ...punchClear(wides, transitions)].sort((a, b) => a.startFrame - b.startFrame));
+      const splitSpans: Array<[number, number]> = [], wideSpans: Array<[number, number]> = [];
       const morphAt = (frame: number) => {
         const into = transitions.find(t => frame >= t.startFrame && frame < t.startFrame + morphFrames);
         const p = into && (frame - into.startFrame + 1) / (morphFrames + 1);
@@ -624,23 +629,24 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
             const { top, close: bottom } = cards!, face = close.shot.face!, e = morphAt(start);
             // Static wide pieces use the close-up crop as is; transition frames are framed between the normal crop and it.
             const morph = e === undefined ? { rect: bottom, crop: close.value, radius: 32, topY: top.y } : wideMorph(framing, face, close.value, cards!, e);
-            const upper = { ...top, y: morph.topY }, showTop = upper.y + upper.height > 0;
+            // The top card is drawn even while it is above the frame; overlay clips it.
+            const upper = { ...top, y: morph.topY };
             const from = (pictureFrame + range.start) / fps, to = (pictureFrame + range.end) / fps;
             if (wideSpans.at(-1)?.[1] === from) wideSpans.at(-1)![1] = to;
             else wideSpans.push([from, to]);
-            const face2 = showTop ? panelFace(face, framing, { x: 0, y: 0, width: framing.width, height: framing.height }, upper) : undefined;
-            pictureShots.push({ from, to, zoom: 1, face: panelFace(face, framing, morph.crop, morph.rect), ...(face2 && face2.y >= 0 ? { face2 } : {}) });
+            const face2 = panelFace(face, framing, { x: 0, y: 0, width: framing.width, height: framing.height }, upper);
+            pictureShots.push({ from, to, zoom: 1, face: panelFace(face, framing, morph.crop, morph.rect), ...(face2.y >= 0 ? { face2 } : {}) });
             // Rounded corners: one mask frame per card, which alphamerge repeats for the whole piece.
             const mask = (box: Rect, r: number, name: string) => `color=black:s=${box.width}x${box.height}:r=${fps}:d=1,trim=end_frame=1,format=gray,geq=lum='255*clip(${r + 0.5}-hypot(max(0,abs(X-${(box.width - 1) / 2})-${box.width / 2 - r}),max(0,abs(Y-${(box.height - 1) / 2})-${box.height / 2 - r})),0,1)'[${name}m${id}]`;
             const card = (name: string, filters: string[], box: Rect, r: number) => r < 1 ? [`[${name}${id}]${[...filters, `scale=${box.width}:${box.height}`, 'setsar=1'].join(',')}[${name}c${id}]`]
               : [mask(box, r, name), `[${name}${id}]${[...filters, `scale=${box.width}:${box.height}`, 'setsar=1', 'format=yuva420p'].join(',')}[${name}f${id}]`, `[${name}f${id}][${name}m${id}]alphamerge[${name}c${id}]`];
             const { rect, crop } = morph;
             // An HDR source goes to SDR first, so the 8-bit cards and darkening work on SDR values; the final conversion is then a no-op.
-            parts.push(`[part${id}]trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS${toSdr ? `,scale=w=iw:h=ih${toSdr}` : ''},split=${showTop ? 3 : 2}[wb${id}][wc${id}]${showTop ? `[wt${id}]` : ''}`,
+            parts.push(`[part${id}]trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS${toSdr ? `,scale=w=iw:h=ih${toSdr}` : ''},split=3[wb${id}][wc${id}][wt${id}]`,
               // A blurred, darkened copy of the scene behind the cards, blurred small to keep it cheap.
               `[wb${id}]scale=135:240:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=135:240,boxblur=5:2,lutyuv=y=16+(val-16)*0.45,scale=1080:1920:flags=bilinear,setsar=1[wbg${id}]`,
-              ...(showTop ? card('wt', [], top, 32) : []), ...card('wc', [`crop=${crop.width}:${crop.height}:${crop.x}:${crop.y}`], rect, morph.radius),
-              showTop ? `[wbg${id}][wtc${id}]overlay=${top.x}:${upper.y}[wo${id}]` : `[wbg${id}]null[wo${id}]`, `[wo${id}][wcc${id}]overlay=${rect.x}:${rect.y},setsar=1[piece${id}]`);
+              ...card('wt', [], top, 32), ...card('wc', [`crop=${crop.width}:${crop.height}:${crop.x}:${crop.y}`], rect, morph.radius),
+              `[wbg${id}][wtc${id}]overlay=${top.x}:${upper.y}[wo${id}]`, `[wo${id}][wcc${id}]overlay=${rect.x}:${rect.y},setsar=1[piece${id}]`);
             return;
           }
           // Never letterbox: a no-speaker shot (card, screen) keeps the portrait crop of the nearest speaker shot.

@@ -10,7 +10,7 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { createSourcePreparer } from '../../src/projects/adapters.js';
 import { allowedSourceFormats } from '../../src/shared/media-tool.js';
-import { createVideoRenderer, editFrames, findQuietestOffset, splitStretches, wideCards, wideMorph, wideStretches, wideTransitions, morphEase, morphFrames, parseLoudnormStats, resolveCutSegments, jlCutOffsets } from '../../src/generation/video.js';
+import { createVideoRenderer, editFrames, findQuietestOffset, splitStretches, wideCards, wideMorph, wideStretches, wideTransitions, punchClear, morphEase, morphFrames, parseLoudnormStats, resolveCutSegments, jlCutOffsets } from '../../src/generation/video.js';
 import type { GenerationClaim, ShortVideoContent } from '../../src/generation/service.js';
 import type { ElementsInput } from '../../src/generation/elements/types.js';
 import { shortVideoLimits } from '../../src/generation/config.js';
@@ -325,6 +325,9 @@ test('wide stretches keep only close-up frames outside splits, snapped inward to
   assert.deepEqual(run([[31, 195]], [[31, 420]], [], [30, 75, 120, 195]), [[75, 195]], 'but never before its close-up run');
   assert.deepEqual(wideCards(1920, 1080), { top: { x: 48, y: 150, width: 984, height: 554 }, close: { x: 48, y: 894, width: 984, height: 876 }, captionY: 711 });
   assert.deepEqual(run([[30, 150], [150, 300]], [[0, 420]]), [[29, 300]], 'touching pieces join, so there is no out-then-in');
+  assert.deepEqual(run([[30, 150], [160, 300]], [[0, 420]]), [[29, 300]], 'a gap too short for an out and an in joins');
+  assert.deepEqual(run([[30, 150], [160, 300]], [[0, 150], [160, 420]]), [[29, 150], [160, 300]], 'but not where no close-up frames the gap');
+  assert.deepEqual(run([[30, 150], [160, 300]], [[0, 420]], [[152, 158]]), [[29, 150], [159, 300]], 'nor across a split');
 });
 
 test('the expand morph starts at the normal crop, ends at the cards, and the top card never crosses the close-up', async () => {
@@ -342,10 +345,18 @@ test('the expand morph starts at the normal crop, ends at the cards, and the top
   }
 });
 
-test('the expand plays only after a normal frame and before one: never at the clip ends or beside a split', () => {
+test('the expand plays only after a normal frame and before one: never at the clip ends or beside a split', async () => {
   const pieces = (list: Array<[number, number]>) => list.map(([startFrame, endFrame]) => ({ startFrame, endFrame }));
   assert.deepEqual(wideTransitions(pieces([[0, 100], [200, 300], [400, 420]]), pieces([[300, 350]]), 420), [{ startFrame: 90, into: false }, { startFrame: 200, into: true }, { startFrame: 400, into: true }]);
   assert.deepEqual(wideTransitions(pieces([[100, 200]]), pieces([[50, 100], [200, 250]]), 420), []);
+  // Punches keep clear of the morph: a stretch widens by a transition's length only on a side where one plays.
+  const wides = pieces([[100, 200], [300, 420]]);
+  assert.deepEqual(punchClear(wides, wideTransitions(wides, [], 420)), pieces([[90, 210], [290, 420]]));
+  const { punchSchedule } = await import('../../src/generation/effects.js');
+  const words = Array.from({ length: 14 }, (_, i) => ({ text: `Word${i}.`, start: i, end: i + 1 }));
+  const transcript = { text: '', words, shots: [{ start: 0, end: 14, face: { cx: 0.5, cy: 0.4, width: 0.08, height: 0.15 } }] };
+  const punched = (guards: Array<{ startFrame: number; endFrame: number }>) => punchSchedule({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 14 }], edit: { cuts: [], phrases: [], punchIns: [{ from: 2, to: 3 }] } }, transcript, [{ startSeconds: 0, endSeconds: 14 }], [0, 0], { width: 1920, height: 1080 }, guards)[0]!.map(p => p.endFrame);
+  assert.deepEqual([punched(pieces([[120, 300]])), punched(punchClear(pieces([[120, 300]]), wideTransitions(pieces([[120, 300]]), [], 420)))], [[120], [110]], 'a punch ends a transition before the morph');
 });
 
 test('a wide mark on one speaker shows the whole frame above a close-up with captions in the gap', {
