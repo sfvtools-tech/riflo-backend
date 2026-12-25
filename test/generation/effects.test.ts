@@ -68,7 +68,7 @@ test('visual payload covers only selected words and follows midpoint visibility'
   const source = { ...transcript, shots: [{ start: 0, end: 10, face }, { start: 10, end: 80, face: null }] };
   assert.deepEqual(buildVisualRanges(source, [[1, 3], [8, 9]]), [[1, 2, 'speaker'], [3, 3, 'no_speaker'], [8, 9, 'no_speaker']]);
   assert.match(buildShortVideoEdit({ captions: true, editing: 'auto', captionBrand: false }, true).message, /Punch-ins outside a "speaker" range are dropped/);
-  assert.match(buildShortVideoEdit({ captions: true, editing: 'auto', captionBrand: false }, true, { layouts: true }).message, /Punch-ins outside a "speaker" or "two_people" range are dropped/);
+  assert.match(buildShortVideoEdit({ captions: true, editing: 'auto', captionBrand: false }, true, { layouts: ['single'] }).message, /Punch-ins outside a "speaker" or "two_people" range are dropped/);
   const two = { ...source, shots: [{ start: 0, end: 10, face, face2: { ...face, cx: 0.8 } }, source.shots[1]!] };
   assert.deepEqual(buildVisualRanges(two, [[1, 3]]), [[1, 2, 'speaker'], [3, 3, 'no_speaker']], 'two_people only when layouts are offered');
   assert.deepEqual(buildVisualRanges(two, [[1, 3]], true), [[1, 2, 'two_people'], [3, 3, 'no_speaker']]);
@@ -160,6 +160,7 @@ test('split framing keeps the face at or under 40% of the panel, inside the sour
   assert.ok(Math.abs(0.2 * 1080 / typical.height - 0.3) < 0.01, 'a typical face sits at about 30% of the panel');
   assert.equal(splitCrop(1920, 1080, { cx: 0.3, cy: 0.4, height: 0.6 }), null, 'a face too large to frame is not split');
   assert.equal(splitCrop(640, 360, { cx: 0.3, cy: 0.4, height: 0.2 }), null, 'a tiny source would need more than 2x upscale');
+  assert.deepEqual(splitCrop(1920, 1080, { cx: 0.5, cy: 0.4, height: 0.44 }, { width: 984, height: 876 }, false), { width: 1213, height: 1080, x: 353, y: 0 }, 'a wide close-up takes the full height past 40%');
 });
 test('a punch-in never makes the face taller than 40% of the frame', () => {
   const run = (height: number) => punchSchedule(plan, { ...transcript, shots: [{ start: 0, end: 80, face: { cx: 0.5, cy: 0.4, width: 0.1, height } }] }, plan.segments, [0, 0], { width: 3840, height: 2160 })[0]!;

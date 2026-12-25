@@ -28,12 +28,11 @@ export function topFaces(detections: Detection[], width: number, height: number)
   return { face: best ? box(best, width, height) : null, ...(second ? { face2: box(second, width, height) } : {}), ...(rest.length ? { pair: true } : {}) };
 }
 export const bestFace = (detections: Detection[], width: number, height: number): Shot['face'] => topFaces(detections, width, height).face;
-// split framing: the face at 30% of the panel height (never over 40%), eyes a third down, at most 2x upscale; null when the source cannot.
-export function splitCrop(width: number, height: number, face: Pick<Face, 'cx' | 'cy' | 'height'>) {
-  const panel = { width: 1080, height: 960 };
+// Panel framing: the face at 30% of the panel height (a split never over 40%), eyes a third down, at most 2x upscale; null when the source cannot.
+export function splitCrop(width: number, height: number, face: Pick<Face, 'cx' | 'cy' | 'height'>, panel = { width: 1080, height: 960 }, split = true) {
   const aspect = panel.width / panel.height, faceHeight = face.height * height;
   const cropHeight = Math.min(height, width / aspect, Math.max(faceHeight / 0.3, panel.height / 2));
-  if (faceHeight / cropHeight > 0.4 || cropHeight < panel.height / 2) return null;
+  if ((split && faceHeight / cropHeight > 0.4) || cropHeight < panel.height / 2) return null;
   const cropWidth = cropHeight * aspect, eyeY = (face.cy - face.height * 0.15) * height;
   return { width: Math.floor(cropWidth), height: Math.floor(cropHeight), x: Math.floor(clamp(face.cx * width - cropWidth / 2, 0, width - cropWidth)), y: Math.floor(clamp(eyeY - cropHeight / 3, 0, height - cropHeight)) };
 }

@@ -10,7 +10,7 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { createSourcePreparer } from '../../src/projects/adapters.js';
 import { allowedSourceFormats } from '../../src/shared/media-tool.js';
-import { createVideoRenderer, editFrames, findQuietestOffset, splitStretches, parseLoudnormStats, resolveCutSegments, jlCutOffsets } from '../../src/generation/video.js';
+import { createVideoRenderer, editFrames, findQuietestOffset, splitStretches, wideCards, wideStretches, parseLoudnormStats, resolveCutSegments, jlCutOffsets } from '../../src/generation/video.js';
 import type { GenerationClaim, ShortVideoContent } from '../../src/generation/service.js';
 import type { ElementsInput } from '../../src/generation/elements/types.js';
 import { shortVideoLimits } from '../../src/generation/config.js';
@@ -311,6 +311,53 @@ test('split stretches live on the short\'s frame clock: joined across cuts, shor
   assert.deepEqual(run([[0, 420]], [[30, 200]]), [[200, 420]], 'a split left under 2 s goes');
   assert.deepEqual(run([[0, 420]], [[100, 200]], [90, 210, 300]), [[0, 90], [210, 420]], 'with captions, a single widens to page edges');
   assert.deepEqual(run([[50, 420]], [], [100, 300]), [[100, 420]], 'a split narrows to page edges');
+});
+
+test('wide stretches keep only close-up frames outside splits, snapped inward to allowed edges, nothing under 2 s', () => {
+  const run = (marks: Array<[number, number]>, runs: Array<[number, number]>, splits: Array<[number, number]> = [], allowed = Array.from({ length: 421 }, (_, i) => i)) =>
+    wideStretches(marks, runs.map(([startFrame, endFrame]) => ({ startFrame, endFrame })), splits.map(([startFrame, endFrame]) => ({ startFrame, endFrame })), allowed, 420, 60).map(p => [p.startFrame, p.endFrame]);
+  assert.deepEqual(run([[30, 300]], [[0, 150], [150, 420]]), [[30, 300]], 'joined across a camera change');
+  assert.deepEqual(run([[30, 300]], [[0, 100], [200, 420]]), [[30, 100], [200, 300]], 'a shot without a small face stays full crop');
+  assert.deepEqual(run([[30, 300]], [[0, 420]], [[100, 250]]), [[30, 100]], 'a split wins; the leftover under 2 s goes');
+  assert.deepEqual(run([[30, 300]], [[0, 420]], [], [0, 50, 120, 290, 420]), [[50, 290]], 'narrows to page edges');
+  assert.deepEqual(run([[30, 80]], [[0, 420]]), [], 'under 2 s goes');
+  assert.deepEqual(wideCards(1920, 1080), { top: { x: 48, y: 150, width: 984, height: 554 }, close: { x: 48, y: 894, width: 984, height: 876 }, captionY: 711 });
+});
+
+test('a wide mark on one speaker shows the whole frame above a close-up with captions in the gap', {
+  skip: !process.env.FFMPEG_PATH || !process.env.FFPROBE_PATH,
+  timeout: 300_000,
+}, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'riflo-wide-test-'));
+  const speaker = new URL('./fixtures/speaker.png', import.meta.url).pathname;
+  const source = join(directory, 'one.mp4'), output = join(directory, 'out.mp4');
+  await execute(process.env.FFMPEG_PATH!, ['-v', 'error', '-loop', '1', '-framerate', '30', '-i', speaker, '-f', 'lavfi', '-i', 'sine=frequency=440:duration=12',
+    '-filter_complex', '[0:v]scale=-2:1080,pad=1920:1080:(ow-iw)/2:(oh-ih)/2[v]', '-map', '[v]', '-map', '1:a', '-t', '12', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', source]);
+  const words = Array.from({ length: 12 }, (_, i) => ({ text: `Word${i}.`, start: i, end: i + 1 }));
+  const transcript = { text: words.map(word => word.text).join(' '), words, shots: [{ start: 0, end: 12, face: { cx: 0.5, cy: 0.42, width: 0.12, height: 0.22 } }] };
+  const edit = { cuts: [], punchIns: [{ from: 5, to: 6 }], layouts: [{ from: 4, to: 8, layout: 'wide' as const }], captionStyle: 'line' as const, phrases: [{ from: 0, to: 3, keyword: 1 }, { from: 4, to: 8, keyword: 5 }, { from: 9, to: 11, keyword: 10 }] };
+  let seen: ElementsInput | undefined;
+  try {
+    await createVideoRenderer({
+      ffmpegPath: process.env.FFMPEG_PATH!, ffprobePath: process.env.FFPROBE_PATH!, readSource: () => assert.fail('the staged source is reused'),
+      storage: { uploadFile: async (_path, local) => { await writeFile(output, await readFile(local)); }, remove: async () => {} },
+      elements: { renderer: { stills: async () => [], check: () => [], measure: async () => [], render: async () => {} }, design: async input => { seen = input; return { composition: null, usage: [] }; } },
+    })({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }], edit },
+      { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 50_000_000 }, uid: 'alice', id: 'wide', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1, batch: { controls: { formats: { short_videos: { captions: true } } } } } as GenerationClaim,
+      transcript, new AbortController().signal, { localSource: source });
+    const { stdout } = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', output]);
+    assert.equal(stdout.trim(), '1080,1920');
+    const wide = seen!.shots.filter(shot => shot.face2);
+    assert.ok(wide.length && Math.abs(wide[0]!.from - 4) < 0.1 && Math.abs(wide.at(-1)!.to - 9) < 0.1, JSON.stringify(seen!.shots));
+    for (const shot of wide) assert.ok(shot.face!.y >= 894 && shot.face2!.y >= 150 && shot.face2!.y + shot.face2!.height <= 704, 'close-up face in the lower card, whole-frame face in the top card');
+    assert.ok(seen!.captionPages!.filter(page => page.box).every(page => page.box!.y === 711 && page.from >= 4 - 0.1) && seen!.captionPages!.some(page => page.box));
+    assert.ok(seen!.shots.every(shot => shot.zoom === 1), 'no punch-in inside a wide stretch');
+    // The darkened background shows at the corner, outside both cards.
+    const frame = join(directory, 'frame.png');
+    await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-ss', '6', '-i', output, '-frames:v', '1', frame]);
+    const grey = await sharp(frame).greyscale().raw().toBuffer();
+    assert.ok(grey[10 * 1080 + 10]! < grey[400 * 1080 + 540]!, 'background darker than the top card');
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
 test('two people in frame split by default (across a camera change too) with captions on the seam; single layouts, one face, a lost second face and portrait keep the full crop', {
