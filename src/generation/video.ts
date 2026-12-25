@@ -1,4 +1,4 @@
-import { faceCrop, fallbackFace, sampleFace, renderShots } from './face.js';
+import { faceCrop, fallbackFace, isWide, keptTime, sampleFace, renderShots, splitPair } from './face.js';
 import { punchSchedule } from './effects.js';
 import { decodedMediaLimitsFromEnvironment, type DecodedMediaLimits } from '../projects/adapters.js';
 import { allowedSourceFormats, runMediaTool } from '../shared/media-tool.js';
@@ -12,7 +12,7 @@ import type { Readable } from 'node:stream';
 import { shortVideoLimits } from './config.js';
 import { shortVideoSettings } from './controls.js';
 import { shortVideoDuration, tightenShortVideoPlan, validateShortVideo } from './validation.js';
-import { GenerationError, type GenerationClaim, type LegacyShortVideoContent, type OutputAsset, type ShortVideoContent, type Transcript } from './service.js';
+import { GenerationError, type EditFrames, type GenerationClaim, type LegacyShortVideoContent, type OutputAsset, type ShortVideoContent, type ShortVideoSegment, type Transcript } from './service.js';
 import { isPreconditionFailed } from '../storage/thread.js';
 import { safeWorkerCode, workerEvent } from '../worker-health.js';
 import { traceWorkerAwait, workerTrace } from '../worker-trace.js';
@@ -26,13 +26,14 @@ const edgeFadeSeconds = 1 / shortVideoLimits.framesPerSecond;
 const loudnormTarget = 'loudnorm=I=-14:TP=-1.0:LRA=11';
 // The grain after the vignette dithers its gradient, so the vignette's own (costly) dither is off.
 const finishFilters = 'eq=contrast=1.05:saturation=1.08,vignette=angle=PI/10:dither=0,noise=alls=2:allf=t+u';
+const seamCaptionY = 960 - captionLayout.height / 2;
 const elementsFonts = fileURLToPath(new URL('./elements/fonts/', import.meta.url));
 // ponytail: calibration-knob: design ~90 s, stills and two reviews ~100 s, render ~120 s. The upload (190 s watchdog)
 // keeps its reserve, and the stage is skipped below the minimum rather than failing the render.
 const elementsLimits = { maxMilliseconds: 420_000, minimumMilliseconds: 180_000, uploadReserveMilliseconds: 200_000 };
 
 export type VideoElements = { renderer: ElementsRenderer; design: (input: ElementsInput) => Promise<ElementsResult> };
-export type VideoRenderOptions = { deadline?: number; onUsage?: (calls: ElementsResult['usage']) => void };
+export type VideoRenderOptions = { deadline?: number; onUsage?: (calls: ElementsResult['usage']) => void; /** The source this claim already staged; render then reads it instead of downloading again. */ localSource?: string };
 
 export type VideoStorage = { uploadFile: (path: string, localPath: string, signal: AbortSignal) => Promise<void>; remove: (path: string) => Promise<void> };
 
@@ -77,6 +78,62 @@ export async function measuredFonts(fonts: Record<string, Omit<ElementsInput['fo
   }));
   if (!measured.flat().length) throw new Error('No graphics font has readable metrics.');
   return Object.fromEntries(measured.flat());
+}
+
+// Split screens move the captions to the seam; split edges are page edges, so a page is never cut.
+function seamPages(pages: Array<{ from: number; to: number; text: string }>, spans: Array<[number, number]>, box: NonNullable<ElementsInput['captionBox']>) {
+  return pages.map(page => spans.some(([a, b]) => (page.from + page.to) / 2 >= a && (page.from + page.to) / 2 < b) ? { ...page, box } : page);
+}
+
+/**
+ * Split stretches in the short's frames: two-person runs join (across camera changes and cuts) and snap inward to the
+ * allowed edges; a gap under `minimum` (also at either end) is bridged unless a single mark lies in it; single marks
+ * (snapped outward) are cut out; leftovers under `minimum` go. So no split and no single is shorter than `minimum`.
+ */
+export function splitStretches(runs: Array<{ startFrame: number; endFrame: number }>, allowed: number[], singles: Array<[number, number]>, total: number, minimum: number) {
+  const edges = [...new Set([0, total, ...allowed.filter(e => e > 0 && e < total)])].sort((a, b) => a - b);
+  let pieces: Array<{ startFrame: number; endFrame: number }> = [];
+  for (const { startFrame, endFrame } of runs) {
+    const last = pieces.at(-1);
+    if (last && last.endFrame >= startFrame) last.endFrame = Math.max(last.endFrame, endFrame);
+    else pieces.push({ startFrame, endFrame });
+  }
+  pieces = pieces.map(p => ({ startFrame: edges.find(e => e >= p.startFrame)!, endFrame: edges.findLast(e => e <= p.endFrame)! })).filter(p => p.endFrame > p.startFrame);
+  const marks = singles.filter(([from, to]) => to - from >= minimum).map(([from, to]) => [edges.findLast(e => e <= from)!, edges.find(e => e >= to)!] as const);
+  const free = (from: number, to: number) => to - from < minimum && !marks.some(([a, b]) => a < to && b > from);
+  if (pieces[0] && free(0, pieces[0].startFrame)) pieces[0].startFrame = 0;
+  if (pieces.at(-1) && free(pieces.at(-1)!.endFrame, total)) pieces.at(-1)!.endFrame = total;
+  pieces = pieces.reduce<typeof pieces>((joined, p) => {
+    const last = joined.at(-1);
+    if (last && free(last.endFrame, p.startFrame)) last.endFrame = p.endFrame;
+    else joined.push({ ...p });
+    return joined;
+  }, []);
+  for (const [from, to] of marks) pieces = pieces.flatMap(p => to <= p.startFrame || from >= p.endFrame ? [p] : [{ startFrame: p.startFrame, endFrame: from }, { startFrame: to, endFrame: p.endFrame }]);
+  return pieces.filter(p => p.endFrame - p.startFrame >= minimum);
+}
+
+/** 4 stills (JPEG within 512x512) spread evenly over the kept selection, for the edit turn; none for a portrait source, whose edit never uses them. */
+export async function editFrames(source: string, segments: ShortVideoSegment[], directory: string, ffmpeg: string, ffprobe: string, maxPixels: number, signal: AbortSignal): Promise<EditFrames> {
+  const { width, height } = await sampleFace(source, segments, directory, ffmpeg, ffprobe, maxPixels, signal, true);
+  const frames: EditFrames['frames'] = [];
+  for (let i = 0; i < 4 && isWide(width, height); i++) {
+    const time = keptTime(segments, (i + 0.5) / 4), path = join(directory, `edit-frame-${i}.jpg`);
+    await runMediaTool(ffmpeg, ['-nostdin', '-v', 'error', '-protocol_whitelist', 'file,pipe', '-format_whitelist', allowedSourceFormats, '-max_pixels', String(maxPixels), '-ss', time.toFixed(3), '-i', source, '-map', '0:V:0', '-frames:v', '1', '-vf', 'scale=512:512:force_original_aspect_ratio=decrease:force_divisible_by=2', '-q:v', '5', '-y', path], { signal, timeout: 15_000 });
+    frames.push({ seconds: Math.round(time * 1000) / 1000, data: await readFile(path) });
+  }
+  return { width, height, frames };
+}
+
+/** Stages the source once for a claim that will call Claude, so the edit turn can see stills and render does not download it again. */
+export function createEditSource({ readSource, ffmpegPath, ffprobePath, decodedMediaLimits = decodedMediaLimitsFromEnvironment() }: {
+  readSource: (path: string) => Readable | Promise<Readable>; ffmpegPath: string; ffprobePath: string; decodedMediaLimits?: Pick<DecodedMediaLimits, 'maxPixels'>;
+}) {
+  return async (claim: GenerationClaim, signal: AbortSignal) => {
+    // ponytail: 4 MB scratch reserve covers the stills; render reserves its own output space.
+    const scratch = await stageSourceScratch(claim.project, readSource, 4 * 1024 * 1024, signal, 'video.edit-source-read', { projectId: claim.project.id, slotId: claim.slot?.id, attempt: claim.attempt });
+    return { source: scratch.source, cleanup: scratch.cleanup, frames: (segments: ShortVideoSegment[], stop: AbortSignal) => editFrames(scratch.source, segments, scratch.directory, ffmpegPath, ffprobePath, decodedMediaLimits.maxPixels, AbortSignal.any([signal, stop])) };
+  };
 }
 
 export function captionPages(cues: Array<{ startFrame: number; endFrame: number; lines: string[]; page: number }>, fps: number) {
@@ -327,7 +384,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
     let path: string | undefined;
     let scratch: Awaited<ReturnType<typeof stageSourceScratch>> | undefined;
     try {
-      scratch = await stageSourceScratch(claim.project, readSource, shortVideoLimits.maxBytes, signal, 'video.source-read', trace);
+      scratch = await stageSourceScratch(claim.project, readSource, shortVideoLimits.maxBytes, signal, 'video.source-read', trace, options.localSource);
       path = videoPath(claim.project.uid, claim.project.id, claim.slot!.id, claim.attempt);
       const { directory, source, bytes } = scratch;
       const output = join(directory, 'clip.mp4');
@@ -440,7 +497,29 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
       const framing = await sampleFace(source, renderSegments, directory, ffmpegPath, ffprobePath, maxPixels, signal, Boolean(shots));
       // HLG (iPhone default) and PQ sources look washed out unless mapped to SDR bt709. ffmpeg 8+ swscale converts without zimg but clips above reference white (no highlight roll-off).
       const toSdr = ['arib-std-b67', 'smpte2084'].includes(framing.colorTransfer as string) ? ':out_transfer=bt709:out_primaries=bt709:out_color_matrix=bt709' : '';
-      const stretches = punchSchedule({ ...plan, segments: original.segments }, { ...transcript, shots }, renderSegments, offsets, framing);
+      // Split screens: on sources wider than 9:16, wherever render-time detection frames two people, by default, on the short's own frame clock.
+      const pairs = new Map((isWide(framing.width, framing.height) ? shots ?? [] : []).map(s => [s, splitPair(framing.width, framing.height, s)]));
+      const bases = videoFrames.map((_, index) => videoFrames.slice(0, index).reduce((sum, count) => sum + count, 0));
+      const totalFrames = videoFrames.reduce((sum, count) => sum + count, 0);
+      // The short's frame edge at a source time (a time in a cut gap maps to the next piece's first frame).
+      const at = (t: number) => renderSegments.reduce((sum, segment, index) => sum + Math.min(videoFrames[index]!, Math.max(0, Math.ceil((t - segment.startSeconds) * fps - 1e-9) - offsets[index]!)), 0);
+      const paired = renderSegments.flatMap((segment, index) => [...pairs].flatMap(([shot, pair]) => {
+        const frame = (t: number) => Math.min(videoFrames[index]!, Math.max(0, Math.round((t - segment.startSeconds) * fps) - offsets[index]!));
+        return pair && frame(shot.end) > frame(shot.start) ? [{ startFrame: bases[index]! + frame(shot.start), endFrame: bases[index]! + frame(shot.end), pair }] : [];
+      }));
+      const pages = captions ? captionPages(captions.cues, fps) : undefined;
+      let splits: Array<{ startFrame: number; endFrame: number }> = [];
+      if (paired.length) {
+        const wordEdges = new Set(transcript.words.flatMap(w => [at(w.start), at(w.end)]));
+        // With captions, layouts switch only where a caption page does, so a page never moves mid-way.
+        const edges = pages ? pages.flatMap(p => [Math.round(p.from * fps), Math.round(p.to * fps)]).filter(f => [f - 1, f, f + 1].some(e => wordEdges.has(e))) : [...wordEdges];
+        const singles = (plan.edit?.layouts ?? []).map(({ from, to }) => [at(transcript.words[from]!.start), at(transcript.words[to]!.end)] as [number, number]);
+        splits = splitStretches(paired, edges, singles, totalFrames, 2 * fps);
+      }
+      const pairAt = (frame: number) => (paired.find(p => frame >= p.startFrame && frame < p.endFrame)
+        ?? paired.toSorted((a, b) => Math.max(a.startFrame - frame, frame - a.endFrame) - Math.max(b.startFrame - frame, frame - b.endFrame))[0])!.pair;
+      const stretches = punchSchedule({ ...plan, segments: original.segments }, { ...transcript, shots }, renderSegments, offsets, framing, splits);
+      const splitSpans: Array<[number, number]> = [];
       const inputs = [...segmentInputs];
       const pictureShots: ElementsInput['shots'] = [];
       if (captions) inputs.push('-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '0', '-i', captions.path);
@@ -449,7 +528,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         const frames = videoFrames[index]!;
         // Keep seek-relative PTS so picture and shot boundaries share the same frame clock.
         const chain = `[${index}:V:0]trim=start=${lead.toFixed(6)},setpts=PTS-${lead.toFixed(6)}/TB,fps=${fps}:start_time=0,trim=end_frame=${frames},setpts=PTS-STARTPTS`;
-        const points = [...new Set([0, frames, ...stretches[index]!.flatMap(p => [p.startFrame, p.endFrame]),
+        const points = [...new Set([0, frames, ...stretches[index]!.flatMap(p => [p.startFrame, p.endFrame]), ...splits.flatMap(p => [p.startFrame, p.endFrame]).map(f => f - bases[index]!).filter(f => f > 0 && f < frames),
           ...(shots ?? []).flatMap(s => [s.start, s.end]).map(t => Math.round((t - segment.startSeconds) * fps) - offsets[index]!).filter(f => f > 0 && f < frames)])].sort((a, b) => a - b);
         const ranges = points.slice(0, -1).map((start, i) => ({ start, end: points[i + 1]! }));
         const parts = [`${chain},split=${ranges.length}${ranges.map((_, i) => `[part${index}_${i}]`).join('')}`];
@@ -457,6 +536,29 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
           const id = `${index}_${i}`;
           const time = segment.startSeconds + (range.start + offsets[index]!) / fps;
           const shot = shots?.find(s => range.start >= Math.round((s.start - segment.startSeconds) * fps) - offsets[index]! && range.start < Math.round((s.end - segment.startSeconds) * fps) - offsets[index]!);
+          const pictureFrame = bases[index]!, start = pictureFrame + range.start;
+          // A short gap bridged inside a split borrows the nearest two-person crops.
+          const split = splits.some(p => start >= p.startFrame && start < p.endFrame) ? pairAt(start) : undefined;
+          if (split) {
+            const { faces: pair, crops: [top, bottom] } = split;
+            const panel = (face: typeof pair[number], crop: typeof top, offset: number) => {
+              const scale = 960 / crop.height;
+              const left = Math.max(0, ((face.cx - face.width / 2) * framing.width - crop.x) * scale), right = Math.min(1080, ((face.cx + face.width / 2) * framing.width - crop.x) * scale);
+              const upper = Math.max(0, ((face.cy - face.height / 2) * framing.height - crop.y) * scale), lower = Math.min(960, ((face.cy + face.height / 2) * framing.height - crop.y) * scale);
+              return { x: Math.round(left), y: Math.round(upper + offset), width: Math.round(right - left), height: Math.round(lower - upper) };
+            };
+            const from = (pictureFrame + range.start) / fps, to = (pictureFrame + range.end) / fps;
+            // A split across a camera change is one span, so a caption page is not cut there.
+            if (splitSpans.at(-1)?.[1] === from) splitSpans.at(-1)![1] = to;
+            else splitSpans.push([from, to]);
+            pictureShots.push({ from, to, zoom: 1, face: panel(pair[0]!, top, 0), face2: panel(pair[1]!, bottom, 960) });
+            const crop = (box: typeof top) => `crop=${box.width}:${box.height}:${box.x}:${box.y},scale=1080:960,setsar=1`;
+            parts.push(`[part${id}]trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS,split=2[top${id}][bottom${id}]`,
+              `[top${id}]${crop(top)}[topp${id}]`, `[bottom${id}]${crop(bottom)}[bottomp${id}]`,
+              // Left person on top, right person below, a thin dark seam between.
+              `[topp${id}][bottomp${id}]vstack,drawbox=x=0:y=957:w=1080:h=6:color=black@0.9:t=fill,setsar=1[piece${id}]`);
+            return;
+          }
           // Never letterbox: a no-speaker shot (card, screen) keeps the portrait crop of the nearest speaker shot.
           const near = shot?.face ? shot : shots?.filter(s => s.face).sort((a, b) => Math.abs(a.start - time) - Math.abs(b.start - time))[0];
           const anchor = shots ? (near?.face ? { ...near.face, found: true } : fallbackFace) : framing.face;
@@ -474,7 +576,6 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
           }
           // The graphics stage gets only faces the detector found in this shot, never the borrowed or fallback anchor.
           const seen = (shots ? shot?.face : anchor.found) ? anchor : null;
-          const pictureFrame = videoFrames.slice(0, index).reduce((sum, count) => sum + count, 0);
           pictureShots.push({ from: (pictureFrame + range.start) / fps, to: (pictureFrame + range.end) / fps, zoom: level, face: seen && outputFace(seen, framing, localCrop.x, x, y, tightWidth, tightHeight) });
           // Every static camera piece has identical dimensions and SAR.
           parts.push(`${filter},scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1[piece${id}]`);
@@ -493,7 +594,9 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         `[video]scale=${shortVideoLimits.width}:${shortVideoLimits.height}:force_original_aspect_ratio=decrease:force_divisible_by=2${toSdr},${finishFilters},pad=${shortVideoLimits.width}:${shortVideoLimits.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}[${captions ? 'scaled' : 'out'}]`,
       ];
       if (captions) {
-        filters.push(`[${renderSegments.length}:v]fps=${fps}[cap]`, `[scaled][cap]overlay=x=${captionLayout.x}:y=${captionLayout.y}:eof_action=pass:repeatlast=0[out]`);
+        // While a split piece shows, the captions sit centred on the seam; half-frame-early edges keep rounding off frame times.
+        const y = splitSpans.length ? `'if(${splitSpans.map(([a, b]) => `gte(t,${(a - 0.5 / fps).toFixed(4)})*lt(t,${(b - 0.5 / fps).toFixed(4)})`).join('+')},${seamCaptionY},${captionLayout.y})'` : captionLayout.y;
+        filters.push(`[${renderSegments.length}:v]fps=${fps}[cap]`, `[scaled][cap]overlay=x=${captionLayout.x}:y=${y}:eof_action=pass:repeatlast=0[out]`);
       }
 
       let timeline: VideoTimeline;
@@ -565,7 +668,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
               shots: pictureShots,
               ...(captions ? {
                 captionBox: { x: captionLayout.x, y: captionLayout.y, width: captionLayout.width, height: captionLayout.height },
-                captionPages: captionPages(captions.cues, fps),
+                captionPages: seamPages(pages!, splitSpans, { x: captionLayout.x, y: seamCaptionY, width: captionLayout.width, height: captionLayout.height }),
               } : {}),
               brandVariables: {
                 '--brand-font': `"${brandFamily}", "Noto Sans"`,

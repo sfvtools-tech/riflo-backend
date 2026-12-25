@@ -153,7 +153,7 @@ test('stills and final render for both modes', { skip: !shell, timeout: 300_000 
   }
 });
 
-test('measure flags solid graphics on the face and the captions, and a dim only on the captions', { skip: !shell, timeout: 300_000 }, async () => {
+test('measure flags solid graphics on the face and the captions, and a dim on both, in both modes', { skip: !shell, timeout: 300_000 }, async () => {
   const directory = mkdtempSync(join(tmpdir(), 'elements-measure-'));
   try {
     const short = join(directory, 'short.mp4');
@@ -163,13 +163,59 @@ test('measure flags solid graphics on the face and the captions, and a dim only 
     const measure = (html: string, box: typeof tag) => renderer.measure(composition('overlay', html), { ...input(directory, short), shots: [{ from: 0, to: 2, zoom: 1, face: box }], captionBox: box, captionPages: [{ from: 0, to: 2, text: 'hi' }] });
     const placed = await measure(page('overlay'), tag);
     assert.equal(placed.length, 2, placed.join('\n'));
-    assert.match(placed[0]!, /^\d\.\d-2\.0s: graphics cover 100% of the speaker's face/);
+    assert.match(placed[0]!, /^\d\.\d-2\.0s: graphics cover up to 100% of the speaker's face/);
+    // No shot box: the face is found in the short's own frames, and a small tag on the eyes (about a tenth of the face) is flagged.
+    const speaker = join(directory, 'speaker.mp4');
+    execFileSync(ffmpegPath, ['-v', 'error', '-loop', '1', '-framerate', '30', '-t', '2', '-i', new URL('./fixtures/speaker.png', import.meta.url).pathname, '-vf', 'scale=1080:1920', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', speaker]);
+    const onEyes = page('overlay').replace('left:100px;top:300px;font:700 120px', 'left:460px;top:740px;font:700 40px');
+    assert.match((await renderer.measure(composition('overlay', onEyes), input(directory, speaker))).join('\n'), /speaker's face or eye line/);
+    assert.deepEqual(await renderer.measure(composition('overlay', onEyes.replace('top:740px', 'top:1300px')), input(directory, speaker)), []);
     assert.match(placed[1]!, /graphics or a heavy darkening layer cover the captions/);
     assert.deepEqual(await measure(page('overlay'), clear), []);
     const dimmed = await measure(page('overlay').replace('background:#fff', 'background:rgba(0,0,0,.62)').replace('color:#000', 'color:transparent'), tag);
-    assert.equal(dimmed.length, 1, dimmed.join('\n'));
-    assert.match(dimmed[0]!, /heavy darkening layer cover the captions/);
-    assert.deepEqual(await renderer.measure(composition('full-frame'), input(directory, short)), []);
+    assert.equal(dimmed.length, 2, dimmed.join('\n'));
+    assert.match(dimmed[0]!, /translucent layer .* darkens or washes up to 100% of the speaker's face/);
+    assert.match(dimmed[1]!, /heavy darkening layer cover the captions/);
+    // On an opaque full-frame page the same tag hides the captions over the base video; a solid cover of the face is allowed there.
+    const full = (box: typeof tag) => renderer.measure(composition('full-frame'), { ...input(directory, short), shots: [{ from: 0, to: 2, zoom: 1, face: box }], captionBox: box, captionPages: [{ from: 0, to: 2, text: 'hi' }] });
+    assert.match((await full(tag)).join('\n'), /^\d\.\d-2\.0s: graphics or a heavy darkening layer cover the captions[^\n]*$/);
+    assert.deepEqual(await full(clear), []);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+// A layer over the whole picture and a panel, both above the base video; `css` styles them and the video.
+const layered = (mode: Composition['mode'], css: string) => composition(mode, page(mode).replace('</style>', `#layer,#panel{position:absolute;left:0;width:1080px}${css}</style>`).replace('<div id="tag">', '<div id="layer"></div><div id="panel"></div><div id="tag">'));
+
+test('measure flags a translucent dim on the face in both modes, but not an opaque full-frame panel', { skip: !shell, timeout: 300_000 }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'elements-dim-'));
+  try {
+    const short = join(directory, 'short.mp4');
+    execFileSync(ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=gray:s=1080x1920:r=30:d=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', short]);
+    const measure = (c: Composition) => renderer.measure(c, { ...input(directory, short), shots: [{ from: 0, to: 2, zoom: 1, face: { x: 340, y: 600, width: 400, height: 560 } }] });
+    // The e-08b shade: a radial gradient that darkens the face by about half.
+    const shade = '#layer{top:0;height:1920px;background:radial-gradient(ellipse 70% 55% at 50% 36%,rgba(0,0,0,.45) 0%,rgba(0,0,0,.8) 100%)}';
+    for (const mode of ['overlay', 'full-frame'] as const)
+      assert.match((await measure(layered(mode, shade))).join('\n'), /^0\.0-2\.0s: a translucent layer .* darkens or washes up to 100% of the speaker's face or eye line/, mode);
+    assert.deepEqual(await measure(layered('full-frame', '#layer{top:0;height:1920px;background:#111827}')), []);
+    assert.deepEqual(await measure(layered('overlay', '#layer{top:1300px;height:300px;background:rgba(0,0,0,.6)}')), []);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('measure follows the burned-in captions when a full-frame page moves the picture', { skip: !shell, timeout: 300_000 }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'elements-moved-'));
+  try {
+    const short = join(directory, 'short.mp4');
+    execFileSync(ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=gray:s=1080x1920:r=30:d=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', short]);
+    const measure = (css: string) => renderer.measure(layered('full-frame', css), { ...input(directory, short), captionBox: { x: 100, y: 1500, width: 600, height: 150 }, captionPages: [{ from: 0, to: 2, text: 'hi' }] });
+    // The e-07b reframe: the picture lifts 160 px and a solid panel covers where the captions were.
+    const lifted = '#base{transform:translateY(-160px)}#panel{top:1490px;height:430px;background:#111827}';
+    assert.deepEqual(await measure(lifted), []);
+    assert.match((await measure(lifted.replace('top:1490px', 'top:1300px'))).join('\n'), /cover the captions, or push them out of frame/);
+    assert.match((await measure('#base{transform:translateY(400px)}')).join('\n'), /cover the captions, or push them out of frame/);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

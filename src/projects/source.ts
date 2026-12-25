@@ -35,15 +35,16 @@ export async function reserveSourceScratch(directory: string, maxBytes: number, 
   const available = await inspect(directory, { bigint: true }).catch(() => { throw new SourceImportError('scratch_capacity_unavailable', true); });
   if (available.bavail * available.bsize < reservedScratchBytes + required) throw new SourceImportError('scratch_capacity_unavailable', true);
   reservedScratchBytes += required;
-  let released = false;
-  return () => { if (!released) { released = true; reservedScratchBytes -= required; } };
+  let held = required;
+  // Releases the rest, or only `bytes` of it (a finished download is on disk, so statfs already counts it).
+  return (bytes?: number) => { const part = bytes === undefined || BigInt(bytes) > held ? held : BigInt(bytes); held -= part; reservedScratchBytes -= part; };
 }
 
 export const cleanupSourceScratch = cleanupScratchDirectory;
 
-export async function acquireSourceScratch(reserveBytes: number, outputBytes?: number): Promise<{ directory: string; sourcePath: string; cleanup: () => Promise<void> }> {
+export async function acquireSourceScratch(reserveBytes: number, outputBytes?: number): Promise<{ directory: string; sourcePath: string; cleanup: () => Promise<void>; releaseSource: () => void }> {
   const directory = await mkdtemp(join(tmpdir(), scratchPrefix)).catch(() => { throw new SourceImportError('scratch_capacity_unavailable', true); });
-  let release: (() => void) | undefined;
+  let release: ((bytes?: number) => void) | undefined;
   let cleaned = false;
   const cleanup = async () => {
     if (cleaned) return;
@@ -53,7 +54,7 @@ export async function acquireSourceScratch(reserveBytes: number, outputBytes?: n
   };
   try {
     release = await reserveSourceScratch(directory, reserveBytes, undefined, outputBytes);
-    return { directory, sourcePath: join(directory, 'source.video'), cleanup };
+    return { directory, sourcePath: join(directory, 'source.video'), cleanup, releaseSource: () => release!(reserveBytes) };
   } catch (error) {
     await cleanup();
     throw error;

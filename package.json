@@ -9,7 +9,7 @@
     "typecheck": "tsc",
     "access:admin": "tsx src/admin/access.ts",
     "test": "node --import tsx --test --test-timeout=60000 'test/**/*.test.ts'",
-    "build": "tsc --project tsconfig.build.json && cp src/generation/face/yunet.onnx src/generation/face/LICENSE dist/generation/face/ && cp -R src/generation/elements/guide.md src/generation/elements/fonts dist/generation/elements/",
+    "build": "tsc --project tsconfig.build.json && cp src/generation/face/yunet.onnx src/generation/face/LICENSE dist/generation/face/ && cp -R src/generation/elements/guide.md src/generation/elements/critic.md src/generation/elements/fonts dist/generation/elements/",
     "worker": "node dist/worker.js",
     "dev:worker": "tsx watch --clear-screen=false --env-file=.env src/worker.ts",
     "skills:upload": "node --env-file=.env --import tsx src/admin/skills.ts"

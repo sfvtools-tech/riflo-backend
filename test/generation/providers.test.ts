@@ -690,6 +690,59 @@ test('with captions off and a brand, the edit asks only for cuts and punch-ins, 
   assert.ok(warnings.some(event => event.event === 'provider.video_edit_failed' && event.slotId === 'captions-off' && event.code === 'text_generation_failed'), 'An unreadable edit is logged as a failed edit');
 });
 
+test('edit frames are attached as images with their source times, and a failed frame grab runs the edit on words alone', async (t) => {
+  const warnings: any[] = [];
+  t.mock.method(console, 'warn', (_prefix: string, json: string) => warnings.push(JSON.parse(json)));
+  const face = { cx: 0.3, cy: 0.4, width: 0.1, height: 0.18 };
+  const source = { text: 'Source.', words: Array.from({ length: 20 }, (_, index) => ({ text: `word${index}.`, start: index, end: index + 1 })), shots: [{ start: 0, end: 20, face, face2: { ...face, cx: 0.7 } }] };
+  const answer = { status: 'ok', segments: [{ startSeconds: 2, endSeconds: 18 }] };
+  const controls = resolveGenerationControls({ formats: { short_videos: { captions: false } } }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, { status: 'resolved', defaults: {} });
+  let editBody: any;
+  const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async (_url, options) => {
+    const body = JSON.parse(String(options!.body));
+    if (!body.output_config.format.schema.properties.punchIns) return anthropicResponse(answer);
+    editBody = body;
+    return anthropicResponse({ cuts: [], punchIns: [], ...(body.output_config.format.schema.properties.layouts ? { layouts: [{ from: 4, to: 9, layout: 'single' }] } : {}) });
+  } });
+  const slot = { id: 'frames', feature: 'short_videos' as const, ordinal: 1, attempts: 1, status: 'pending' as const, errorCode: null };
+  const run = (frames: (segments: any) => Promise<any>) => providers.generate(source, slot, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, signal(), markRequest, { deadline: Date.now() + 180_000, actualDurationSeconds: 20, controls, frames });
+  const jpeg = (byte: number) => Buffer.from([0xff, 0xd8, byte, 0xff, 0xd9]);
+  let asked: unknown;
+  const wide = await run(async segments => { asked = segments; return { width: 1920, height: 1080, frames: [{ seconds: 4, data: jpeg(1) }, { seconds: 12, data: jpeg(2) }] }; });
+  assert.deepEqual(asked, answer.segments);
+  const content = editBody.messages.at(-1).content;
+  assert.deepEqual(content.filter((part: any) => part.type === 'image').map((part: any) => [part.source.media_type, part.source.data]), [['image/jpeg', jpeg(1).toString('base64')], ['image/jpeg', jpeg(2).toString('base64')]]);
+  const text = textParts({ messages: [editBody.messages.at(-1)] }).join('\n');
+  assert.deepEqual(JSON.parse(text.match(/<frames>\n(.*)\n<\/frames>/)![1]!), [4, 12]);
+  assert.deepEqual(JSON.parse(text.match(/<source>\n(.*)\n<\/source>/)![1]!), { width: 1920, height: 1080 });
+  assert.match(text, /"two_people"\]/);
+  assert.deepEqual((wide.value as ShortVideoContent).edit!.layouts, [{ from: 4, to: 9, layout: 'single' }]);
+  const stillsOnly = async () => ({ width: 1920, height: 1080, frames: [{ seconds: 4, data: jpeg(1) }] });
+  await providers.generate({ ...source, shots: [{ start: 0, end: 20, face }] }, slot, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, signal(), markRequest, { deadline: Date.now() + 180_000, actualDurationSeconds: 20, controls, frames: stillsOnly });
+  assert.ok(editBody.messages.at(-1).content.some((part: any) => part.type === 'image') && !editBody.output_config.format.schema.properties.layouts, 'a wide source with one person gets stills but no layouts');
+  const words = () => textParts({ messages: [editBody.messages.at(-1)] }).join('\n');
+  await run(async () => { throw Error('ffmpeg failed'); });
+  const without = words();
+  // editFrames grabs no stills from a portrait source.
+  await run(async () => ({ width: 1080, height: 1920, frames: [] }));
+  assert.ok(!editBody.output_config.format.schema.properties.layouts, 'a portrait source gets no layouts');
+  assert.equal(words(), without, 'a portrait edit prompt is the same as with no frames: no stills, no source, no two_people');
+  assert.doesNotMatch(without, /two_people/);
+  // Near the deadline the frame wait shrinks, so a source that never arrives cannot skip the edit.
+  editBody = undefined;
+  const slow = Date.now();
+  let stopped: AbortSignal | undefined;
+  await providers.generate(source, slot, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, signal(), markRequest, { deadline: Date.now() + 46_300, actualDurationSeconds: 20, controls, frames: (_segments, stop) => { stopped = stop; return new Promise(() => {}); } });
+  assert.ok(Date.now() - slow < 5_000 && editBody && words() === without, 'frames that never arrive time out and the edit runs on words alone');
+  assert.ok(stopped?.aborted, 'the timed-out wait stops the frame grabs');
+  const failed = await run(async () => { throw Error('ffmpeg failed'); });
+  assert.ok(!editBody.messages.at(-1).content.some((part: any) => part.type === 'image'), 'no images without frames');
+  assert.ok(!editBody.output_config.format.schema.properties.layouts);
+  assert.doesNotMatch(textParts({ messages: [editBody.messages.at(-1)] }).join('\n'), /<frames>|<source>/);
+  assert.deepEqual((failed.value as ShortVideoContent).edit, { cuts: [], phrases: [], punchIns: [] });
+  assert.ok(warnings.some(event => event.event === 'provider.video_frames_skipped' && event.slotId === 'frames'));
+});
+
 test('with captions off, continuous editing and no face shot, no edit is requested', async (t) => {
   const logs: any[] = [];
   t.mock.method(console, 'info', (_prefix: string, json: string) => logs.push(JSON.parse(json)));

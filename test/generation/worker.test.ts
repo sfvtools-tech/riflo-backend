@@ -490,7 +490,7 @@ const brokenPlans = { short_videos: { status: 'ok', segments: [{ startSeconds: 0
 function planWorld(feature: 'short_videos' | 'carousels', { savePlan = true }: { savePlan?: boolean } = {}) {
   const slot: GenerationClaim['slot'] & object = { id: 'slot-1', feature, ordinal: 0, status: 'pending', attempts: 0, errorCode: null };
   const eventUsage = new Map<number, number | null>();
-  const state = { attempt: 0, generated: 0, saved: undefined as { value: unknown; model: string } | undefined, invokedAttempts: [] as number[], failures: [] as string[], rendered: [] as unknown[] };
+  const state = { attempt: 0, generated: 0, saved: undefined as { value: unknown; model: string } | undefined, invokedAttempts: [] as number[], failures: [] as string[], rendered: [] as unknown[], staged: 0 };
   const store = {
     claim: async () => ({
       project: { uid: 'alice', id: 'project', sourceExpiresAt: 10000, source: { durationSeconds: 60 } },
@@ -525,7 +525,8 @@ function planWorld(feature: 'short_videos' | 'carousels', { savePlan = true }: {
     if (state.rendered.length === 1) throw Error('render crashed.');
     return [{ id: 'asset', storagePath: 'asset', contentType: 'video/mp4' as const, bytes: 10, width: 1080, height: 1920, durationSeconds: 20 }];
   };
-  const worker = createGenerationWorker({ store, providers, now: () => 1000, renderVideo: render, renderCarousel: render });
+  const stageSource = async () => { state.staged++; return { source: '/staged', frames: async () => ({ width: 1920, height: 1080, frames: [] }), cleanup: async () => {} }; };
+  const worker = createGenerationWorker({ store, providers, now: () => 1000, renderVideo: render, renderCarousel: render, stageSource });
   return { slot, eventUsage, state, worker };
 }
 
@@ -546,6 +547,8 @@ for (const feature of ['short_videos', 'carousels'] as const) {
       assert.equal(eventUsage.get(2), 0);
       // A reused attempt still counts as started, so a render that keeps crashing uses up the retry budget.
       assert.deepEqual(state.invokedAttempts, [2]);
+      // Only the fresh plan's claim stages a source; the reused plan renders without staging.
+      assert.equal(state.staged, feature === 'short_videos' ? 1 : 0);
     });
   }
 }
@@ -557,4 +560,47 @@ test('a plan that cannot be saved leaves the attempt stale and skips the render'
   assert.deepEqual(state.rendered, []);
   assert.deepEqual(state.failures, ['stale_generation']);
   assert.equal(state.saved, undefined);
+});
+
+test('a short video claim stages its source once: stills for the edit, the same file for render, cleaned up after; a failed stage changes nothing', async (t) => {
+  const warnings: any[] = [];
+  t.mock.method(console, 'warn', (_prefix: string, json: string) => warnings.push(JSON.parse(json)));
+  const claim = {
+    project: { uid: 'alice', id: 'project', sourceExpiresAt: 5_000_000, source: { durationSeconds: 60 } },
+    batch: { deadline: 5_000_000, selection: { x_posts: 0, linkedin_posts: 0, short_videos: 1 } },
+    stage: 'generate', slot: { id: 'video-1', feature: 'short_videos' }, transcriptExpiresAt: 5_000_000,
+  } as GenerationClaim;
+  const store = { claim: async () => claim, transcript: async () => ({ text: 'Source', words: [] }), outputs: async () => [], renew: async () => true, saveOutput: async () => true, fail: async () => true } as unknown as GenerationStore;
+  for (const [staged, throws] of [[true, false], [false, false], [true, true]]) {
+    const events: string[] = [];
+    const segments = [{ startSeconds: 0, endSeconds: 15 }];
+    const providers = {
+      generate: async (_transcript: unknown, _slot: unknown, _selection: unknown, _signal: unknown, _onRequest: unknown, options: { frames?: (segments: unknown) => Promise<unknown> }) => {
+        await options.frames!(segments).then(() => events.push('frames'), () => events.push('no frames'));
+        if (throws) throw new GenerationError(502, 'text_generation_failed', 'Edit failed.');
+        return { value: { status: 'ok', segments }, usage: unknownUsage(), provider: 'anthropic', model: 'fixture', promptVersion: 'v1', rates: null };
+      },
+    } as unknown as GenerationProviders;
+    const worker = createGenerationWorker({
+      store, providers, now: () => 1000,
+      stageSource: async () => {
+        if (!staged) throw Error('storage down');
+        return { source: '/staged/source.video', frames: async () => ({ width: 1920, height: 1080, frames: [] }), cleanup: async () => { events.push('cleanup'); } };
+      },
+      renderVideo: async (_plan, _claim, _transcript, _signal, options) => {
+        events.push(`render ${options.localSource ?? 'downloads'}`);
+        return [{ id: 'clip', storagePath: 'clip.mp4', contentType: 'video/mp4', bytes: 10, width: 1080, height: 1920, durationSeconds: 15 }];
+      },
+    });
+    assert.equal(await worker.runOnce(), true);
+    assert.deepEqual(events, throws ? ['frames', 'cleanup'] : staged ? ['frames', 'render /staged/source.video', 'cleanup'] : ['no frames', 'render downloads'], 'a generate failure still cleans up the staged source');
+  }
+  assert.ok(warnings.some(event => event.event === 'generation.source_stage_skipped'));
+  // A download still running when the claim ends is aborted quietly, not logged as a skipped stage.
+  warnings.length = 0;
+  const failing = { generate: async () => { throw new GenerationError(502, 'text_generation_failed', 'Edit failed.'); } } as unknown as GenerationProviders;
+  const aborted = createGenerationWorker({ store, providers: failing, now: () => 1000, renderVideo: async () => [],
+    stageSource: (_claim, signal) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })) });
+  assert.equal(await aborted.runOnce(), true);
+  assert.ok(!warnings.some(event => event.event === 'generation.source_stage_skipped'));
 });

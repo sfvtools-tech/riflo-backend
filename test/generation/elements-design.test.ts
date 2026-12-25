@@ -7,7 +7,7 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import { APICallError } from 'ai';
 import { convertArrayToReadableStream, MockLanguageModelV4 } from 'ai/test';
-import { applyEdits, designElements, elementsPromptVersion, frameMidpoint, graphicsSkills } from '../../src/generation/elements/design.js';
+import { applyEdits, critiqueTimes, designElements, elementsPromptVersion, frameMidpoint, graphicsSkills } from '../../src/generation/elements/design.js';
 import type { Composition, ElementsInput, ElementsRenderer } from '../../src/generation/elements/types.js';
 import { GenerationError } from '../../src/generation/service.js';
 import { parseVideoEvalArgs, runVideoEvaluation } from '../../evals/video/run.js';
@@ -43,16 +43,19 @@ const uploaded = Object.fromEntries(graphicsSkills.map((name, index) => [name, {
 const httpError = (statusCode?: number) => new APICallError({ message: 'failed', url: 'https://api', requestBodyValues: {}, statusCode, isRetryable: false });
 
 /** Each reply is a list of tool calls (one model step) or the final answer. */
-async function setup(replies: unknown[], problems: (composition: Composition) => string[] = () => [], beforeStills?: (signal: AbortSignal) => Promise<void>, skills: typeof uploaded = uploaded, measure: ElementsRenderer['measure'] = async () => []) {
+const ship = { verdict: 'ship', fixes: [] };
+/** Critic calls (recognised by their system prompt) answer from critiques, then ship; their stills (the only ones with a plan) are kept apart. */
+async function setup(replies: unknown[], problems: (composition: Composition) => string[] = () => [], beforeStills?: (signal: AbortSignal) => Promise<void>, skills: typeof uploaded = uploaded, measure: ElementsRenderer['measure'] = async () => [], critiques: unknown[] = []) {
   const directory = await mkdtemp(join(tmpdir(), 'elements-design-'));
   const ffmpeg = join(directory, 'ffmpeg');
-  await writeFile(ffmpeg, `#!/bin/sh\necho run >> '${directory}/ffmpeg.log'\nfor a; do case "$a" in *.jpg) printf jpg > "$a";; esac; done\n`);
+  await writeFile(ffmpeg, `#!/bin/sh\necho run >> '${directory}/ffmpeg.log'\nfor a; do case "$a" in *.jpg|*/critique-strips/*) printf x > "$a";; esac; done\n`);
   await chmod(ffmpeg, 0o755);
   const stills: number[][] = [];
+  const critiqueStills: number[][] = [];
   const renderer: ElementsRenderer = {
     check: problems,
-    stills: async (_composition, _input, times) => {
-      stills.push(times);
+    stills: async (composition, _input, times) => {
+      (composition.plan.elements.length ? critiqueStills : stills).push(times);
       await beforeStills?.(input.signal);
       return Promise.all(times.map(async (time, index) => { const path = join(directory, `still-${stills.length}-${index}.png`); await writeFile(path, `png ${time}`); return path; }));
     },
@@ -66,6 +69,14 @@ async function setup(replies: unknown[], problems: (composition: Composition) =>
     if (value === undefined || value instanceof Error) throw value ?? new Error('no reply');
     return reply(value, next);
   } });
+  let critiqued = 0;
+  const critic = new MockLanguageModelV4({ modelId: 'claude-opus-5-5', doStream: async () => {
+    const value = critiques[critiqued++] ?? ship;
+    if (value instanceof Error) throw value;
+    return reply(value, 100 + critiqued);
+  } });
+  const criticPrompt = await readFile(new URL('../../src/generation/elements/critic.md', import.meta.url), 'utf8');
+  const routed = new MockLanguageModelV4({ modelId: 'claude-opus-5-5', doStream: async options => (options.prompt[0].content === criticPrompt ? critic : model).doStream(options) });
   const input: ElementsInput = {
     shortPath: join(directory, 'short.mp4'), durationSeconds: 30, words: [{ text: 'focus', start: 2.01234, end: 2.4 }],
     shots: [{ from: 0, to: 371 / 30, zoom: 1, face: { x: 300, y: 400, width: 400, height: 500 } }, { from: 371 / 30, to: 30, zoom: 1.2, face: null }],
@@ -73,8 +84,8 @@ async function setup(replies: unknown[], problems: (composition: Composition) =>
     fonts: { 'Noto Sans': { path: '/fonts/NotoSans-Bold.ttf', weight: 700, style: 'normal', metrics: { capHeight: 0.714, xHeight: 0.536, ascender: 1.069, descender: 0.293, averageWidth: 0.55 } } },
     directory, signal: controller.signal,
   };
-  const run = () => designElements(input, { renderer, anthropic: () => model, model: 'claude-opus-5-5', ffmpegPath: ffmpeg, now: () => 0, skills });
-  return { run, model, stills, directory, controller, cleanup: () => rm(directory, { recursive: true, force: true }) };
+  const run = () => designElements(input, { renderer, anthropic: () => routed, model: 'claude-opus-5-5', ffmpegPath: ffmpeg, now: () => 0, skills });
+  return { run, model, critic, stills, critiqueStills, directory, controller, cleanup: () => rm(directory, { recursive: true, force: true }) };
 }
 
 type Prompt = Array<{ role: string; content: unknown; providerOptions?: { anthropic?: { cacheControl?: unknown } } }>;
@@ -91,6 +102,66 @@ test('no page and an empty plan returns no composition', async () => {
     assert.equal(model.doStreamCalls.length, 1);
     assert.deepEqual(result.usage.map(call => call.purpose), ['create']);
   } finally { await cleanup(); }
+});
+
+const fix = { verdict: 'fix', fixes: [{ atSeconds: 1.6, problem: 'flat box parked on the chest', instead: 'draw it larger, centred above the captions' }] };
+test('a passing page with elements gets one critic call, and the designer revises in its own conversation', async () => {
+  const { run, model, critic, critiqueStills, stills, cleanup } = await setup([[write()], [look([1])], plan(), [edit('FOCUS', 'GO')], [look([1])], [look([2])], [look([3])], plan()], undefined, undefined, uploaded, undefined, [fix]);
+  try {
+    const result = await run();
+    assert.ok(result.composition?.html.includes('GO'), 'the revised page ships');
+    assert.equal(critic.doStreamCalls.length, 1);
+    const asked = critic.doStreamCalls[0];
+    assert.equal(asked.tools, undefined, 'the critic has no tools');
+    assert.equal(asked.prompt.length, 2, 'it sees only its prompt and one message, not the design conversation');
+    for (const expected of ['2.012,2.4]', 'Element 1 (1-3 s, 4 kicker + hero): entrance frames at 0.917, 1.117, 1.25, 1.45, 1.817 s, left to right', 'Short at 2.017 s']) assert.ok(promptText(asked).includes(expected), expected);
+    assert.equal((asked.prompt[1].content as Array<{ type: string }>).filter(part => part.type === 'file').length, 2, 'one entrance strip and one mid-hold still');
+    assert.deepEqual(critiqueStills, [[0.917, 1.117, 1.25, 1.45, 1.817, 2.017]], 'the strip frames and the mid-hold render in one stills call');
+    const revise = model.doStreamCalls[3];
+    assert.ok(toolResults(revise).some(part => part.toolName === 'write_page'), 'the revise turn continues the design conversation');
+    assert.ok(JSON.stringify((revise.prompt as Prompt).at(-1)!.content).includes('flat box parked on the chest'));
+    assert.deepEqual(stills, [[1.017], [1.017], [2.017]], 'the revise turn gets 2 more looks');
+    assert.ok(JSON.stringify(toolResults(model.doStreamCalls.at(-1)!).at(-1)!.output).includes('Refused'));
+    assert.deepEqual(result.usage.map(call => [call.purpose, call.promptVersion]), [
+      ...Array(3).fill(['create', 'elements-v1']), ['critique', 'elements-v1+critic'], ...Array(5).fill(['edit', 'elements-v1+revise'])]);
+  } finally { await cleanup(); }
+  const broken = await setup([[write()], [look([1])], plan(), [edit('FOCUS', 'BAD')], plan()], composition => composition.html.includes('BAD') ? ['remote URL'] : [], undefined, uploaded, undefined, [fix]);
+  try { assert.equal((await broken.run()).composition?.html, html, 'a revision that fails the check ships the page from before the critique'); } finally { await broken.cleanup(); }
+  const down = await setup([[write()], [look([1])], plan()], undefined, undefined, uploaded, undefined, [new Error('down')]);
+  try {
+    const result = await down.run();
+    assert.equal(result.composition?.html, html, 'a failed critic call ships the page');
+    assert.equal(down.model.doStreamCalls.length, 3);
+    assert.equal(result.usage.at(-1)!.purpose, 'critique');
+  } finally { await down.cleanup(); }
+  // A revision that leaves the page as it was ships it without a second measure render.
+  let measures = 0;
+  const kept = await setup([[write()], [look([1])], plan(), plan()], undefined, undefined, uploaded, async () => { measures++; return []; }, [fix]);
+  try {
+    assert.equal((await kept.run()).composition?.html, html);
+    assert.equal(measures, 1, 'only the page before the critique is measured');
+  } finally { await kept.cleanup(); }
+  const empty = await setup([plan(0)]);
+  try {
+    await empty.run();
+    assert.equal(empty.critic.doStreamCalls.length, 0, 'no elements, no critique');
+  } finally { await empty.cleanup(); }
+});
+
+test('critique frames: an entrance strip per element, then mid-holds and the longest gaps, at most 10 images', () => {
+  const element = (fromSeconds: number, toSeconds: number) => ({ id: 'e', fromSeconds, toSeconds, treatment: '', why: '' });
+  const { strips, stills } = critiqueTimes({ elements: [element(10, 14), element(2, 4), element(20, 20.3)], skipped: '' }, 30);
+  assert.deepEqual(strips.map(strip => [strip.element.index, strip.times]), [
+    [2, [1.917, 2.117, 2.25, 2.45, 2.817]], [1, [9.917, 10.117, 10.25, 10.45, 10.817]], [3, [19.917, 20.117, 20.25, 20.283]]], 'sorted by time, labelled by plan order, clamped to the span');
+  assert.deepEqual(stills, [3.017, 7.017, 12.017, 17.017], 'a mid-hold inside the strip is dropped');
+  assert.deepEqual(critiqueTimes({ elements: [element(0, 2)], skipped: '' }, 1).strips[0].times, [0.017, 0.117, 0.25, 0.45, 0.817], 'clamped inside the short');
+  const many = critiqueTimes({ elements: Array.from({ length: 12 }, (_, index) => element(index * 2.5, index * 2.5 + 2)), skipped: '' }, 30);
+  assert.equal(many.strips.length + many.stills.length, 10);
+  assert.equal(many.strips.length, 10, 'strips come first');
+  assert.equal(many.strips.at(-1)!.element.index, 12, 'the last element is still shown to the critic');
+  const few = critiqueTimes({ elements: Array.from({ length: 8 }, (_, index) => element(index * 3, index * 3 + 2)), skipped: '' }, 30);
+  assert.deepEqual([few.strips.length, few.stills.length], [8, 2]);
+  assert.ok(few.stills.at(-1)! > 21, 'stills over the cap keep the last');
 });
 
 test('writes, looks, edits, then returns the plan with the current page, one usage record per step', async () => {
@@ -125,10 +196,10 @@ test('writes, looks, edits, then returns the plan with the current page, one usa
     const messages = last.prompt as Prompt;
     assert.ok(messages.at(-1)!.providerOptions?.anthropic?.cacheControl, 'the latest message is a cache breakpoint');
     assert.ok(breakpoints(last) <= 4, 'at most 4 cache breakpoints per request');
-    assert.deepEqual(result.usage.map(call => [call.purpose, call.usage.inputTokens, call.usage.cacheReadTokens]), Array(5).fill(['create', 1000, 800]));
+    assert.deepEqual(result.usage.map(call => [call.purpose, call.usage.inputTokens, call.usage.cacheReadTokens]), [...Array(5).fill(['create', 1000, 800]), ['critique', 1000, 800]], 'the critic call is recorded under its own purpose');
     assert.equal((first.providerOptions?.anthropic as { effort?: string }).effort, 'low');
     assert.equal(first.maxOutputTokens, 32_000);
-    assert.equal((await readFile(join(directory, 'ffmpeg.log'), 'utf8')).trim().split('\n').length, 1, 'short stills come from one ffmpeg pass');
+    assert.equal((await readFile(join(directory, 'ffmpeg.log'), 'utf8')).trim().split('\n').length, 2, 'short stills come from one ffmpeg pass, critic strips from one more');
   } finally { await cleanup(); }
 });
 
@@ -163,7 +234,7 @@ test('a final page that fails the check gets one repair turn', async () => {
     assert.ok(toolResults(model.doStreamCalls[2]).some(part => part.toolName === 'write_page'), 'the repair turn keeps the whole design conversation');
     assert.ok(JSON.stringify(repair.at(-1)!.content).includes('remote URL'));
     assert.ok(breakpoints(model.doStreamCalls[3]) <= 4);
-    assert.deepEqual(result.usage.map(call => [call.purpose, call.promptVersion]), [['create', 'elements-v1'], ['create', 'elements-v1'], ['edit', 'elements-v1+repair'], ['edit', 'elements-v1+repair']]);
+    assert.deepEqual(result.usage.map(call => [call.purpose, call.promptVersion]), [['create', 'elements-v1'], ['create', 'elements-v1'], ['edit', 'elements-v1+repair'], ['edit', 'elements-v1+repair'], ['critique', 'elements-v1+critic']]);
   } finally { await cleanup(); }
   const stuck = await setup([[write()], plan(), plan()], () => ['remote URL']);
   try {
@@ -180,7 +251,7 @@ test('a page change never looked at gets one repair turn, unless every look is u
     assert.ok(JSON.stringify(toolResults(model.doStreamCalls[1])[0].output).includes('Not looked at since this change; 4 looks left.'));
     assert.ok(JSON.stringify((model.doStreamCalls[2].prompt as Prompt).at(-1)!.content).includes('the last changes to the page were never looked at'));
     assert.deepEqual(stills, [[1.017]]);
-    assert.deepEqual(result.usage.map(call => call.purpose), ['create', 'create', 'edit', 'edit']);
+    assert.deepEqual(result.usage.map(call => call.purpose), ['create', 'create', 'edit', 'edit', 'critique']);
   } finally { await cleanup(); }
   const spent = await setup([[write()], [look([1])], [look([2])], [look([3])], [look([4])], [edit('FOCUS', 'GO')], plan()]);
   try {
@@ -244,7 +315,7 @@ test('using every step with a passing page goes through the repair turn', async 
     assert.equal(result.composition?.html, html);
     assert.equal(model.doStreamCalls.length, 17);
     assert.ok(promptText(model.doStreamCalls[16]).includes('no plan returned'));
-    assert.equal(result.usage.at(-1)!.purpose, 'edit');
+    assert.equal(result.usage.at(-2)!.purpose, 'edit');
   } finally { await cleanup(); }
 });
 
@@ -284,7 +355,7 @@ test('every graphics call attaches the four skills at their pinned versions and 
     for (const call of model.doStreamCalls) assert.deepEqual(skillsOf(call)?.skills, pinned);
     assert.equal(skillsOf(model.doStreamCalls[0])?.id, undefined, 'the first call starts a container');
     assert.deepEqual(model.doStreamCalls.slice(1).map(call => skillsOf(call)?.id), Array(3).fill('container-1'), 'later steps and the repair run reuse it');
-    assert.equal(result.usage.length, 4, 'the step that ran code is recorded like any other');
+    assert.equal(result.usage.length, 5, 'the step that ran code is recorded like any other, then the critic');
   } finally { await cleanup(); }
 });
 
@@ -307,7 +378,7 @@ test('client tools run alongside code execution, a paused turn resumes, and the 
     const resumed = promptText(model.doStreamCalls[3]);
     assert.ok(resumed.includes('/skills/video-motion-design/SKILL.md'), 'the paused turn is sent back');
     assert.ok(toolResults(model.doStreamCalls[3]).some(part => part.toolName === 'write_page'), 'client tool results stay in the conversation');
-    assert.deepEqual(result.usage.map(call => call.purpose), ['create', 'create', 'create', 'create']);
+    assert.deepEqual(result.usage.map(call => call.purpose), ['create', 'create', 'create', 'create', 'critique']);
   } finally { await cleanup(); }
 });
 

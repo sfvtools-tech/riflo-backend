@@ -27,6 +27,12 @@ test('punches are static, at most two, spaced six seconds and resolution capped'
   assert.equal(punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 720, height: 1280 })[0]![0]!.level, 1.20);
   assert.deepEqual(punchSchedule(plan, wide, plan.segments, [0, 0], { width: 1280, height: 720 }), [[]]);
 });
+test('a split wins over a punch-in without using up its count or spacing; a punch left under 1 s by a split is dropped', () => {
+  const portrait = { width: 1440, height: 2560 }, run = (splits: Array<{ startFrame: number; endFrame: number }>) => punchSchedule(plan, transcript, plan.segments, [0, 0], portrait, splits)[0]!;
+  assert.deepEqual(run([{ startFrame: 0, endFrame: 300 }]).map(p => p.startFrame), [360, 720], 'punches in the split are skipped, two still land after it');
+  assert.deepEqual(run([{ startFrame: 200, endFrame: 260 }])[0], { startFrame: 120, endFrame: 200, level: 1.20 }, 'a punch running into a split ends where it starts');
+  assert.equal(run([{ startFrame: 140, endFrame: 200 }])[0]!.startFrame, 240, 'a punch left with 20 frames is dropped');
+});
 test('sentence timing and shot visibility override requested punches', () => {
   const words = Array.from({ length: 12 }, (_, i) => ({ text: i % 3 === 2 ? 'end.' : 'word', start: i, end: i + 1 }));
   const selection: ShortVideoContent = { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }], edit: { cuts: [], phrases: [], punchIns: [{ from: 4, to: 4 }] } };
@@ -62,6 +68,10 @@ test('visual payload covers only selected words and follows midpoint visibility'
   const source = { ...transcript, shots: [{ start: 0, end: 10, face }, { start: 10, end: 80, face: null }] };
   assert.deepEqual(buildVisualRanges(source, [[1, 3], [8, 9]]), [[1, 2, 'speaker'], [3, 3, 'no_speaker'], [8, 9, 'no_speaker']]);
   assert.match(buildShortVideoEdit({ captions: true, editing: 'auto', captionBrand: false }, true).message, /Punch-ins outside a "speaker" range are dropped/);
+  assert.match(buildShortVideoEdit({ captions: true, editing: 'auto', captionBrand: false }, true, { layouts: true }).message, /Punch-ins outside a "speaker" or "two_people" range are dropped/);
+  const two = { ...source, shots: [{ start: 0, end: 10, face, face2: { ...face, cx: 0.8 } }, source.shots[1]!] };
+  assert.deepEqual(buildVisualRanges(two, [[1, 3]]), [[1, 2, 'speaker'], [3, 3, 'no_speaker']], 'two_people only when layouts are offered');
+  assert.deepEqual(buildVisualRanges(two, [[1, 3]], true), [[1, 2, 'two_people'], [3, 3, 'no_speaker']]);
 });
 test('transcript shot maps are preserved, bounded and validated', async () => {
   const { validateTranscript } = await import('../../src/generation/validation.js');
@@ -113,6 +123,60 @@ test('face ranking keeps confident faces by size, clamps to the frame, and merge
   const flips = [0.6, 0.2, 0.6, 0.6, 0.2].map((cx, time) => ({ time, thumb: [], pair: true, face: side(cx) }));
   assert.deepEqual(merge(flips, 5), [{ start: 0, end: 5, face: side(0.6) }], 'Two people trading largest face stay one shot');
   assert.equal(merge(flips.map(({ pair, ...f }) => f), 5).length, 4, 'One person moving still starts new shots');
+});
+test('a second face counts only when it is beside the first, at least half its size, and in most of a shot\'s face frames', async () => {
+  const { topFaces, merge } = await import('../../src/generation/face.js');
+  const det = (x: number, y: number, width: number, height: number, score = 0.9) => ({ x, y, width, height, score }), best = det(20, 20, 40, 40);
+  assert.deepEqual(topFaces([best, det(120, 20, 30, 30)], 200, 100).face2, { cx: 0.675, cy: 0.35, width: 0.15, height: 0.3 });
+  assert.equal(topFaces([best, det(120, 20, 15, 15)], 200, 100).face2, undefined, 'a small background face is ignored');
+  assert.equal(topFaces([best, det(50, 20, 40, 40)], 200, 100).face2, undefined, 'an overlapping detection is not a second person');
+  assert.equal(topFaces([best, det(120, 20, 40, 40, 0.7)], 200, 100).face2, undefined, 'an unconfident detection is not a second person');
+  assert.equal(topFaces([best, det(120, 62, 30, 30)], 200, 100).face2, undefined, 'a face below the first (a collage) is not beside it');
+  const face = { cx: 0.3, cy: 0.4, width: 0.1, height: 0.18 }, face2 = { cx: 0.7, cy: 0.4, width: 0.1, height: 0.18 };
+  const frames = (withSecond: number) => [0, 1, 2, 3].map(time => ({ time, thumb: [], face, ...(time < withSecond ? { face2 } : {}) }));
+  assert.deepEqual(merge(frames(3), 4), [{ start: 0, end: 4, face, face2 }]);
+  assert.deepEqual(merge(frames(2), 4), [{ start: 0, end: 4, face }]);
+  const flips = [0, 1, 2, 3].map(time => ({ time, thumb: [], pair: true, ...(time === 1 ? { face: face2, face2: face } : { face, face2 }) }));
+  assert.deepEqual(merge(flips, 4), [{ start: 0, end: 4, face, face2 }], 'the largest face flipping between people still finds both');
+  const walk = [0.2, 0.3, 0.4, 0.55, 0.7, 0.8, 0.85].map((cx, time) => ({ time, thumb: [], pair: true, face: { ...face, cx } }));
+  assert.equal(merge(walk, 7)[0]!.face2, undefined, 'one person moving across the frame is not a second person');
+  const { validateTranscript } = await import('../../src/generation/validation.js');
+  const source = { text: 'hello', words: [{ text: 'hello', start: 0, end: 1 }], shots: [{ start: 0, end: 2, face, face2 }] };
+  assert.deepEqual(validateTranscript(source, 2), source);
+  assert.throws(() => validateTranscript({ ...source, shots: [{ start: 0, end: 2, face: null, face2 }] }, 2), { code: 'invalid_transcript' });
+});
+test('split framing keeps the face at or under 40% of the panel, inside the source and at most 2x upscaled', async () => {
+  const { splitCrop } = await import('../../src/generation/face.js');
+  for (const [width, height] of [[1920, 1080], [3840, 2160], [1280, 720]]) {
+    for (const faceHeight of [0.05, 0.1, 0.15, 0.22, 0.3, 0.4, 0.6]) for (const cx of [0.1, 0.5, 0.9]) {
+      const crop = splitCrop(width, height, { cx, cy: 0.4, height: faceHeight });
+      if (!crop) continue;
+      assert.ok(faceHeight * height / crop.height <= 0.4 + 1e-9, `face fills ${faceHeight * height / crop.height}`);
+      assert.ok(crop.x >= 0 && crop.y >= 0 && crop.x + crop.width <= width && crop.y + crop.height <= height);
+      assert.ok(crop.height >= 480 && Math.abs(crop.width / crop.height - 1080 / 960) < 0.01);
+    }
+  }
+  const typical = splitCrop(1920, 1080, { cx: 0.3, cy: 0.4, height: 0.2 })!;
+  assert.ok(Math.abs(0.2 * 1080 / typical.height - 0.3) < 0.01, 'a typical face sits at about 30% of the panel');
+  assert.equal(splitCrop(1920, 1080, { cx: 0.3, cy: 0.4, height: 0.6 }), null, 'a face too large to frame is not split');
+  assert.equal(splitCrop(640, 360, { cx: 0.3, cy: 0.4, height: 0.2 }), null, 'a tiny source would need more than 2x upscale');
+});
+test('a punch-in never makes the face taller than 40% of the frame', () => {
+  const run = (height: number) => punchSchedule(plan, { ...transcript, shots: [{ start: 0, end: 80, face: { cx: 0.5, cy: 0.4, width: 0.1, height } }] }, plan.segments, [0, 0], { width: 3840, height: 2160 })[0]!;
+  assert.ok(run(0.2).every(punch => punch.level * 0.2 <= 0.4 + 1e-9));
+  assert.ok(run(0.34).every(punch => punch.level * 0.34 <= 0.4 + 1e-9) && run(0.34).length > 0, 'the level is lowered');
+  assert.deepEqual(run(0.38), [], 'a punch under 1.1x is skipped');
+  const portrait = punchSchedule(plan, { ...transcript, shots: [{ start: 0, end: 80, face: { cx: 0.5, cy: 0.4, width: 0.3, height: 0.38 } }] }, plan.segments, [0, 0], { width: 1080, height: 1920 })[0]!;
+  assert.ok(portrait.length && portrait.every(punch => punch.level * 0.38 > 0.4), 'the cap is for wide sources only');
+});
+test('split pairs need both crops to frame and neither panel to hold part of the other face', async () => {
+  const { splitPair } = await import('../../src/generation/face.js');
+  const at = (cx: number, height = 0.18) => ({ cx, cy: 0.4, width: height * 0.55, height });
+  assert.deepEqual(splitPair(1920, 1080, { face: at(0.7), face2: at(0.3) })?.faces.map(f => f.cx), [0.3, 0.7], 'left person first');
+  assert.equal(splitPair(1920, 1080, { face: at(0.4), face2: at(0.6) }), undefined, 'too close: each panel would show a slice of the other face');
+  assert.equal(splitPair(1920, 1080, { face: at(0.35, 0.25), face2: at(0.65, 0.25) }), undefined);
+  assert.ok(splitPair(1920, 1080, { face: at(0.35, 0.12), face2: at(0.65, 0.12) }));
+  assert.equal(splitPair(1920, 1080, { face: at(0.3), face2: undefined }), undefined);
 });
 test('face tightness uses face width relative to the portrait crop, not the source', () => {
   const run = (width: number) => punchSchedule(plan, { ...transcript, shots: [{ start: 0, end: 80, face: { cx: 0.5, cy: 0.4, width, height: 0.2 } }] }, plan.segments, [0, 0], { width: 3840, height: 2160 })[0]!;

@@ -25,7 +25,7 @@ import { createGenerationProviders } from './generation/providers.js';
 import { createGenerationWorker } from './generation/worker.js';
 import { createAudioExtractor } from './generation/audio.js';
 import { anthropicDefaults, type GenerationConfig } from './generation/config.js';
-import { createVideoRenderer } from './generation/video.js';
+import { createEditSource, createVideoRenderer } from './generation/video.js';
 import { createVideoElements } from './generation/elements/design.js';
 import { createCarouselRenderer } from './generation/carousel.js';
 import { createOutputStorage } from './generation/assets.js';
@@ -248,6 +248,7 @@ export function createFirebaseGenerationWorker(projectId: string, config: Genera
     now,
     renderCarousel: createCarouselRenderer({ storage: assets }),
     renderVideo: createVideoRenderer({ storage: assets, readSource: (path) => readStorageFile(bucket, path), ffmpegPath: config.ffmpegPath, ffprobePath, elements: createVideoElements(config, ffprobePath) }),
+    stageSource: createEditSource({ readSource: (path) => readStorageFile(bucket, path), ffmpegPath: config.ffmpegPath, ffprobePath }),
     deleteAsset: (path) => assets.remove(path),
     providers: createGenerationProviders({
       config,

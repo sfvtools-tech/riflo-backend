@@ -1,10 +1,11 @@
 import { maxShots } from './face.js';
+import { buildVisualRanges } from './prompts/short-video.js';
 import { shortVideoSentences, transcriptWordSeparators, type VideoSentenceRow } from './short-video-source.js';
 /// <reference lib="es2024.string" />
 import twitterText from 'twitter-text';
 import { isRecord } from '../shared/id.js';
 import { workerEvent, type WorkerFields } from '../worker-health.js';
-import { GenerationError, type ShortVideoContent, type ShortVideoEdit, type ShortVideoSegment, type LongFormContent, type SuggestedMoment, type Transcript, type XThreadContent } from './service.js';
+import { GenerationError, type ShortVideoContent, type ShortVideoEdit, type ShortVideoSegment, type Shot, type LongFormContent, type SuggestedMoment, type Transcript, type XThreadContent } from './service.js';
 import { captionStyleNames, carouselLimits, cutReasons, carouselTextLimits, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, threadLimits, transcriptLimits } from './config.js';
 import type { ValidationIssue, LengthViolation } from './diagnostics.js';
 import { isValidRange, shortVideoSettings, validateControlsWindow, type ControlsSnapshot, type ThreadControls } from './controls.js';
@@ -258,7 +259,7 @@ export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Trans
 
 export function validateShortVideoEdit(value: unknown, transcript: Transcript, segments: ShortVideoSegment[], settings: ReturnType<typeof shortVideoSettings>): ShortVideoEdit {
   const fail = (message: string) => invalid(message, { reason: 'invalid_shape', field: 'words' });
-  if (!isRecord(value) || Object.keys(value).some(key => !['cuts', 'phrases', 'captionStyle', 'punchIns'].includes(key))) throw fail('The clip edit is invalid.');
+  if (!isRecord(value) || Object.keys(value).some(key => !['cuts', 'phrases', 'captionStyle', 'punchIns', 'layouts'].includes(key))) throw fail('The clip edit is invalid.');
   // A list the settings turn off may be absent or empty (saved edits carry it empty); one they ask for must be an array.
   const list = (key: string, wanted: boolean) => {
     const items = wanted ? value[key] : value[key] ?? [];
@@ -279,13 +280,28 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
     return { from, to };
   };
   let previous = -1;
-  const cuts = list('cuts', settings.editing !== 'continuous').map(item => {
+  const parsedCuts = list('cuts', settings.editing !== 'continuous').map(item => {
     if (!isRecord(item) || Object.keys(item).length !== 3 || !cutReasons.includes(item.reason as ShortVideoEdit['cuts'][number]['reason'])) throw fail('The clip cut is invalid.');
     const { from, to } = range(item, previous);
     previous = to;
     for (let index = from; index <= to; index++) cutWords.add(index);
     return { from, to, reason: item.reason as ShortVideoEdit['cuts'][number]['reason'] };
   });
+  // A cut word that overlaps kept speech (crosstalk) cannot be removed without clipping it, so it is kept.
+  const rekept = new Set<number>();
+  for (let changed = true; changed;) {
+    changed = false;
+    const spans = keptWordRuns(ranges, index => cutWords.has(index)).map(([first, last]) => [transcript.words[first]!.start, Math.max(...transcript.words.slice(first, last + 1).map(word => word.end))]);
+    for (const index of cutWords) {
+      const { start, end } = transcript.words[index]!;
+      if (spans.some(([from, to]) => (start < to! && end > from!) || (start >= from! && end <= to!))) {
+        cutWords.delete(index);
+        rekept.add(index);
+        changed = true;
+      }
+    }
+  }
+  const cuts = parsedCuts.flatMap(({ from, to, reason }) => keptWordRuns([[from, to]], index => !cutWords.has(index)).map(([from, to]) => ({ from, to, reason })));
   if (cutWords.size > selected.size / 2) throw fail('Cuts must remove at most half the selected words.');
   // Each kept run renders as one ffmpeg input; more runs than the cap could not be rendered with these cuts.
   const runs = keptWordRuns(ranges, index => cutWords.has(index));
@@ -306,22 +322,55 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
     const { keyword: chosen } = item;
     const { from, to } = range(item, previous);
     previous = to;
+    // Cut words are dropped from a phrase; the kept words on either side of a cut become separate phrases.
+    const parts: Array<[number, number]> = [];
     for (let index = from; index <= to; index++) {
-      if (cutWords.has(index)) throw fail('A caption phrase contains a cut word.');
+      if (cutWords.has(index)) continue;
       covered.add(index);
+      if (parts.at(-1)?.[1] === index - 1) parts.at(-1)![1] = index;
+      else parts.push([index, index]);
     }
-    const length = to - from + 1;
-    const count = Math.ceil(length / 8);
-    return Array.from({ length: count }, (_, chunk) => {
-      const start = from + Math.floor(chunk * length / count);
-      const end = from + Math.floor((chunk + 1) * length / count) - 1;
-      const own = chosen >= start && chosen <= end;
-      const keyword = own && visible(keywordText(chosen)) ? chosen : longestVisibleWord(start, end);
-      if (keyword === undefined) throw fail('A keyword must be a visible word, not punctuation.');
-      return { from: start, to: end, keyword };
+    return parts.flatMap(([from, to]) => {
+      const length = to - from + 1;
+      const count = Math.ceil(length / 8);
+      return Array.from({ length: count }, (_, chunk) => {
+        const start = from + Math.floor(chunk * length / count);
+        const end = from + Math.floor((chunk + 1) * length / count) - 1;
+        const own = chosen >= start && chosen <= end;
+        const keyword = own && visible(keywordText(chosen)) ? chosen : longestVisibleWord(start, end);
+        if (keyword === undefined) throw fail('A keyword must be a visible word, not punctuation.');
+        return { from: start, to: end, keyword };
+      });
     });
   });
+  // A kept cut word sits outside the phrases; it joins a neighbouring phrase with room, else its own.
+  for (const index of [...rekept].sort((a, b) => a - b)) {
+    if (!settings.captions || covered.has(index)) continue;
+    const fits = (from: number, to: number) => to - from < 8 && ranges.some(([first, last]) => from >= first && to <= last);
+    const before = phrases.find(phrase => phrase.to === index - 1), after = phrases.find(phrase => phrase.from === index + 1);
+    if (before && fits(before.from, index)) before.to = index;
+    else if (after && fits(index, after.to)) after.from = index;
+    else {
+      if (!visible(keywordText(index))) throw fail('A keyword must be a visible word, not punctuation.');
+      const next = phrases.findIndex(phrase => phrase.from > index);
+      phrases.splice(next < 0 ? phrases.length : next, 0, { from: index, to: index, keyword: index });
+    }
+    covered.add(index);
+  }
   if (settings.captions && covered.size !== selected.size - cutWords.size) throw fail('Caption phrases must cover every kept word exactly once.');
+  previous = -1;
+  // Optional: asked only of wide sources whose selection has two people; render splits those by default.
+  const layoutItems = value.layouts ?? [];
+  if (!Array.isArray(layoutItems)) throw fail('The clip edit is invalid.');
+  const twoPeople = layoutItems.length ? buildVisualRanges(transcript, ranges.filter(([first]) => first >= 0), true).filter(([, , state]) => state === 'two_people') : [];
+  const layouts = layoutItems.flatMap(item => {
+    if (!isRecord(item) || Object.keys(item).length !== 3 || item.layout !== 'single' || !Number.isInteger(item.from) || !Number.isInteger(item.to)) throw fail('The layout is invalid.');
+    const from = item.from as number, to = item.to as number;
+    // Like a punch-in, a misplaced single is dropped; it lies inside one two-person range.
+    if (!placed(from, to, previous) || [...cutWords].some(index => index >= from && index <= to) || !twoPeople.some(([first, last]) => from >= first && to <= last)) return [];
+    previous = to;
+    return [{ from, to, layout: 'single' as const }];
+  });
   previous = -1;
   const punchIns = list('punchIns', true).flatMap(item => {
     if (!isRecord(item) || Object.keys(item).length !== 2 || !Number.isInteger(item.from) || !Number.isInteger(item.to)) throw fail('The punch-in is invalid.');
@@ -333,7 +382,7 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
   });
   const duration = runs.reduce((total, [first, last]) => total + (transcript.words[last]!.end - transcript.words[first]!.start), 0);
   if (duration < shortVideoLimits.minSeconds - 1e-9) throw invalid('The kept clip is too short.', { reason: 'duration_limit', field: 'words', actual: duration, limit: shortVideoLimits.minSeconds });
-  return { cuts, phrases, punchIns, ...(settings.captions ? { captionStyle } : {}) };
+  return { cuts, phrases, punchIns, ...(settings.captions ? { captionStyle } : {}), ...(layouts.length ? { layouts } : {}) };
 }
 
 // Typographic dashes, ellipses and curly quotes read as machine-written. Generated text keeps only what a
@@ -428,10 +477,12 @@ export function validateTranscript(value: unknown, durationSeconds: number): Tra
   if (transcript.shots !== undefined) {
     let previousEnd = 0;
     if (!Array.isArray(transcript.shots) || !transcript.shots.length || transcript.shots.length > maxShots) throw invalid('Invalid shot map.', { reason: 'item_count', field: 'shots' }, 'invalid_transcript');
+    const badFace = (face: Shot['face2']) => !face || ['cx', 'cy', 'width', 'height'].some(key => { const n = face[key as keyof typeof face]; return !Number.isFinite(n) || n < 0 || n > 1; }) || face.width <= 0 || face.height <= 0;
     result.shots = transcript.shots.map(shot => {
-      if (!shot || !Number.isFinite(shot.start) || !Number.isFinite(shot.end) || shot.start < previousEnd || shot.start < 0 || shot.end <= shot.start || shot.end > durationSeconds || (shot.face !== null && (!shot.face || ['cx', 'cy', 'width', 'height'].some(key => { const n = shot.face![key as keyof typeof shot.face]; return !Number.isFinite(n) || n < 0 || n > 1; }) || shot.face.width <= 0 || shot.face.height <= 0))) throw invalid('Invalid shot map.', { reason: 'invalid_timestamps', field: 'shots' }, 'invalid_transcript');
+      if (!shot || !Number.isFinite(shot.start) || !Number.isFinite(shot.end) || shot.start < previousEnd || shot.start < 0 || shot.end <= shot.start || shot.end > durationSeconds || (shot.face !== null && badFace(shot.face)) || (shot.face2 !== undefined && (shot.face === null || badFace(shot.face2)))) throw invalid('Invalid shot map.', { reason: 'invalid_timestamps', field: 'shots' }, 'invalid_transcript');
       previousEnd = shot.end;
-      return { start: shot.start, end: shot.end, face: shot.face === null ? null : { cx: shot.face.cx, cy: shot.face.cy, width: shot.face.width, height: shot.face.height } };
+      const copy = (face: NonNullable<Shot['face']>) => ({ cx: face.cx, cy: face.cy, width: face.width, height: face.height });
+      return { start: shot.start, end: shot.end, face: shot.face === null ? null : copy(shot.face), ...(shot.face2 ? { face2: copy(shot.face2) } : {}) };
     });
   }
   const bytes = Buffer.byteLength(JSON.stringify(result));
