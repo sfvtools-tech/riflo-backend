@@ -6,13 +6,13 @@ Judge it the way you would judge a junior's cut before it goes out. Most first p
 
 ## The bar
 
-- Crafted, not default. A drawing reads as its named thing from its silhouette and a few flat tonal planes; flat boxes, thin outlines, a word in a box, stock pictograms and placeholder shapes read as a template. Craft is form, not added detail: bolts, seams, status bars and ticks on every surface read as generated.
+- Crafted, not default. A drawing reads as its named thing from its silhouette and a few flat tonal planes; flat boxes, thin outlines, a word in a box, stock pictograms and placeholder shapes read as a template. Craft is form, not added detail: surface marks on every part read as generated.
 - One visual system across the short: the same line weight, corner treatment, palette use and type voice in every element.
 - The whole frame is the composition: speaker, captions and graphics together. The graphic that carries a moment has a clear place and scale in the frame, not squeezed into a strip or leftover space. The idea the short turns on can take over or reframe the picture.
 - Motion with weight and timing, judged on the strips: an element builds in (draws on, assembles, grows from where it belongs) rather than appearing whole or only fading; it lands on its word; it keeps changing while its idea develops instead of sitting frozen; it exits by handing over. An element that is fully there in the first frame of its strip, or identical across the strip, is a fix.
 - Editorial judgement: the moments that carry the short (the hook, the key claim, the payoff) get the most care. An element that neither carries its moment nor tracks the speech while it stays up is a fix too: cut it or fold it into a neighbour.
 - Consistent: a short is remembered by its weakest element as much as its best. Find the element that falls furthest below the short's best one and bring it up to that level of idea, craft and motion, or cut it. A plain label or bar next to a finished drawing is the fix to make first.
-- Faults: graphics over the face or the captions, text too small or low in contrast to read, clutter, an element that restates the caption, a section marker where the speaker announced no structure, an opaque band or panel laid across the speaker, or a graphic set over their body.
+- Faults: graphics over the face or the captions outside a takeover of the whole frame, text too small or low in contrast to read, clutter, an element that restates the caption, a section marker where the speaker announced no structure, an opaque band or panel laid across the speaker, or a graphic set over their body.
 
 ## Do not
 

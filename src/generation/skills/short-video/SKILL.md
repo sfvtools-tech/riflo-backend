@@ -17,8 +17,6 @@ Read the whole transcript before choosing; the best bit is often late, so never 
 - Worth a stranger's time: they laugh, learn something they did not expect, or want to send it to someone. Candid, specific and at stake beats polished and generic.
 - Fair: it carries the qualification that keeps it true and represents what the video is about, because it stands for the speaker in front of strangers.
 
-Shapes that work when the transcript supplies all of them: outcome then how it happened; a promised count ("two reasons") delivered in full; a sharp question answered inside the clip; a surprising figure or claim then the reason; a short story with a turn and a resolution.
-
 Do not:
 - Start on a greeting, agenda, recap, "so" or an unexplained "it", "this", "they" or "number one". If the best line leans on earlier context, start where that context is set up. Start on someone else's question only when the answer cannot stand without it.
 - End before the answer, or after the payoff on wind-down, recap, handoff or the next topic. The last thing heard is the strongest line.

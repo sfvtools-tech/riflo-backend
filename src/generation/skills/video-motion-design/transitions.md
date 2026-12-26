@@ -35,7 +35,7 @@ The element moves, resizes, recolours or changes what it shows, and stays the sa
 
 The guide rules out two states crossfading in one spot, because every frame of the overlap shows both. So a change in place is sequenced, or separated in space:
 
-- Sequenced: the old text leaves (3 to 5 frames, opacity with a small move and a little blur), and the new text enters on its word. No overlap. Both moves are small, sized as in SKILL.md (Sizes of a move).
+- Sequenced: the old text leaves (4 to 6 frames, opacity with a small move and a little blur), and the new text enters on its word. No overlap. Both moves are small, sized as in SKILL.md (Sizes of a move).
 - Separated in space: the old text moves out along one axis while the new one moves in along the same axis behind a mask, so at every frame each pixel shows one or the other. This reads as one push. The mask is sized from the glyph band in /skills/video-visual-design/type-metrics.md (Marks on the glyphs); its build is in /skills/hyperframes-pages/text.md.
 - Direction means something: a value that goes up shifts up, one that goes down shifts down.
 - The shared part stays still (see "Only what changes moves" in [choreography.md](choreography.md)).

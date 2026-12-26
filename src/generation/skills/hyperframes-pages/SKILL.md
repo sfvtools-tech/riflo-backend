@@ -59,7 +59,7 @@ D is the short's duration, written as the same number in both places. `tl.set({}
 
 ## Building an effect
 
-A look that reads as one effect is usually a stack of plain layers in paint order: a shape, the text, a mask over the text, a shadow under the shape. Name each layer and the one job it does before writing it; give each its own element so its tweens never fight another layer's; and when a still is wrong, find which layer is wrong rather than adjusting the whole effect.
+A look that reads as one effect is usually a stack of plain layers in paint order: a shape, the text, a mask over the text, a shadow under the shape. Give each layer its own element so its tweens never fight another layer's, and when a still is wrong, find which layer is wrong rather than adjusting the whole effect.
 
 ## Fonts
 

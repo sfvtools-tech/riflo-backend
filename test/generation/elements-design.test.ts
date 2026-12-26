@@ -123,7 +123,7 @@ test('a passing page with elements gets one critic call, and the designer revise
     assert.deepEqual(stills, [[1.017], [1.017], [2.017]], 'the revise turn gets 2 more looks');
     assert.ok(JSON.stringify(toolResults(model.doStreamCalls.at(-1)!).at(-1)!.output).includes('Refused'));
     assert.deepEqual(result.usage.map(call => [call.purpose, call.promptVersion]), [
-      ...Array(3).fill(['create', 'elements-v2']), ['critique', 'elements-v2+critic'], ...Array(5).fill(['edit', 'elements-v2+revise'])]);
+      ...Array(3).fill(['create', 'elements-v3']), ['critique', 'elements-v3+critic'], ...Array(5).fill(['edit', 'elements-v3+revise'])]);
   } finally { await cleanup(); }
   const broken = await setup([[write()], [look([1])], plan(), [edit('FOCUS', 'BAD')], plan()], composition => composition.html.includes('BAD') ? ['remote URL'] : [], undefined, uploaded, undefined, [fix]);
   try { assert.equal((await broken.run()).composition?.html, html, 'a revision that fails the check ships the page from before the critique'); } finally { await broken.cleanup(); }
@@ -234,7 +234,7 @@ test('a final page that fails the check gets one repair turn', async () => {
     assert.ok(toolResults(model.doStreamCalls[2]).some(part => part.toolName === 'write_page'), 'the repair turn keeps the whole design conversation');
     assert.ok(JSON.stringify(repair.at(-1)!.content).includes('remote URL'));
     assert.ok(breakpoints(model.doStreamCalls[3]) <= 4);
-    assert.deepEqual(result.usage.map(call => [call.purpose, call.promptVersion]), [['create', 'elements-v2'], ['create', 'elements-v2'], ['edit', 'elements-v2+repair'], ['edit', 'elements-v2+repair'], ['critique', 'elements-v2+critic']]);
+    assert.deepEqual(result.usage.map(call => [call.purpose, call.promptVersion]), [['create', 'elements-v3'], ['create', 'elements-v3'], ['edit', 'elements-v3+repair'], ['edit', 'elements-v3+repair'], ['critique', 'elements-v3+critic']]);
   } finally { await cleanup(); }
   const stuck = await setup([[write()], plan(), plan()], () => ['remote URL']);
   try {

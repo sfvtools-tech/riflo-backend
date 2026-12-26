@@ -30,7 +30,7 @@ A plan with too few graphics fails quietly, and long unchanged stretches lose vi
 ## Stay true to the speaker
 
 - A hedge stays a hedge. "Maybe", "I think", "about" keep their softness on screen; a confident graphic on a tentative line overclaims for the speaker.
-- Keep their precision and framing. "About a million" is not 1,000,000, "nearly half" is not 48%, and "one in three" is not 33%. Never draw values nobody said. A lone figure with no reference is itself the graphic, exact and with its unit.
+- Keep their precision and framing. "About a million" is not 1,000,000, "nearly half" is not 48%, and "one in three" is not 33%. A lone figure with no reference is itself the graphic, exact and with its unit.
 
 ## Shape the whole short
 
