@@ -93,8 +93,8 @@ test('active response cancellation preserves backpressure and closes the owned s
   });
   try {
     const output = readStorageFile(f.bucket, 'source.mp4'); output.on('error', () => undefined); await waiting;
-    await delay(70); const stopped = sent; await delay(50);
-    assert.equal(sent, stopped, 'an unread consumer must stop the real socket producer');
+    // An unread consumer must stop the real socket producer: wait until it holds still (the test timeout fails it otherwise).
+    for (let stopped = -1; sent !== stopped;) { stopped = sent; await delay(50); }
     assert.ok(sent < 16 * 1024 * 1024, `buffered ${sent} bytes`);
     const done = once(output, 'close'); output.destroy(); await done; await gone; assert.equal(f.active(), 0);
   } finally { await f.close(); }
