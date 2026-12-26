@@ -615,8 +615,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         return into ? morphEase(into.into ? p! : 1 - p!) : undefined;
       };
       const inputs = [...segmentInputs];
-      const pictureShots: ElementsInput['shots'] = [], movingShots = new Set<ElementsInput['shots'][number]>();
-      const span = (a: Rect, b: Rect) => { const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y); return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y }; };
+      const pictureShots: ElementsInput['shots'] = [];
       if (captions) inputs.push('-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '0', '-i', captions.path);
       const videoFilters = renderSegments.flatMap((segment, index) => {
         const lead = inputLeads[index]! + offsets[index]! / fps;
@@ -660,15 +659,8 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
             const from = (pictureFrame + range.start) / fps, to = (pictureFrame + range.end) / fps;
             if (wideSpans.at(-1)?.[1] === from) wideSpans.at(-1)![1] = to;
             else wideSpans.push([from, to]);
-            // Graphics get one entry per transition, its face boxes spanning every frame of the move, and one per resting stretch.
-            const face1 = panelFace(face, framing, morph.crop, morph.rect), face2 = panelFace(face, framing, { x: 0, y: 0, width: framing.width, height: framing.height }, upper);
-            const last = pictureShots.at(-1), moving = e !== undefined;
-            if (last?.to === from && moving && movingShots.has(last)) Object.assign(last, { to, face: span(last.face!, face1), ...(face2.y >= 0 ? { face2: last.face2 ? span(last.face2, face2) : face2 } : {}) });
-            else if (last?.to === from && !moving && !movingShots.has(last) && last.face2 && JSON.stringify([last.face, last.face2]) === JSON.stringify([face1, face2])) last.to = to;
-            else {
-              pictureShots.push({ from, to, zoom: 1, face: face1, ...(face2.y >= 0 ? { face2 } : {}) });
-              if (moving) movingShots.add(pictureShots.at(-1)!);
-            }
+            const face2 = panelFace(face, framing, { x: 0, y: 0, width: framing.width, height: framing.height }, upper);
+            pictureShots.push({ from, to, zoom: 1, face: panelFace(face, framing, morph.crop, morph.rect), ...(face2.y >= 0 ? { face2 } : {}) });
             // Rounded corners: one mask frame per card, which alphamerge repeats for the whole piece.
             const mask = (box: Rect, r: number, name: string) => `color=black:s=${box.width}x${box.height}:r=${fps}:d=1,trim=end_frame=1,format=gray,geq=lum='255*clip(${r + 0.5}-hypot(max(0,abs(X-${(box.width - 1) / 2})-${box.width / 2 - r}),max(0,abs(Y-${(box.height - 1) / 2})-${box.height / 2 - r})),0,1)'[${name}m${id}]`;
             const card = (name: string, filters: string[], box: Rect, r: number) => r < 1 ? [`[${name}${id}]${[...filters, `scale=${box.width}:${box.height}`, 'setsar=1'].join(',')}[${name}c${id}]`]
