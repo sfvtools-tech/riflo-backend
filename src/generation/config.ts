@@ -146,6 +146,8 @@ export const shortVideoLimits = {
   // ponytail: calibration-knob: chosen because the user liked it on the Riverside test, not a research constant.
   punchInScale: 1.20,
   jlCutSeconds: 5 / videoFps,
+  // The wide layout (whole frame above a close-up) only where the face is at most this share of the source height.
+  wideMaxFace: 0.45,
 } as const;
 
 export const suggestedMomentLimits = {

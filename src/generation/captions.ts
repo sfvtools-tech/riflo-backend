@@ -47,7 +47,7 @@ const transparentCanvas = () => sharp({ create: { width: captionLayout.width, he
 
 export function segmentFrameCount(segment: RenderSegment) {
   if (!Number.isFinite(segment.startSeconds) || !Number.isFinite(segment.endSeconds) || segment.endSeconds <= segment.startSeconds) fail('invalid_segment_bounds');
-  return Math.max(1, Math.floor((segment.endSeconds - segment.startSeconds) * fps));
+  return Math.max(1, Math.floor((segment.endSeconds - segment.startSeconds) * fps + 1e-6));
 }
 
 // Manually wrapped lines stay crisp; only oversized single words shrink to fit.

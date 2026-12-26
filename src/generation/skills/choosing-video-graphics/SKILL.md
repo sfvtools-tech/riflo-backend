@@ -25,7 +25,7 @@ A metaphor has to read cold, in the second it is up.
 
 ## Hard to show is not a reason to skip
 
-A plan with too few graphics fails quietly, and long unchanged stretches lose viewers the way they would in any edit: the viewer loses structure, and the creator's best line lands no harder than their filler. A short span, no free space, a crowded neighbour, a quiet stretch or the words already showing in the caption are design problems with fixes (a smaller form, a joined span, another place, the word given a new role), not skip reasons. A skip in plan.skipped names what the moment itself lacks.
+A plan with too few graphics fails quietly, and long unchanged stretches lose viewers the way they would in any edit: the viewer loses structure, and the creator's best line lands no harder than their filler. A short span, no free space, a crowded neighbour, a quiet stretch or the words already showing in the caption are design problems with fixes (a smaller form, a joined span, another place, the whole frame, the picture moved, the word given a new role), not skip reasons. A skip in plan.skipped names what the moment itself lacks.
 
 ## Stay true to the speaker
 
@@ -35,6 +35,7 @@ A plan with too few graphics fails quietly, and long unchanged stretches lose vi
 ## Shape the whole short
 
 - The turn gets the strongest element in the plan, and nothing earlier uses its form or scale first.
+- A section marker belongs only where the speaker announces structure aloud: counts through points or names the next part. It shows where the viewer is in the whole, which the ear loses. A short that makes one point has no sections.
 - When the speaker returns to something said earlier, the graphic can return too: same place, type and shape, now in the state the speech has moved it to.
 
 ## Check the plan

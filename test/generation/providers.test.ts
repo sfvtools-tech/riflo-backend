@@ -106,6 +106,32 @@ test('transcription sends private audio bytes to a fixed endpoint and preserves 
   });
 });
 
+test('transcription sends the saved brand name as one keyterm, and nothing when it is missing or unreadable', async () => {
+  const brandProject = { ...project, uid: 'creator' } as Project;
+  const cases: Array<[((uid: string) => Promise<any>) | undefined, string[]]> = [
+    [async uid => (assert.equal(uid, 'creator'), { name: '  Riflo Studio ' }), ['Riflo Studio']],
+    [async () => ({ description: 'No name' }), []],
+    [async () => null, []],
+    [async () => ({ name: '   ' }), []],
+    [async () => { throw new Error('firestore down'); }, []],
+    [undefined, []],
+  ];
+  for (const [readBrand, expected] of cases) {
+    await withAudio(async audio => {
+      let keyterms: string[] | undefined;
+      const providers = createGenerationProviders({ config, readBrand, audio, request: async input => {
+        const url = new URL(String(input));
+        keyterms = url.searchParams.getAll('keyterm');
+        assert.equal(url.searchParams.get('redact_usage'), expected.length ? 'true' : null);
+        if (expected.length) assert.match(String(input), /keyterm=Riflo\+Studio/);
+        return Response.json({ metadata: { duration: 60 }, results: { channels: [{ alternatives: [{ transcript: 'Hello.', words: [{ word: 'hello', punctuated_word: 'Hello.', start: 0, end: 1 }] }] }] } });
+      } });
+      await providers.transcribe(brandProject, signal(), markRequest);
+      assert.deepEqual(keyterms, expected);
+    });
+  }
+});
+
 test('failed transcription cleans audio and keeps provider error bodies private', async () => {
   for (const status of [400, 429, 500]) {
     await withAudio(async (audio, cleaned) => {
@@ -718,8 +744,10 @@ test('edit frames are attached as images with their source times, and a failed f
   assert.match(text, /"two_people"\]/);
   assert.deepEqual((wide.value as ShortVideoContent).edit!.layouts, [{ from: 4, to: 9, layout: 'single' }]);
   const stillsOnly = async () => ({ width: 1920, height: 1080, frames: [{ seconds: 4, data: jpeg(1) }] });
+  await providers.generate({ ...source, shots: [{ start: 0, end: 20, face: { ...face, height: 0.6 } }] }, slot, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, signal(), markRequest, { deadline: Date.now() + 180_000, actualDurationSeconds: 20, controls, frames: stillsOnly });
+  assert.ok(editBody.messages.at(-1).content.some((part: any) => part.type === 'image') && !editBody.output_config.format.schema.properties.layouts, 'a wide source with one large face gets stills but no layouts');
   await providers.generate({ ...source, shots: [{ start: 0, end: 20, face }] }, slot, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, signal(), markRequest, { deadline: Date.now() + 180_000, actualDurationSeconds: 20, controls, frames: stillsOnly });
-  assert.ok(editBody.messages.at(-1).content.some((part: any) => part.type === 'image') && !editBody.output_config.format.schema.properties.layouts, 'a wide source with one person gets stills but no layouts');
+  assert.deepEqual(editBody.output_config.format.schema.properties.layouts.items.properties.layout.enum, ['wide'], 'one small face is offered only the wide layout');
   const words = () => textParts({ messages: [editBody.messages.at(-1)] }).join('\n');
   await run(async () => { throw Error('ffmpeg failed'); });
   const without = words();

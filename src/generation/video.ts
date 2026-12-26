@@ -1,4 +1,4 @@
-import { faceCrop, fallbackFace, isWide, keptTime, sampleFace, renderShots, splitPair } from './face.js';
+import { faceCrop, fallbackFace, isWide, keptTime, sampleFace, renderShots, splitCrop, splitPair } from './face.js';
 import { punchSchedule } from './effects.js';
 import { decodedMediaLimitsFromEnvironment, type DecodedMediaLimits } from '../projects/adapters.js';
 import { allowedSourceFormats, runMediaTool } from '../shared/media-tool.js';
@@ -27,6 +27,42 @@ const loudnormTarget = 'loudnorm=I=-14:TP=-1.0:LRA=11';
 // The grain after the vignette dithers its gradient, so the vignette's own (costly) dither is off.
 const finishFilters = 'eq=contrast=1.05:saturation=1.08,vignette=angle=PI/10:dither=0,noise=alls=2:allf=t+u';
 const seamCaptionY = 960 - captionLayout.height / 2;
+/** The wide layout's cards on a landscape source: the whole frame on top, the close-up below, captions centred in the gap. */
+export function wideCards(width: number, height: number) {
+  const top = { x: 48, y: 150, width: 984, height: Math.round(984 * height / width / 2) * 2 }, closeY = top.y + top.height + 190;
+  return { top, close: { x: 48, y: closeY, width: 984, height: 1920 - 150 - closeY }, captionY: top.y + top.height + 95 - captionLayout.height / 2 };
+}
+type Rect = { x: number; y: number; width: number; height: number };
+/** The expand transition: 10 frames into a wide stretch and 10 out of it, eased in and out. */
+export const morphFrames = 10;
+export const morphEase = (p: number) => p < 0.5 ? 4 * p ** 3 : 1 - (-2 * p + 2) ** 3 / 2;
+/** The picture at ease e (0 the normal crop, 1 the wide cards): the close-up rect, its source crop and corner radius, and the top card's y, which follows the rect and never crosses it. */
+export function wideMorph(source: { width: number; height: number }, face: { cx: number; cy: number; height: number }, close: Rect, cards: ReturnType<typeof wideCards>, e: number) {
+  const lerp = (a: number, b: number) => a + (b - a) * e, even = (v: number) => Math.round(v / 2) * 2;
+  const rect = { x: Math.round(lerp(0, cards.close.x)), y: Math.round(lerp(0, cards.close.y)), width: even(lerp(1080, cards.close.width)), height: even(lerp(1920, cards.close.height)) };
+  const height = lerp(source.height, close.height), width = Math.min(source.width, height * rect.width / rect.height), eyeY = (face.cy - face.height * 0.15) * source.height;
+  const crop = { width: Math.floor(width), height: Math.floor(height), x: Math.floor(Math.max(0, Math.min(source.width - width, face.cx * source.width - width / 2))), y: Math.floor(Math.max(0, Math.min(source.height - height, eyeY - height / 3))) };
+  return { rect, crop, radius: lerp(0, 32), topY: rect.y - cards.close.y + cards.top.y };
+}
+/** Where the expand plays: in where the frame before a wide stretch is a normal one, out where the frame after is; never at the clip's ends or beside a split. */
+export function wideTransitions(wides: Array<{ startFrame: number; endFrame: number }>, splits: Array<{ startFrame: number; endFrame: number }>, total: number) {
+  const inSplit = (frame: number) => splits.some(s => frame >= s.startFrame && frame < s.endFrame);
+  return wides.flatMap(w => [
+    ...(w.startFrame > 0 && !inSplit(w.startFrame - 1) ? [{ startFrame: w.startFrame, into: true }] : []),
+    ...(w.endFrame < total && !inSplit(w.endFrame) ? [{ startFrame: w.endFrame - morphFrames, into: false }] : []),
+  ]);
+}
+/** Wide stretches widened by a transition's length where one plays, so a punch ends (or is dropped) before the morph, never beside it. */
+export function punchClear(wides: Array<{ startFrame: number; endFrame: number }>, transitions: ReturnType<typeof wideTransitions>) {
+  return wides.map(w => ({ startFrame: w.startFrame - (transitions.some(t => t.into && t.startFrame === w.startFrame) ? morphFrames : 0), endFrame: w.endFrame + (transitions.some(t => !t.into && t.startFrame === w.endFrame - morphFrames) ? morphFrames : 0) }));
+}
+// A source face box in output pixels, through a crop scaled into an output rectangle and clamped to it.
+function panelFace(face: { cx: number; cy: number; width: number; height: number }, source: { width: number; height: number }, crop: { x: number; y: number; width: number; height: number }, box: { x: number; y: number; width: number; height: number }) {
+  const scale = box.height / crop.height;
+  const left = Math.max(0, ((face.cx - face.width / 2) * source.width - crop.x) * scale), right = Math.min(box.width, ((face.cx + face.width / 2) * source.width - crop.x) * scale);
+  const upper = Math.max(0, ((face.cy - face.height / 2) * source.height - crop.y) * scale), lower = Math.min(box.height, ((face.cy + face.height / 2) * source.height - crop.y) * scale);
+  return { x: Math.round(left + box.x), y: Math.round(upper + box.y), width: Math.round(right - left), height: Math.round(lower - upper) };
+}
 const elementsFonts = fileURLToPath(new URL('./elements/fonts/', import.meta.url));
 // ponytail: calibration-knob: design ~90 s, stills and two reviews ~100 s, render ~120 s. The upload (190 s watchdog)
 // keeps its reserve, and the stage is skipped below the minimum rather than failing the render.
@@ -111,6 +147,31 @@ export function splitStretches(runs: Array<{ startFrame: number; endFrame: numbe
   }, []);
   for (const [from, to] of marks) pieces = pieces.flatMap(p => to <= p.startFrame || from >= p.endFrame ? [p] : [{ startFrame: p.startFrame, endFrame: from }, { startFrame: to, endFrame: p.endFrame }]);
   return pieces.filter(p => p.endFrame - p.startFrame >= minimum);
+}
+
+/**
+ * Wide stretches in the short's frames: each wide mark kept only where a close-up can frame (runs joined across cuts and
+ * camera changes) and never inside a split, then snapped inward to the allowed edges; pieces under `minimum` go.
+ */
+export function wideStretches(marks: Array<[number, number]>, runs: Array<{ startFrame: number; endFrame: number }>, splits: Array<{ startFrame: number; endFrame: number }>, allowed: number[], total: number, minimum: number) {
+  const edges = [...new Set([0, total, ...allowed.filter(e => e > 0 && e < total)])].sort((a, b) => a - b);
+  const joined: Array<[number, number]> = [];
+  for (const { startFrame, endFrame } of runs) {
+    const last = joined.at(-1);
+    if (last && last[1] >= startFrame) last[1] = Math.max(last[1], endFrame);
+    else joined.push([startFrame, endFrame]);
+  }
+  // Page edges floor word starts and `at` ceils them: a mark starts a frame early so a page it starts on is kept.
+  let pieces = marks.flatMap(([from, to]) => joined.map(([a, b]) => [Math.max(from - 1, a), Math.min(to, b)] as [number, number]));
+  for (const split of splits) pieces = pieces.flatMap(([a, b]) => split.endFrame <= a || split.startFrame >= b ? [[a, b] as [number, number]] : [[a, split.startFrame], [split.endFrame, b]] as Array<[number, number]>);
+  // Touching pieces join, and so do pieces a gap too short for an out and an in apart when a close-up frames the gap and no split is in it.
+  const bridge = (from: number, to: number) => to - from < 2 * morphFrames && joined.some(([a, b]) => a <= from && b >= to) && !splits.some(s => s.startFrame < to && s.endFrame > from);
+  const kept = pieces.map(([a, b]) => ({ startFrame: edges.find(e => e >= a)!, endFrame: edges.findLast(e => e <= b)! })).filter(p => p.endFrame - p.startFrame >= minimum)
+    .reduce<Array<{ startFrame: number; endFrame: number }>>((kept, p) => { const last = kept.at(-1); if (last && (last.endFrame >= p.startFrame || bridge(last.endFrame, p.startFrame))) last.endFrame = p.endFrame; else kept.push(p); return kept; }, []);
+  // A few pad frames at either end of the short join too, so no expand plays at its very start or end.
+  if (kept[0] && bridge(0, kept[0].startFrame)) kept[0].startFrame = 0;
+  if (kept.at(-1) && bridge(kept.at(-1)!.endFrame, total)) kept.at(-1)!.endFrame = total;
+  return kept;
 }
 
 /** 4 stills (JPEG within 512x512) spread evenly over the kept selection, for the edit turn; none for a portrait source, whose edit never uses them. */
@@ -278,6 +339,31 @@ export async function resolveCutSegments(
         renderEnd = segment.endSeconds + Math.min(minPad, maxTailPad);
       }
       remainingBudget = Math.max(0, remainingBudget - (renderEnd - segment.endSeconds));
+    }
+
+    // The render keeps whole frames (segmentFrameCount floors). When that would shave the last kept word, round up
+    // into silence (tail, then head); with no silence, give the rounding back from the pads; with neither, let under
+    // a frame of the next cut word in (else the previous one's tail), under the edge fade.
+    const frame = 1 / shortVideoLimits.framesPerSecond;
+    const span = renderEnd - renderStart;
+    const extra = Math.ceil(span / frame - 1e-6) * frame - span;
+    // Under a millisecond is timestamp noise, not speech.
+    if (extra > 1e-9 && renderEnd + extra - frame < segment.endSeconds - 1e-3) {
+      const tailRoom = Math.max(0, safeMaxEnd - renderEnd), headRoom = Math.max(0, renderStart - safeMinStart);
+      const pads = segment.startSeconds - renderStart + renderEnd - segment.endSeconds;
+      // ponytail: at the length cap with no pads the floor still clips; fine until shorts hit the cap with tight joins.
+      if (extra <= remainingBudget + 1e-9 && (tailRoom + headRoom >= extra - 1e-9 || pads < frame - extra - 1e-9)) {
+        const tail = Math.min(extra, tailRoom), head = Math.min(extra - tail, headRoom);
+        const leakTail = Math.min(extra - tail - head, Math.max(0, Math.min(windowMax, nextSegment?.startSeconds ?? windowMax) - renderEnd - tail));
+        const leakHead = Math.min(extra - tail - head - leakTail, Math.max(0, renderStart - head - Math.max(windowMin, previousRenderEnd)));
+        renderStart -= head + leakHead;
+        renderEnd += tail + leakTail;
+        remainingBudget = Math.max(0, remainingBudget - extra);
+      } else {
+        const head = Math.min(frame - extra, segment.startSeconds - renderStart);
+        renderStart += head;
+        renderEnd -= frame - extra - head;
+      }
     }
 
     resolved.push({
@@ -499,27 +585,39 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
       const toSdr = ['arib-std-b67', 'smpte2084'].includes(framing.colorTransfer as string) ? ':out_transfer=bt709:out_primaries=bt709:out_color_matrix=bt709' : '';
       // Split screens: on sources wider than 9:16, wherever render-time detection frames two people, by default, on the short's own frame clock.
       const pairs = new Map((isWide(framing.width, framing.height) ? shots ?? [] : []).map(s => [s, splitPair(framing.width, framing.height, s)]));
+      // Wide cards: only on landscape sources, on shots whose face is small enough and whose close-up can frame.
+      const cards = framing.width > framing.height ? wideCards(framing.width, framing.height) : undefined;
+      const closes = new Map(cards ? (shots ?? []).map(s => [s, s.face && s.face.height <= shortVideoLimits.wideMaxFace ? splitCrop(framing.width, framing.height, s.face, cards.close, false) : null]) : []);
       const bases = videoFrames.map((_, index) => videoFrames.slice(0, index).reduce((sum, count) => sum + count, 0));
       const totalFrames = videoFrames.reduce((sum, count) => sum + count, 0);
       // The short's frame edge at a source time (a time in a cut gap maps to the next piece's first frame).
       const at = (t: number) => renderSegments.reduce((sum, segment, index) => sum + Math.min(videoFrames[index]!, Math.max(0, Math.ceil((t - segment.startSeconds) * fps - 1e-9) - offsets[index]!)), 0);
-      const paired = renderSegments.flatMap((segment, index) => [...pairs].flatMap(([shot, pair]) => {
+      const onClock = <T>(values: Map<NonNullable<typeof shots>[number], T | null | undefined>) => renderSegments.flatMap((segment, index) => [...values].flatMap(([shot, value]) => {
         const frame = (t: number) => Math.min(videoFrames[index]!, Math.max(0, Math.round((t - segment.startSeconds) * fps) - offsets[index]!));
-        return pair && frame(shot.end) > frame(shot.start) ? [{ startFrame: bases[index]! + frame(shot.start), endFrame: bases[index]! + frame(shot.end), pair }] : [];
+        return value && frame(shot.end) > frame(shot.start) ? [{ startFrame: bases[index]! + frame(shot.start), endFrame: bases[index]! + frame(shot.end), value, shot }] : [];
       }));
+      const paired = onClock(pairs), closeUps = onClock(closes);
       const pages = captions ? captionPages(captions.cues, fps) : undefined;
-      let splits: Array<{ startFrame: number; endFrame: number }> = [];
-      if (paired.length) {
+      let splits: Array<{ startFrame: number; endFrame: number }> = [], wides: typeof splits = [];
+      if (paired.length || closeUps.length) {
         const wordEdges = new Set(transcript.words.flatMap(w => [at(w.start), at(w.end)]));
         // With captions, layouts switch only where a caption page does, so a page never moves mid-way.
         const edges = pages ? pages.flatMap(p => [Math.round(p.from * fps), Math.round(p.to * fps)]).filter(f => [f - 1, f, f + 1].some(e => wordEdges.has(e))) : [...wordEdges];
-        const singles = (plan.edit?.layouts ?? []).map(({ from, to }) => [at(transcript.words[from]!.start), at(transcript.words[to]!.end)] as [number, number]);
-        splits = splitStretches(paired, edges, singles, totalFrames, 2 * fps);
+        const marks = (layout: string) => (plan.edit?.layouts ?? []).filter(item => item.layout === layout).map(({ from, to }) => [at(transcript.words[from]!.start), at(transcript.words[to]!.end)] as [number, number]);
+        splits = splitStretches(paired, edges, marks('single'), totalFrames, 2 * fps);
+        // A split wins over a wide mark.
+        wides = wideStretches(marks('wide'), closeUps, splits, edges, totalFrames, 2 * fps);
       }
       const pairAt = (frame: number) => (paired.find(p => frame >= p.startFrame && frame < p.endFrame)
-        ?? paired.toSorted((a, b) => Math.max(a.startFrame - frame, frame - a.endFrame) - Math.max(b.startFrame - frame, frame - b.endFrame))[0])!.pair;
-      const stretches = punchSchedule({ ...plan, segments: original.segments }, { ...transcript, shots }, renderSegments, offsets, framing, splits);
-      const splitSpans: Array<[number, number]> = [];
+        ?? paired.toSorted((a, b) => Math.max(a.startFrame - frame, frame - a.endFrame) - Math.max(b.startFrame - frame, frame - b.endFrame))[0])!.value;
+      const transitions = wideTransitions(wides, splits, totalFrames);
+      const stretches = punchSchedule({ ...plan, segments: original.segments }, { ...transcript, shots }, renderSegments, offsets, framing, [...splits, ...punchClear(wides, transitions)].sort((a, b) => a.startFrame - b.startFrame));
+      const splitSpans: Array<[number, number]> = [], wideSpans: Array<[number, number]> = [];
+      const morphAt = (frame: number) => {
+        const into = transitions.find(t => frame >= t.startFrame && frame < t.startFrame + morphFrames);
+        const p = into && (frame - into.startFrame + 1) / (morphFrames + 1);
+        return into ? morphEase(into.into ? p! : 1 - p!) : undefined;
+      };
       const inputs = [...segmentInputs];
       const pictureShots: ElementsInput['shots'] = [];
       if (captions) inputs.push('-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '0', '-i', captions.path);
@@ -528,7 +626,9 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         const frames = videoFrames[index]!;
         // Keep seek-relative PTS so picture and shot boundaries share the same frame clock.
         const chain = `[${index}:V:0]trim=start=${lead.toFixed(6)},setpts=PTS-${lead.toFixed(6)}/TB,fps=${fps}:start_time=0,trim=end_frame=${frames},setpts=PTS-STARTPTS`;
-        const points = [...new Set([0, frames, ...stretches[index]!.flatMap(p => [p.startFrame, p.endFrame]), ...splits.flatMap(p => [p.startFrame, p.endFrame]).map(f => f - bases[index]!).filter(f => f > 0 && f < frames),
+        const points = [...new Set([0, frames, ...stretches[index]!.flatMap(p => [p.startFrame, p.endFrame]), ...[...splits, ...wides].flatMap(p => [p.startFrame, p.endFrame]).map(f => f - bases[index]!).filter(f => f > 0 && f < frames),
+          // Each transition frame is its own piece.
+          ...transitions.flatMap(t => Array.from({ length: morphFrames + 1 }, (_, k) => t.startFrame + k - bases[index]!)).filter(f => f > 0 && f < frames),
           ...(shots ?? []).flatMap(s => [s.start, s.end]).map(t => Math.round((t - segment.startSeconds) * fps) - offsets[index]!).filter(f => f > 0 && f < frames)])].sort((a, b) => a - b);
         const ranges = points.slice(0, -1).map((start, i) => ({ start, end: points[i + 1]! }));
         const parts = [`${chain},split=${ranges.length}${ranges.map((_, i) => `[part${index}_${i}]`).join('')}`];
@@ -541,22 +641,41 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
           const split = splits.some(p => start >= p.startFrame && start < p.endFrame) ? pairAt(start) : undefined;
           if (split) {
             const { faces: pair, crops: [top, bottom] } = split;
-            const panel = (face: typeof pair[number], crop: typeof top, offset: number) => {
-              const scale = 960 / crop.height;
-              const left = Math.max(0, ((face.cx - face.width / 2) * framing.width - crop.x) * scale), right = Math.min(1080, ((face.cx + face.width / 2) * framing.width - crop.x) * scale);
-              const upper = Math.max(0, ((face.cy - face.height / 2) * framing.height - crop.y) * scale), lower = Math.min(960, ((face.cy + face.height / 2) * framing.height - crop.y) * scale);
-              return { x: Math.round(left), y: Math.round(upper + offset), width: Math.round(right - left), height: Math.round(lower - upper) };
-            };
             const from = (pictureFrame + range.start) / fps, to = (pictureFrame + range.end) / fps;
             // A split across a camera change is one span, so a caption page is not cut there.
             if (splitSpans.at(-1)?.[1] === from) splitSpans.at(-1)![1] = to;
             else splitSpans.push([from, to]);
-            pictureShots.push({ from, to, zoom: 1, face: panel(pair[0]!, top, 0), face2: panel(pair[1]!, bottom, 960) });
+            pictureShots.push({ from, to, zoom: 1, face: panelFace(pair[0]!, framing, top, { x: 0, y: 0, width: 1080, height: 960 }), face2: panelFace(pair[1]!, framing, bottom, { x: 0, y: 960, width: 1080, height: 960 }) });
             const crop = (box: typeof top) => `crop=${box.width}:${box.height}:${box.x}:${box.y},scale=1080:960,setsar=1`;
             parts.push(`[part${id}]trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS,split=2[top${id}][bottom${id}]`,
               `[top${id}]${crop(top)}[topp${id}]`, `[bottom${id}]${crop(bottom)}[bottomp${id}]`,
               // Left person on top, right person below, a thin dark seam between.
               `[topp${id}][bottomp${id}]vstack,drawbox=x=0:y=957:w=1080:h=6:color=black@0.9:t=fill,setsar=1[piece${id}]`);
+            return;
+          }
+          const close = wides.some(p => start >= p.startFrame && start < p.endFrame) ? closeUps.find(p => start >= p.startFrame && start < p.endFrame) : undefined;
+          if (close) {
+            const { top, close: bottom } = cards!, face = close.shot.face!, e = morphAt(start);
+            // Static wide pieces use the close-up crop as is; transition frames are framed between the normal crop and it.
+            const morph = e === undefined ? { rect: bottom, crop: close.value, radius: 32, topY: top.y } : wideMorph(framing, face, close.value, cards!, e);
+            // The top card is drawn even while it is above the frame; overlay clips it.
+            const upper = { ...top, y: morph.topY };
+            const from = (pictureFrame + range.start) / fps, to = (pictureFrame + range.end) / fps;
+            if (wideSpans.at(-1)?.[1] === from) wideSpans.at(-1)![1] = to;
+            else wideSpans.push([from, to]);
+            const face2 = panelFace(face, framing, { x: 0, y: 0, width: framing.width, height: framing.height }, upper);
+            pictureShots.push({ from, to, zoom: 1, face: panelFace(face, framing, morph.crop, morph.rect), ...(face2.y >= 0 ? { face2 } : {}) });
+            // Rounded corners: one mask frame per card, which alphamerge repeats for the whole piece.
+            const mask = (box: Rect, r: number, name: string) => `color=black:s=${box.width}x${box.height}:r=${fps}:d=1,trim=end_frame=1,format=gray,geq=lum='255*clip(${r + 0.5}-hypot(max(0,abs(X-${(box.width - 1) / 2})-${box.width / 2 - r}),max(0,abs(Y-${(box.height - 1) / 2})-${box.height / 2 - r})),0,1)'[${name}m${id}]`;
+            const card = (name: string, filters: string[], box: Rect, r: number) => r < 1 ? [`[${name}${id}]${[...filters, `scale=${box.width}:${box.height}`, 'setsar=1'].join(',')}[${name}c${id}]`]
+              : [mask(box, r, name), `[${name}${id}]${[...filters, `scale=${box.width}:${box.height}`, 'setsar=1', 'format=yuva420p'].join(',')}[${name}f${id}]`, `[${name}f${id}][${name}m${id}]alphamerge[${name}c${id}]`];
+            const { rect, crop } = morph;
+            // An HDR source goes to SDR first, so the 8-bit cards and darkening work on SDR values; the final conversion is then a no-op.
+            parts.push(`[part${id}]trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS${toSdr ? `,scale=w=iw:h=ih${toSdr}` : ''},split=3[wb${id}][wc${id}][wt${id}]`,
+              // A blurred, darkened copy of the scene behind the cards, blurred small to keep it cheap.
+              `[wb${id}]scale=135:240:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=135:240,boxblur=5:2,lutyuv=y=16+(val-16)*0.45,scale=1080:1920:flags=bilinear,setsar=1[wbg${id}]`,
+              ...card('wt', [], top, 32), ...card('wc', [`crop=${crop.width}:${crop.height}:${crop.x}:${crop.y}`], rect, morph.radius),
+              `[wbg${id}][wtc${id}]overlay=${top.x}:${upper.y}[wo${id}]`, `[wo${id}][wcc${id}]overlay=${rect.x}:${rect.y},setsar=1[piece${id}]`);
             return;
           }
           // Never letterbox: a no-speaker shot (card, screen) keeps the portrait crop of the nearest speaker shot.
@@ -594,8 +713,12 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         `[video]scale=${shortVideoLimits.width}:${shortVideoLimits.height}:force_original_aspect_ratio=decrease:force_divisible_by=2${toSdr},${finishFilters},pad=${shortVideoLimits.width}:${shortVideoLimits.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}[${captions ? 'scaled' : 'out'}]`,
       ];
       if (captions) {
-        // While a split piece shows, the captions sit centred on the seam; half-frame-early edges keep rounding off frame times.
-        const y = splitSpans.length ? `'if(${splitSpans.map(([a, b]) => `gte(t,${(a - 0.5 / fps).toFixed(4)})*lt(t,${(b - 0.5 / fps).toFixed(4)})`).join('+')},${seamCaptionY},${captionLayout.y})'` : captionLayout.y;
+        // While a split piece shows, the captions sit centred on the seam, in a wide piece in the gap between the cards; half-frame-early edges keep rounding off frame times.
+        const during = (spans: Array<[number, number]>) => spans.map(([a, b]) => `gte(t,${(a - 0.5 / fps).toFixed(4)})*lt(t,${(b - 0.5 / fps).toFixed(4)})`).join('+') || '0';
+        // During a transition they glide between their usual place and the gap on the picture's eased curve.
+        const gapY = cards?.captionY ?? captionLayout.y;
+        const glides = transitions.flatMap(t => Array.from({ length: morphFrames }, (_, k) => [during([[(t.startFrame + k) / fps, (t.startFrame + k + 1) / fps]]), captionLayout.y + (gapY - captionLayout.y) * morphAt(t.startFrame + k)!]));
+        const y = splitSpans.length || wideSpans.length ? `'if(${during(splitSpans)},${seamCaptionY},${glides.map(([when, at]) => `if(${when},${at},`).join('')}if(${during(wideSpans)},${gapY},${captionLayout.y}))${')'.repeat(glides.length)}'` : captionLayout.y;
         filters.push(`[${renderSegments.length}:v]fps=${fps}[cap]`, `[scaled][cap]overlay=x=${captionLayout.x}:y=${y}:eof_action=pass:repeatlast=0[out]`);
       }
 
@@ -668,7 +791,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
               shots: pictureShots,
               ...(captions ? {
                 captionBox: { x: captionLayout.x, y: captionLayout.y, width: captionLayout.width, height: captionLayout.height },
-                captionPages: seamPages(pages!, splitSpans, { x: captionLayout.x, y: seamCaptionY, width: captionLayout.width, height: captionLayout.height }),
+                captionPages: seamPages(seamPages(pages!, splitSpans, { x: captionLayout.x, y: seamCaptionY, width: captionLayout.width, height: captionLayout.height }), wideSpans, { x: captionLayout.x, y: cards?.captionY ?? captionLayout.y, width: captionLayout.width, height: captionLayout.height }),
               } : {}),
               brandVariables: {
                 '--brand-font': `"${brandFamily}", "Noto Sans"`,

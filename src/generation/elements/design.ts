@@ -12,7 +12,7 @@ import type { VideoElements } from '../video.js';
 import { createElementsRenderer } from './render.js';
 import type { Composition, ElementsInput, ElementsRenderer, ElementsResult } from './types.js';
 
-export const elementsPromptVersion = 'elements-v1';
+export const elementsPromptVersion = 'elements-v2';
 // Same on every call so the cache holds; raise after the eval if quality needs it.
 const graphicsEffort = 'low';
 // Thinking counts against this; at 16000 the design call hit the cap on 2 of 5 spike shorts.
@@ -322,7 +322,7 @@ export async function designElements(input: ElementsInput, deps: {
     };
     // The guide is identical for every short, so it is the cached prefix; the short's own data is cached for every later step.
     const first: ModelMessage = { role: 'user', content: [
-      { type: 'text', text: `${tagged('short', short)}\nwords are [text, start, end] in seconds on the short's clock. shots are on the same clock; face is the speaker's face box in output pixels, null when no face was detected in that shot (never a guess); face2, when present, is the second person's face in a split-screen shot. captionPages are the burned-in caption pages, null when captions are off; a page's box, when present, replaces captionBox while it shows. Font metrics are fractions of the font size; descender is a positive fraction below the baseline. Stills of the short follow.` },
+      { type: 'text', text: `${tagged('short', short)}\nwords are [text, start, end] in seconds on the short's clock. shots are on the same clock; face is the speaker's face box in output pixels, null when no face was detected in that shot (never a guess); face2, when present, is the second person's face in a split-screen shot, or in a wide-layout shot the same speaker in the whole-frame card above the close-up (face). captionPages are the burned-in caption pages, null when captions are off; a page's box, when present, replaces captionBox while it shows. Font metrics are fractions of the font size; descender is a positive fraction below the baseline. Stills of the short follow.` },
       ...stills.flatMap(({ time, image }): Part[] => [{ type: 'text', text: `Short at ${time} s` }, { type: 'file', data: image, mediaType: 'image/jpeg' }]),
       { type: 'text', text: `Design the graphics for this short with the tools, then return the plan. The page that ships is the current page. Look budget: ${maxLooks} look calls of up to ${maxLookTimes} times each.`, providerOptions: ephemeralCache },
     ] };

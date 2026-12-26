@@ -1,5 +1,5 @@
 import { maxShots } from './face.js';
-import { buildVisualRanges } from './prompts/short-video.js';
+import { buildVisualRanges, wideRanges } from './prompts/short-video.js';
 import { shortVideoSentences, transcriptWordSeparators, type VideoSentenceRow } from './short-video-source.js';
 /// <reference lib="es2024.string" />
 import twitterText from 'twitter-text';
@@ -359,17 +359,18 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
   }
   if (settings.captions && covered.size !== selected.size - cutWords.size) throw fail('Caption phrases must cover every kept word exactly once.');
   previous = -1;
-  // Optional: asked only of wide sources whose selection has two people; render splits those by default.
+  // Optional: asked only of wide sources; render splits two-person ranges by default, wide is opt-in on one speaker.
   const layoutItems = value.layouts ?? [];
   if (!Array.isArray(layoutItems)) throw fail('The clip edit is invalid.');
-  const twoPeople = layoutItems.length ? buildVisualRanges(transcript, ranges.filter(([first]) => first >= 0), true).filter(([, , state]) => state === 'two_people') : [];
+  const visual = layoutItems.length ? buildVisualRanges(transcript, ranges.filter(([first]) => first >= 0), true) : [];
+  const allowed = { single: visual.filter(([, , state]) => state === 'two_people'), wide: wideRanges(transcript, visual) };
   const layouts = layoutItems.flatMap(item => {
-    if (!isRecord(item) || Object.keys(item).length !== 3 || item.layout !== 'single' || !Number.isInteger(item.from) || !Number.isInteger(item.to)) throw fail('The layout is invalid.');
-    const from = item.from as number, to = item.to as number;
-    // Like a punch-in, a misplaced single is dropped; it lies inside one two-person range.
-    if (!placed(from, to, previous) || [...cutWords].some(index => index >= from && index <= to) || !twoPeople.some(([first, last]) => from >= first && to <= last)) return [];
+    if (!isRecord(item) || Object.keys(item).length !== 3 || (item.layout !== 'single' && item.layout !== 'wide') || !Number.isInteger(item.from) || !Number.isInteger(item.to)) throw fail('The layout is invalid.');
+    const from = item.from as number, to = item.to as number, layout = item.layout as 'single' | 'wide';
+    // A misplaced layout is dropped; a single lies inside one two-person range, a wide inside one small-face speaker range. Like a phrase, it may span cut words.
+    if (!placed(from, to, previous) || !allowed[layout].some(([first, last]) => from >= first && to <= last)) return [];
     previous = to;
-    return [{ from, to, layout: 'single' as const }];
+    return [{ from, to, layout }];
   });
   previous = -1;
   const punchIns = list('punchIns', true).flatMap(item => {

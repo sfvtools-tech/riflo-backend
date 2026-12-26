@@ -204,7 +204,7 @@ export function createFirebaseIntakeWorker(projectId: string, driveConfig: Drive
   const transcription = createGenerationWorker({
     store: generationStore,
     now,
-    providers: generationConfig ? createGenerationProviders({ config: generationConfig, audio: createAudioExtractor({ ffmpegPath: generationConfig.ffmpegPath, readSource: path => readStorageFile(sourceBucket, path) }) }) : { transcribe: unavailable, generate: unavailable },
+    providers: generationConfig ? createGenerationProviders({ config: generationConfig, readBrand: createBrandService(createBrandStore(db)).get, audio: createAudioExtractor({ ffmpegPath: generationConfig.ffmpegPath, readSource: path => readStorageFile(sourceBucket, path) }) }) : { transcribe: unavailable, generate: unavailable },
     ...(generationConfig ? { stageTimeoutMilliseconds: generationConfig.stageTimeoutMilliseconds } : {}),
   });
   return { ...createIntakeWorker({
@@ -243,8 +243,9 @@ export function createFirebaseGenerationWorker(projectId: string, config: Genera
   const app = namedApp(projectId);
   const bucket = boundedStorageBucket(app, bucketName);
   const assets = createOutputStorage(app, bucketName);
+  const db = getFirestore(app);
   return createGenerationWorker({
-    store: createGenerationStore(getFirestore(app), assets),
+    store: createGenerationStore(db, assets),
     now,
     renderCarousel: createCarouselRenderer({ storage: assets }),
     renderVideo: createVideoRenderer({ storage: assets, readSource: (path) => readStorageFile(bucket, path), ffmpegPath: config.ffmpegPath, ffprobePath, elements: createVideoElements(config, ffprobePath) }),
@@ -252,6 +253,7 @@ export function createFirebaseGenerationWorker(projectId: string, config: Genera
     deleteAsset: (path) => assets.remove(path),
     providers: createGenerationProviders({
       config,
+      readBrand: createBrandService(createBrandStore(db)).get,
       audio: createAudioExtractor({ ffmpegPath: config.ffmpegPath, readSource: (path) => readStorageFile(bucket, path) }),
     }),
     stageTimeoutMilliseconds: config.stageTimeoutMilliseconds,

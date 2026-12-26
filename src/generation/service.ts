@@ -25,7 +25,7 @@ export type ShortVideoEdit = {
   cuts: Array<{ from: number; to: number; reason: (typeof cutReasons)[number] }>;
   phrases: Array<{ from: number; to: number; keyword: number }>;
   punchIns: Array<{ from: number; to: number }>;
-  layouts?: Array<{ from: number; to: number; layout: 'single' }>;
+  layouts?: Array<{ from: number; to: number; layout: 'single' | 'wide' }>;
 };
 export type ShortVideoContent = { status: 'ok' | 'insufficient_source'; segments: ShortVideoSegment[]; edit?: ShortVideoEdit };
 export type LegacyShortVideoContent = { status: 'ok' | 'insufficient_source'; startSeconds: number | null; endSeconds: number | null };

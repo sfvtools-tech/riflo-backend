@@ -49,6 +49,6 @@ Full-frame replaces the picture with the page and keeps the audio. A copy of the
 ## Balance
 
 - A graphic counters the speaker from the space they leave: on the side they do not fill, at a size that balances them, not stacked on the side they already weigh down.
-- A graphic either is the moment or it is not. If it is, it is big and clear, and the face gives way (smaller, moved, or covered for the length of the idea). If it is not, it supports the speaker from the space they leave, at a size that reads at once, never shrunk toward a corner. Halfway, it competes.
-- A small object near a corner reads as a watermark or a platform badge, not as content.
+- A graphic either is the moment or it is not. If it is, it is big and clear, and the face gives way (smaller, moved, or replaced by a full-frame takeover for the length of the idea). If it is not, it supports the speaker from the space they leave, at a size that reads at once. Halfway, it competes.
+- A small object near a corner that does not change with the speech reads as a watermark or a platform badge, not as content.
 - Vertical position carries meaning on a phone: the eye starts near the face, which is usually in the upper half. A graphic at the eye's height is read with the face; one near the captions is read with the captions.

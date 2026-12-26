@@ -10,7 +10,7 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { createSourcePreparer } from '../../src/projects/adapters.js';
 import { allowedSourceFormats } from '../../src/shared/media-tool.js';
-import { createVideoRenderer, editFrames, findQuietestOffset, splitStretches, parseLoudnormStats, resolveCutSegments, jlCutOffsets } from '../../src/generation/video.js';
+import { createVideoRenderer, editFrames, findQuietestOffset, splitStretches, wideCards, wideMorph, wideStretches, wideTransitions, punchClear, morphEase, morphFrames, parseLoudnormStats, resolveCutSegments, jlCutOffsets } from '../../src/generation/video.js';
 import type { GenerationClaim, ShortVideoContent } from '../../src/generation/service.js';
 import type { ElementsInput } from '../../src/generation/elements/types.js';
 import { shortVideoLimits } from '../../src/generation/config.js';
@@ -313,6 +313,93 @@ test('split stretches live on the short\'s frame clock: joined across cuts, shor
   assert.deepEqual(run([[50, 420]], [], [100, 300]), [[100, 420]], 'a split narrows to page edges');
 });
 
+test('wide stretches keep only close-up frames outside splits, snapped inward to allowed edges, nothing under 2 s', () => {
+  const run = (marks: Array<[number, number]>, runs: Array<[number, number]>, splits: Array<[number, number]> = [], allowed = Array.from({ length: 421 }, (_, i) => i)) =>
+    wideStretches(marks, runs.map(([startFrame, endFrame]) => ({ startFrame, endFrame })), splits.map(([startFrame, endFrame]) => ({ startFrame, endFrame })), allowed, 420, 60).map(p => [p.startFrame, p.endFrame]);
+  assert.deepEqual(run([[30, 300]], [[0, 150], [150, 420]]), [[29, 300]], 'joined across a camera change');
+  assert.deepEqual(run([[30, 300]], [[0, 100], [200, 420]]), [[29, 100], [200, 300]], 'a shot without a small face stays full crop');
+  assert.deepEqual(run([[30, 300]], [[0, 420]], [[100, 250]]), [[29, 100]], 'a split wins; the leftover under 2 s goes');
+  assert.deepEqual(run([[30, 300]], [[0, 420]], [], [0, 50, 120, 290, 420]), [[50, 290]], 'narrows to page edges');
+  assert.deepEqual(run([[30, 80]], [[0, 420]]), [], 'under 2 s goes');
+  assert.deepEqual(run([[31, 195]], [[0, 420]], [], [30, 75, 120, 195]), [[30, 195]], 'a mark starting a frame after its page edge keeps that page');
+  assert.deepEqual(run([[31, 195]], [[31, 420]], [], [30, 75, 120, 195]), [[75, 195]], 'but never before its close-up run');
+  assert.deepEqual(wideCards(1920, 1080), { top: { x: 48, y: 150, width: 984, height: 554 }, close: { x: 48, y: 894, width: 984, height: 876 }, captionY: 711 });
+  assert.deepEqual(run([[30, 150], [150, 300]], [[0, 420]]), [[29, 300]], 'touching pieces join, so there is no out-then-in');
+  assert.deepEqual(run([[30, 150], [160, 300]], [[0, 420]]), [[29, 300]], 'a gap too short for an out and an in joins');
+  assert.deepEqual(run([[30, 150], [160, 300]], [[0, 150], [160, 420]]), [[29, 150], [160, 300]], 'but not where no close-up frames the gap');
+  assert.deepEqual(run([[30, 150], [160, 300]], [[0, 420]], [[152, 158]]), [[29, 150], [159, 300]], 'nor across a split');
+  assert.deepEqual(run([[5, 200], [260, 415]], [[0, 420]]), [[0, 200], [259, 420]], 'a few frames short of either clip edge reach it');
+});
+
+test('the expand morph starts at the normal crop, ends at the cards, and the top card never crosses the close-up', async () => {
+  const { faceCrop, splitCrop } = await import('../../src/generation/face.js');
+  const source = { width: 1920, height: 1080 }, face = { cx: 0.6, cy: 0.35, width: 0.12, height: 0.25 }, cards = wideCards(1920, 1080);
+  const close = splitCrop(1920, 1080, face, cards.close, false)!, normal = faceCrop(1920, 1080, { ...face, found: true });
+  const start = wideMorph(source, face, close, cards, 0), end = wideMorph(source, face, close, cards, 1);
+  assert.deepEqual(start.rect, { x: 0, y: 0, width: 1080, height: 1920 });
+  assert.ok(start.radius === 0 && start.crop.height === 1080 && start.crop.y === 0 && Math.abs(start.crop.x - normal.x) <= 2 && Math.abs(start.crop.width - normal.width) <= 2, JSON.stringify([start.crop, normal]));
+  assert.deepEqual([end.rect, end.radius, end.topY], [cards.close, 32, cards.top.y]);
+  assert.ok(['x', 'y', 'width', 'height'].every(key => Math.abs(end.crop[key as 'x'] - close[key as 'x']) <= 1), JSON.stringify([end.crop, close]));
+  for (let k = 0; k < morphFrames; k++) {
+    const { rect, topY } = wideMorph(source, face, close, cards, morphEase((k + 1) / (morphFrames + 1)));
+    assert.ok(topY + cards.top.height < rect.y, `frame ${k}`);
+  }
+});
+
+test('the expand plays only after a normal frame and before one: never at the clip ends or beside a split', async () => {
+  const pieces = (list: Array<[number, number]>) => list.map(([startFrame, endFrame]) => ({ startFrame, endFrame }));
+  assert.deepEqual(wideTransitions(pieces([[0, 100], [200, 300], [400, 420]]), pieces([[300, 350]]), 420), [{ startFrame: 90, into: false }, { startFrame: 200, into: true }, { startFrame: 400, into: true }]);
+  assert.deepEqual(wideTransitions(pieces([[100, 200]]), pieces([[50, 100], [200, 250]]), 420), []);
+  // Punches keep clear of the morph: a stretch widens by a transition's length only on a side where one plays.
+  const wides = pieces([[100, 200], [300, 420]]);
+  assert.deepEqual(punchClear(wides, wideTransitions(wides, [], 420)), pieces([[90, 210], [290, 420]]));
+  const { punchSchedule } = await import('../../src/generation/effects.js');
+  const words = Array.from({ length: 14 }, (_, i) => ({ text: `Word${i}.`, start: i, end: i + 1 }));
+  const transcript = { text: '', words, shots: [{ start: 0, end: 14, face: { cx: 0.5, cy: 0.4, width: 0.08, height: 0.15 } }] };
+  const punched = (guards: Array<{ startFrame: number; endFrame: number }>) => punchSchedule({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 14 }], edit: { cuts: [], phrases: [], punchIns: [{ from: 2, to: 3 }] } }, transcript, [{ startSeconds: 0, endSeconds: 14 }], [0, 0], { width: 1920, height: 1080 }, guards)[0]!.map(p => p.endFrame);
+  assert.deepEqual([punched(pieces([[120, 300]])), punched(punchClear(pieces([[120, 300]]), wideTransitions(pieces([[120, 300]]), [], 420)))], [[120], [110]], 'a punch ends a transition before the morph');
+});
+
+test('a wide mark on one speaker shows the whole frame above a close-up with captions in the gap', {
+  skip: !process.env.FFMPEG_PATH || !process.env.FFPROBE_PATH,
+  timeout: 300_000,
+}, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'riflo-wide-test-'));
+  const speaker = new URL('./fixtures/speaker.png', import.meta.url).pathname;
+  const source = join(directory, 'one.mp4'), output = join(directory, 'out.mp4');
+  await execute(process.env.FFMPEG_PATH!, ['-v', 'error', '-loop', '1', '-framerate', '30', '-i', speaker, '-f', 'lavfi', '-i', 'sine=frequency=440:duration=12',
+    '-filter_complex', '[0:v]scale=-2:1080,pad=1920:1080:(ow-iw)/2:(oh-ih)/2[v]', '-map', '[v]', '-map', '1:a', '-t', '12', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', source]);
+  const words = Array.from({ length: 12 }, (_, i) => ({ text: `Word${i}.`, start: i, end: i + 1 }));
+  const transcript = { text: words.map(word => word.text).join(' '), words, shots: [{ start: 0, end: 12, face: { cx: 0.5, cy: 0.42, width: 0.12, height: 0.22 } }] };
+  const edit = { cuts: [], punchIns: [{ from: 5, to: 6 }], layouts: [{ from: 4, to: 8, layout: 'wide' as const }], captionStyle: 'line' as const, phrases: [{ from: 0, to: 3, keyword: 1 }, { from: 4, to: 8, keyword: 5 }, { from: 9, to: 11, keyword: 10 }] };
+  let seen: ElementsInput | undefined;
+  try {
+    await createVideoRenderer({
+      ffmpegPath: process.env.FFMPEG_PATH!, ffprobePath: process.env.FFPROBE_PATH!, readSource: () => assert.fail('the staged source is reused'),
+      storage: { uploadFile: async (_path, local) => { await writeFile(output, await readFile(local)); }, remove: async () => {} },
+      elements: { renderer: { stills: async () => [], check: () => [], measure: async () => [], render: async () => {} }, design: async input => { seen = input; return { composition: null, usage: [] }; } },
+    })({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }], edit },
+      { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 50_000_000 }, uid: 'alice', id: 'wide', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1, batch: { controls: { formats: { short_videos: { captions: true } } } } } as GenerationClaim,
+      transcript, new AbortController().signal, { localSource: source });
+    const { stdout } = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', output]);
+    assert.equal(stdout.trim(), '1080,1920');
+    // 10 one-frame transition pieces expand in after 4 s and 10 collapse out before 9 s; the top card never overlaps the close-up.
+    const morph = seen!.shots.filter(shot => Math.abs(shot.to - shot.from - 1 / 30) < 1e-6);
+    assert.ok(morph.length === 20 && morph.filter(shot => shot.from < 6).every(shot => shot.from >= 4 - 0.1 && shot.to <= 4 + 11 / 30) && morph.filter(shot => shot.from > 6).every(shot => shot.from >= 9 - 11 / 30 && shot.to <= 9 + 0.1), JSON.stringify(morph));
+    for (const shot of seen!.shots.filter(shot => shot.face2)) assert.ok(shot.face2!.y + shot.face2!.height <= shot.face!.y);
+    const wide = seen!.shots.filter(shot => shot.face2 && !morph.includes(shot));
+    assert.ok(wide.length && Math.abs(wide[0]!.from - 4 - 1 / 3) < 0.1 && Math.abs(wide.at(-1)!.to - 9 + 1 / 3) < 0.1, JSON.stringify(seen!.shots));
+    for (const shot of wide) assert.ok(shot.face!.y >= 894 && shot.face2!.y >= 150 && shot.face2!.y + shot.face2!.height <= 704, 'close-up face in the lower card, whole-frame face in the top card');
+    assert.ok(seen!.captionPages!.filter(page => page.box).every(page => page.box!.y === 711 && page.from >= 4 - 0.1) && seen!.captionPages!.some(page => page.box));
+    assert.ok(seen!.shots.every(shot => shot.zoom === 1), 'no punch-in inside a wide stretch');
+    // The darkened background shows at the corner, outside both cards.
+    const frame = join(directory, 'frame.png');
+    await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-ss', '6', '-i', output, '-frames:v', '1', frame]);
+    const grey = await sharp(frame).greyscale().raw().toBuffer();
+    assert.ok(grey[10 * 1080 + 10]! < grey[400 * 1080 + 540]!, 'background darker than the top card');
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test('two people in frame split by default (across a camera change too) with captions on the seam; single layouts, one face, a lost second face and portrait keep the full crop', {
   skip: !process.env.FFMPEG_PATH || !process.env.FFPROBE_PATH,
   timeout: 600_000,
@@ -453,6 +540,24 @@ test('tight gaps keep a frame of pad on silence instead of collapsing to 0ms', a
   );
   assert.ok(2 - cut!.startSeconds >= 1 / 30 - 1e-9 && cut!.startSeconds >= 1.95, `head ${cut!.startSeconds}`);
   assert.ok(cut!.endSeconds - 12 >= 1 / 30 - 1e-9 && cut!.endSeconds <= 12.05, `tail ${cut!.endSeconds}`);
+});
+
+test('the rendered frames keep the whole last word when the next cut word starts right after it', async () => {
+  const silence = async (_start: number, duration: number) => new Int16Array(Math.round(duration * 8000));
+  const shown = (cut: { startSeconds: number; endSeconds: number }) => cut.startSeconds + segmentFrameCount(cut) / 30;
+  const [roomy] = await resolveCutSegments({ status: 'ok', segments: [{ startSeconds: 2, endSeconds: 12.01 }] },
+    { text: 'Before. Inside. After.', words: [{ text: 'Before.', start: 0, end: 1.9 }, { text: 'Inside.', start: 2, end: 12.01 }, { text: 'After.', start: 12.01, end: 13 }] }, 15, silence);
+  assert.ok(Math.abs(shown(roomy!) - 12.01) < 1e-6 && roomy!.startSeconds >= 1.9, `roomy ${roomy!.startSeconds}..${shown(roomy!)}`);
+  const [tight] = await resolveCutSegments({ status: 'ok', segments: [{ startSeconds: 2, endSeconds: 12.01 }] },
+    { text: 'Before. Inside. After.', words: [{ text: 'Before.', start: 0, end: 2 }, { text: 'Inside.', start: 2, end: 12.01 }, { text: 'After.', start: 12.01, end: 13 }] }, 15, silence);
+  assert.equal(tight!.startSeconds, 2);
+  assert.ok(shown(tight!) >= 12.01 - 1e-6 && shown(tight!) < 12.01 + 1 / 30, `tight end ${shown(tight!)}`);
+  const [fileEnd] = await resolveCutSegments({ status: 'ok', segments: [{ startSeconds: 2, endSeconds: 12.01 }] },
+    { text: 'Before. Inside.', words: [{ text: 'Before.', start: 0, end: 2 }, { text: 'Inside.', start: 2, end: 12.01 }] }, 12.01, silence);
+  assert.ok(Math.abs(shown(fileEnd!) - 12.01) < 1e-6 && fileEnd!.startSeconds > 2 - 1 / 30, `file end ${fileEnd!.startSeconds}..${shown(fileEnd!)}`);
+  const joined = await resolveCutSegments({ status: 'ok', segments: [{ startSeconds: 2, endSeconds: 7.01 }, { startSeconds: 7.02, endSeconds: 12 }] },
+    { text: 'a b um c d', words: [{ text: 'a', start: 0, end: 2 }, { text: 'b', start: 2, end: 7.01 }, { text: 'um', start: 7.01, end: 7.02 }, { text: 'c', start: 7.02, end: 12 }, { text: 'd', start: 12, end: 13 }] }, 15, silence);
+  assert.ok(shown(joined[0]!) >= 7.01 - 1e-6 && shown(joined[0]!) <= joined[1]!.startSeconds + 1e-9 && joined[1]!.startSeconds >= 7.02 - 1e-9, `join ${shown(joined[0]!)} ${joined[1]!.startSeconds}`);
 });
 
 test('a killed media process fails the render without retrying generation', async () => {

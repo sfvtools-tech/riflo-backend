@@ -8,6 +8,7 @@ import { Readable } from 'node:stream';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { APICallError, generateText, jsonSchema, NoObjectGeneratedError, Output, type ModelMessage } from 'ai';
 import { isRecord } from '../shared/id.js';
+import { readWithTimeout, type BrandProfile } from '../brand/service.js';
 import { safeWorkerCode, workerEvent } from '../worker-health.js';
 import { GenerationError, unknownUsage, type EditFrames, type GenerationProviders, type GenerationUsage, type GenerationValue, type RateSnapshot, type Shot } from './service.js';
 import { anthropicDefaults, carouselLimits, carouselTextLimits, knownAnthropicModels, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, type GenerationConfig } from './config.js';
@@ -17,7 +18,7 @@ import { safeValidationIssue } from './diagnostics.js';
 import { buildShortPostPrompt, buildXThreadPrompt, shortPostPromptVersion, xThreadPromptVersion } from './prompts/short-posts.js';
 import { buildLongFormPrompt, longFormPromptVersion } from './prompts/long-form.js';
 import { buildCarouselPrompt, carouselPromptVersion } from './prompts/carousel.js';
-import { buildVisualRanges, buildShortVideoEdit, buildShortVideoPrompt, shortVideoPromptVersion } from './prompts/short-video.js';
+import { buildVisualRanges, buildShortVideoEdit, wideRanges, buildShortVideoPrompt, shortVideoPromptVersion } from './prompts/short-video.js';
 import { buildMomentsPrompt, momentsPromptVersion } from './prompts/moments.js';
 import type { Project } from '../projects/service.js';
 import { isTransientStorageReadError } from '../storage/read.js';
@@ -177,8 +178,9 @@ async function boundedJson(response: Response, signal: AbortSignal) {
   finally { reader.releaseLock(); }
 }
 
-export function createGenerationProviders({ config, audio, request = fetch, now = Date.now }: {
+export function createGenerationProviders({ config, audio, readBrand, request = fetch, now = Date.now }: {
   config: GenerationConfig;
+  readBrand?: (uid: string) => Promise<BrandProfile | null>;
   audio: (project: Project, signal: AbortSignal, localSource?: string) => Promise<{ path: string; shots?: Shot[]; cleanup: () => Promise<void> }>;
   request?: typeof fetch;
   now?: () => number;
@@ -200,6 +202,15 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
         const details = await traceWorkerAwait('transcription.audio-stat', () => stat(file.path), { projectId: project.id });
         if (details.size <= 0 || details.size > sourceAudioBytes(acceptedSourceLimits(project))) throw new GenerationError(422, 'audio_too_large', 'The extracted audio exceeds the processing limit.');
         const query = new URLSearchParams({ model: config.transcriptionModel, language: config.transcriptionLanguage, smart_format: 'true', punctuate: 'true' });
+        // The saved brand name helps Deepgram spell it. Without it, transcription goes on as before.
+        const brandName = config.transcriptionModel.startsWith('nova-3') && readBrand && await readWithTimeout(readBrand(project.uid), 'Brand read').then(profile => profile?.name?.trim(), error => {
+          workerEvent('brand.read_failed', { code: safeWorkerCode(error) }, 'warn');
+          return undefined;
+        });
+        if (brandName) {
+          query.append('keyterm', brandName);
+          query.set('redact_usage', 'true');
+        }
         await traceWorkerAwait('transcription.mark-provider', () => onRequest({ provider: 'deepgram', model: config.transcriptionModel, rates: snapshot, promptVersion: null }), { projectId: project.id });
         try {
           upload = createReadStream(file.path);
@@ -563,10 +574,10 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
           // editFrames returns no stills for a portrait source, so a portrait edit is unchanged.
           const stills = picture?.frames.length ? picture : undefined;
           const twoPeople = buildVisualRanges(transcript, segments, true);
-          // Layouts are offered only when some selected stretch has two people.
-          const layouts = Boolean(stills) && twoPeople.some(([, , state]) => state === 'two_people');
+          // Layouts are offered only for what applies: single where some selected stretch has two people, wide where one has a small enough face.
+          const layouts = !stills ? [] : [...(twoPeople.some(([, , state]) => state === 'two_people') ? ['single' as const] : []), ...(stills.width > stills.height && wideRanges(transcript, twoPeople).length ? ['wide' as const] : [])];
           const { schema, message } = buildShortVideoEdit(settings, Boolean(transcript.shots), { frames: Boolean(stills), layouts });
-          const text = `${tagged('transcript', { words, segments })}\n\n${tagged('settings', settings)}\n\n${settings.captionBrand ? `${tagged('caption_brand', captionBrand)}\n\n` : ''}${transcript.shots ? `${tagged('visual', { ranges: layouts ? twoPeople : buildVisualRanges(transcript, segments) })}\n\n` : ''}${stills ? `${tagged('source', { width: stills.width, height: stills.height })}\n\n${tagged('frames', stills.frames.map(frame => frame.seconds))}\n\n` : ''}${message}`;
+          const text = `${tagged('transcript', { words, segments })}\n\n${tagged('settings', settings)}\n\n${settings.captionBrand ? `${tagged('caption_brand', captionBrand)}\n\n` : ''}${transcript.shots ? `${tagged('visual', { ranges: layouts.length ? twoPeople : buildVisualRanges(transcript, segments) })}\n\n` : ''}${stills ? `${tagged('source', { width: stills.width, height: stills.height })}\n\n${tagged('frames', stills.frames.map(frame => frame.seconds))}\n\n` : ''}${message}`;
           messages.push(...responseMessages, { role: 'user', content: stills ? [{ type: 'text', text }, ...stills.frames.map(frame => ({ type: 'file' as const, data: frame.data, mediaType: 'image/jpeg' }))] : text });
           const editSchema = jsonSchema<Record<string, unknown>>(schema);
           const editResult = await traceWorkerAwait('provider.anthropic-edit', () => generateText({
@@ -581,6 +592,8 @@ export function createGenerationProviders({ config, audio, request = fetch, now 
           if (editResult.finishReason !== 'stop' || editResult.rawFinishReason === 'pause_turn') throw new GenerationError(502, 'incomplete_generated_output', 'The edit response did not finish normally.');
           if (editResult.output === unparsed) throw new GenerationError(502, 'text_generation_failed', 'The edit response could not be read.');
           const edit = validateShortVideoEdit(editResult.output, transcript, value.segments, videoSettings);
+          const asked = (editResult.output as { layouts?: unknown[] } | null)?.layouts?.length ?? 0;
+          if (asked > (edit.layouts?.length ?? 0)) workerEvent('provider.video_layouts_dropped', { slotId: slot.id, from: asked, to: edit.layouts?.length ?? 0 }, 'warn');
           return { value: { ...value, edit }, version: version + '+edit-v2' };
         } catch (error) {
           if (!recorded && ((error as { usage?: unknown } | null)?.usage || mayBeBilled(error))) recordEdit((error as { usage?: unknown } | null)?.usage, NoObjectGeneratedError.isInstance(error) ? error.response?.modelId ?? selectedModel : selectedModel);
