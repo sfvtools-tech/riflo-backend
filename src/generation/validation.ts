@@ -367,8 +367,8 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
   const layouts = layoutItems.flatMap(item => {
     if (!isRecord(item) || Object.keys(item).length !== 3 || (item.layout !== 'single' && item.layout !== 'wide') || !Number.isInteger(item.from) || !Number.isInteger(item.to)) throw fail('The layout is invalid.');
     const from = item.from as number, to = item.to as number, layout = item.layout as 'single' | 'wide';
-    // Like a punch-in, a misplaced layout is dropped; a single lies inside one two-person range, a wide inside one small-face speaker range.
-    if (!placed(from, to, previous) || [...cutWords].some(index => index >= from && index <= to) || !allowed[layout].some(([first, last]) => from >= first && to <= last)) return [];
+    // A misplaced layout is dropped; a single lies inside one two-person range, a wide inside one small-face speaker range. Like a phrase, it may span cut words.
+    if (!placed(from, to, previous) || !allowed[layout].some(([first, last]) => from >= first && to <= last)) return [];
     previous = to;
     return [{ from, to, layout }];
   });

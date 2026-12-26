@@ -592,6 +592,8 @@ export function createGenerationProviders({ config, audio, readBrand, request = 
           if (editResult.finishReason !== 'stop' || editResult.rawFinishReason === 'pause_turn') throw new GenerationError(502, 'incomplete_generated_output', 'The edit response did not finish normally.');
           if (editResult.output === unparsed) throw new GenerationError(502, 'text_generation_failed', 'The edit response could not be read.');
           const edit = validateShortVideoEdit(editResult.output, transcript, value.segments, videoSettings);
+          const asked = (editResult.output as { layouts?: unknown[] } | null)?.layouts?.length ?? 0;
+          if (asked > (edit.layouts?.length ?? 0)) workerEvent('provider.video_layouts_dropped', { slotId: slot.id, from: asked, to: edit.layouts?.length ?? 0 }, 'warn');
           return { value: { ...value, edit }, version: version + '+edit-v2' };
         } catch (error) {
           if (!recorded && ((error as { usage?: unknown } | null)?.usage || mayBeBilled(error))) recordEdit((error as { usage?: unknown } | null)?.usage, NoObjectGeneratedError.isInstance(error) ? error.response?.modelId ?? selectedModel : selectedModel);

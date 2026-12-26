@@ -114,8 +114,8 @@ test('single layouts are kept only inside two_people ranges, misplaced ones are 
   const shot = { ...transcript, shots: [{ start: 0, end: 30, face, face2 }, { start: 30, end: 60, face }] };
   const single = (from: number, to: number) => ({ from, to, layout: 'single' as const });
   const result = validateShortVideoEdit({ ...edit(), layouts: [single(2, 3), single(4, 7), single(6, 8), single(9, 11), single(23, 25)] }, shot, segments, on);
-  // 2-3 holds cut words, 6-8 overlaps 4-7, 23-25 has one speaker.
-  assert.deepEqual(result, { ...edit(), layouts: [single(4, 7), single(9, 11)] });
+  // 2-3 holds cut words and stays, like a phrase; 6-8 overlaps 4-7, 23-25 has one speaker.
+  assert.deepEqual(result, { ...edit(), layouts: [single(2, 3), single(4, 7), single(9, 11)] });
   assert.deepEqual(validateShortVideoEdit({ ...edit(), layouts: [single(4, 7)] }, transcript, segments, on), edit(), 'no shots, no layout');
   assert.throws(() => validateShortVideoEdit({ ...edit(), layouts: [{ from: 4, to: 7, layout: 'split' }] }, shot, segments, on), /layout is invalid/);
   assert.throws(() => validateShortVideoEdit({ ...edit(), layouts: 'single' }, shot, segments, on), /clip edit is invalid/);
