@@ -328,6 +328,7 @@ test('wide stretches keep only close-up frames outside splits, snapped inward to
   assert.deepEqual(run([[30, 150], [160, 300]], [[0, 420]]), [[29, 300]], 'a gap too short for an out and an in joins');
   assert.deepEqual(run([[30, 150], [160, 300]], [[0, 150], [160, 420]]), [[29, 150], [160, 300]], 'but not where no close-up frames the gap');
   assert.deepEqual(run([[30, 150], [160, 300]], [[0, 420]], [[152, 158]]), [[29, 150], [159, 300]], 'nor across a split');
+  assert.deepEqual(run([[5, 200], [260, 415]], [[0, 420]]), [[0, 200], [259, 420]], 'a few frames short of either clip edge reach it');
 });
 
 test('the expand morph starts at the normal crop, ends at the cards, and the top card never crosses the close-up', async () => {

@@ -203,11 +203,11 @@ export function createGenerationProviders({ config, audio, readBrand, request = 
         if (details.size <= 0 || details.size > sourceAudioBytes(acceptedSourceLimits(project))) throw new GenerationError(422, 'audio_too_large', 'The extracted audio exceeds the processing limit.');
         const query = new URLSearchParams({ model: config.transcriptionModel, language: config.transcriptionLanguage, smart_format: 'true', punctuate: 'true' });
         // The saved brand name helps Deepgram spell it. Without it, transcription goes on as before.
-        const brandName = readBrand && await readWithTimeout(readBrand(project.uid), 'Brand read').then(profile => profile?.name?.trim(), error => {
+        const brandName = config.transcriptionModel.startsWith('nova-3') && readBrand && await readWithTimeout(readBrand(project.uid), 'Brand read').then(profile => profile?.name?.trim(), error => {
           workerEvent('brand.read_failed', { code: safeWorkerCode(error) }, 'warn');
           return undefined;
         });
-        if (brandName && config.transcriptionModel.startsWith('nova-3')) {
+        if (brandName) {
           query.append('keyterm', brandName);
           query.set('redact_usage', 'true');
         }

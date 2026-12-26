@@ -42,7 +42,7 @@ export function wideMorph(source: { width: number; height: number }, face: { cx:
   const rect = { x: Math.round(lerp(0, cards.close.x)), y: Math.round(lerp(0, cards.close.y)), width: even(lerp(1080, cards.close.width)), height: even(lerp(1920, cards.close.height)) };
   const height = lerp(source.height, close.height), width = Math.min(source.width, height * rect.width / rect.height), eyeY = (face.cy - face.height * 0.15) * source.height;
   const crop = { width: Math.floor(width), height: Math.floor(height), x: Math.floor(Math.max(0, Math.min(source.width - width, face.cx * source.width - width / 2))), y: Math.floor(Math.max(0, Math.min(source.height - height, eyeY - height / 3))) };
-  return { rect, crop, radius: lerp(0, 32), topY: rect.y - 190 - cards.top.height };
+  return { rect, crop, radius: lerp(0, 32), topY: rect.y - cards.close.y + cards.top.y };
 }
 /** Where the expand plays: in where the frame before a wide stretch is a normal one, out where the frame after is; never at the clip's ends or beside a split. */
 export function wideTransitions(wides: Array<{ startFrame: number; endFrame: number }>, splits: Array<{ startFrame: number; endFrame: number }>, total: number) {
@@ -166,8 +166,12 @@ export function wideStretches(marks: Array<[number, number]>, runs: Array<{ star
   for (const split of splits) pieces = pieces.flatMap(([a, b]) => split.endFrame <= a || split.startFrame >= b ? [[a, b] as [number, number]] : [[a, split.startFrame], [split.endFrame, b]] as Array<[number, number]>);
   // Touching pieces join, and so do pieces a gap too short for an out and an in apart when a close-up frames the gap and no split is in it.
   const bridge = (from: number, to: number) => to - from < 2 * morphFrames && joined.some(([a, b]) => a <= from && b >= to) && !splits.some(s => s.startFrame < to && s.endFrame > from);
-  return pieces.map(([a, b]) => ({ startFrame: edges.find(e => e >= a)!, endFrame: edges.findLast(e => e <= b)! })).filter(p => p.endFrame - p.startFrame >= minimum)
+  const kept = pieces.map(([a, b]) => ({ startFrame: edges.find(e => e >= a)!, endFrame: edges.findLast(e => e <= b)! })).filter(p => p.endFrame - p.startFrame >= minimum)
     .reduce<Array<{ startFrame: number; endFrame: number }>>((kept, p) => { const last = kept.at(-1); if (last && (last.endFrame >= p.startFrame || bridge(last.endFrame, p.startFrame))) last.endFrame = p.endFrame; else kept.push(p); return kept; }, []);
+  // A few pad frames at either end of the short join too, so no expand plays at its very start or end.
+  if (kept[0] && bridge(0, kept[0].startFrame)) kept[0].startFrame = 0;
+  if (kept.at(-1) && bridge(kept.at(-1)!.endFrame, total)) kept.at(-1)!.endFrame = total;
+  return kept;
 }
 
 /** 4 stills (JPEG within 512x512) spread evenly over the kept selection, for the edit turn; none for a portrait source, whose edit never uses them. */
@@ -582,7 +586,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
       // Split screens: on sources wider than 9:16, wherever render-time detection frames two people, by default, on the short's own frame clock.
       const pairs = new Map((isWide(framing.width, framing.height) ? shots ?? [] : []).map(s => [s, splitPair(framing.width, framing.height, s)]));
       // Wide cards: only on landscape sources, on shots whose face is small enough and whose close-up can frame.
-      const cards = isWide(framing.width, framing.height) && framing.width > framing.height ? wideCards(framing.width, framing.height) : undefined;
+      const cards = framing.width > framing.height ? wideCards(framing.width, framing.height) : undefined;
       const closes = new Map(cards ? (shots ?? []).map(s => [s, s.face && s.face.height <= shortVideoLimits.wideMaxFace ? splitCrop(framing.width, framing.height, s.face, cards.close, false) : null]) : []);
       const bases = videoFrames.map((_, index) => videoFrames.slice(0, index).reduce((sum, count) => sum + count, 0));
       const totalFrames = videoFrames.reduce((sum, count) => sum + count, 0);
@@ -600,13 +604,13 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         // With captions, layouts switch only where a caption page does, so a page never moves mid-way.
         const edges = pages ? pages.flatMap(p => [Math.round(p.from * fps), Math.round(p.to * fps)]).filter(f => [f - 1, f, f + 1].some(e => wordEdges.has(e))) : [...wordEdges];
         const marks = (layout: string) => (plan.edit?.layouts ?? []).filter(item => item.layout === layout).map(({ from, to }) => [at(transcript.words[from]!.start), at(transcript.words[to]!.end)] as [number, number]);
-        if (paired.length) splits = splitStretches(paired, edges, marks('single'), totalFrames, 2 * fps);
+        splits = splitStretches(paired, edges, marks('single'), totalFrames, 2 * fps);
         // A split wins over a wide mark.
-        if (closeUps.length) wides = wideStretches(marks('wide'), closeUps, splits, edges, totalFrames, 2 * fps);
+        wides = wideStretches(marks('wide'), closeUps, splits, edges, totalFrames, 2 * fps);
       }
       const pairAt = (frame: number) => (paired.find(p => frame >= p.startFrame && frame < p.endFrame)
         ?? paired.toSorted((a, b) => Math.max(a.startFrame - frame, frame - a.endFrame) - Math.max(b.startFrame - frame, frame - b.endFrame))[0])!.value;
-      const transitions = cards ? wideTransitions(wides, splits, totalFrames) : [];
+      const transitions = wideTransitions(wides, splits, totalFrames);
       const stretches = punchSchedule({ ...plan, segments: original.segments }, { ...transcript, shots }, renderSegments, offsets, framing, [...splits, ...punchClear(wides, transitions)].sort((a, b) => a.startFrame - b.startFrame));
       const splitSpans: Array<[number, number]> = [], wideSpans: Array<[number, number]> = [];
       const morphAt = (frame: number) => {
@@ -649,7 +653,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
               `[topp${id}][bottomp${id}]vstack,drawbox=x=0:y=957:w=1080:h=6:color=black@0.9:t=fill,setsar=1[piece${id}]`);
             return;
           }
-          const close = cards && wides.some(p => start >= p.startFrame && start < p.endFrame) ? closeUps.find(p => start >= p.startFrame && start < p.endFrame) : undefined;
+          const close = wides.some(p => start >= p.startFrame && start < p.endFrame) ? closeUps.find(p => start >= p.startFrame && start < p.endFrame) : undefined;
           if (close) {
             const { top, close: bottom } = cards!, face = close.shot.face!, e = morphAt(start);
             // Static wide pieces use the close-up crop as is; transition frames are framed between the normal crop and it.
@@ -713,10 +717,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         const during = (spans: Array<[number, number]>) => spans.map(([a, b]) => `gte(t,${(a - 0.5 / fps).toFixed(4)})*lt(t,${(b - 0.5 / fps).toFixed(4)})`).join('+') || '0';
         // During a transition they glide between their usual place and the gap on the picture's eased curve.
         const gapY = cards?.captionY ?? captionLayout.y;
-        const glides = transitions.map(t => {
-          const p = `(${t.into ? '' : '1-'}(floor(t*${fps}+0.5)-${t.startFrame - 1})/${morphFrames + 1})`;
-          return [during([[t.startFrame / fps, (t.startFrame + morphFrames) / fps]]), `${captionLayout.y}+${gapY - captionLayout.y}*if(lt(${p},0.5),4*pow(${p},3),1-pow(2-2*${p},3)/2)`];
-        });
+        const glides = transitions.flatMap(t => Array.from({ length: morphFrames }, (_, k) => [during([[(t.startFrame + k) / fps, (t.startFrame + k + 1) / fps]]), captionLayout.y + (gapY - captionLayout.y) * morphAt(t.startFrame + k)!]));
         const y = splitSpans.length || wideSpans.length ? `'if(${during(splitSpans)},${seamCaptionY},${glides.map(([when, at]) => `if(${when},${at},`).join('')}if(${during(wideSpans)},${gapY},${captionLayout.y}))${')'.repeat(glides.length)}'` : captionLayout.y;
         filters.push(`[${renderSegments.length}:v]fps=${fps}[cap]`, `[scaled][cap]overlay=x=${captionLayout.x}:y=${y}:eof_action=pass:repeatlast=0[out]`);
       }

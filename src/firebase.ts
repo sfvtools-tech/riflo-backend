@@ -199,13 +199,12 @@ export function createFirebaseIntakeWorker(projectId: string, driveConfig: Drive
   const files = createFirebaseSources(driveStore, driveConfig, youtubeConfig);
   const store = createProjectStore(db);
   const generationStore = createGenerationStore(db);
-  const brand = createBrandService(createBrandStore(db));
   const sourceBucket = boundedStorageBucket(app, bucket);
   const unavailable = async (): Promise<never> => { throw new GenerationError(503, 'transcription_configuration_failed', 'Transcript preparation is not configured.'); };
   const transcription = createGenerationWorker({
     store: generationStore,
     now,
-    providers: generationConfig ? createGenerationProviders({ config: generationConfig, readBrand: brand.get, audio: createAudioExtractor({ ffmpegPath: generationConfig.ffmpegPath, readSource: path => readStorageFile(sourceBucket, path) }) }) : { transcribe: unavailable, generate: unavailable },
+    providers: generationConfig ? createGenerationProviders({ config: generationConfig, readBrand: createBrandService(createBrandStore(db)).get, audio: createAudioExtractor({ ffmpegPath: generationConfig.ffmpegPath, readSource: path => readStorageFile(sourceBucket, path) }) }) : { transcribe: unavailable, generate: unavailable },
     ...(generationConfig ? { stageTimeoutMilliseconds: generationConfig.stageTimeoutMilliseconds } : {}),
   });
   return { ...createIntakeWorker({

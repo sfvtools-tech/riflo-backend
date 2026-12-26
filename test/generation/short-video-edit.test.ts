@@ -135,7 +135,7 @@ test('the edit schema offers layouts only when asked', () => {
   assert.ok(!('layouts' in buildShortVideoEdit(settings, true).schema.properties!));
   const both = buildShortVideoEdit(settings, true, { frames: true, layouts: ['single', 'wide'] });
   assert.deepEqual(both.schema.properties!.layouts!.items!.properties!.layout!.enum, ['single', 'wide']);
-  assert.match(both.message, /A "wide" layout marks kept words, inside one "speaker" range/);
+  assert.match(both.message, /A "wide" layout marks words, inside one "speaker" range/);
   const { schema, message } = buildShortVideoEdit(settings, true, { frames: true, layouts: ['single'] });
   assert.doesNotMatch(message, /"wide"/);
   assert.deepEqual(schema.required, ['captionStyle', 'cuts', 'phrases', 'punchIns', 'layouts']);
