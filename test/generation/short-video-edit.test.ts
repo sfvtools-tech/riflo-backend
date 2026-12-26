@@ -121,10 +121,23 @@ test('single layouts are kept only inside two_people ranges, misplaced ones are 
   assert.throws(() => validateShortVideoEdit({ ...edit(), layouts: 'single' }, shot, segments, on), /clip edit is invalid/);
 });
 
+test('wide layouts are kept only inside speaker ranges whose face is at most 0.45 of the frame, sharing order with singles', () => {
+  const face = { cx: 0.3, cy: 0.4, width: 0.1, height: 0.18 }, face2 = { cx: 0.7, cy: 0.4, width: 0.1, height: 0.18 };
+  // Words 0-14 have two people, 15-24 one small face, 25-29 one face filling the frame.
+  const shot = { ...transcript, shots: [{ start: 0, end: 30, face, face2 }, { start: 30, end: 50, face }, { start: 50, end: 60, face: { ...face, height: 0.6 } }] };
+  const layout = (from: number, to: number, kind: 'single' | 'wide') => ({ from, to, layout: kind });
+  const result = validateShortVideoEdit({ ...edit(), layouts: [layout(4, 7, 'single'), layout(9, 11, 'wide'), layout(20, 21, 'wide'), layout(21, 23, 'wide'), layout(23, 24, 'wide'), layout(26, 27, 'wide')] }, shot, segments, on);
+  assert.deepEqual(result.layouts, [layout(4, 7, 'single'), layout(20, 21, 'wide'), layout(23, 24, 'wide')]);
+});
+
 test('the edit schema offers layouts only when asked', () => {
   const settings = { captions: true, editing: 'auto' as const, captionBrand: false };
   assert.ok(!('layouts' in buildShortVideoEdit(settings, true).schema.properties!));
-  const { schema, message } = buildShortVideoEdit(settings, true, { frames: true, layouts: true });
+  const both = buildShortVideoEdit(settings, true, { frames: true, layouts: ['single', 'wide'] });
+  assert.deepEqual(both.schema.properties!.layouts!.items!.properties!.layout!.enum, ['single', 'wide']);
+  assert.match(both.message, /A "wide" layout marks kept words, inside one "speaker" range/);
+  const { schema, message } = buildShortVideoEdit(settings, true, { frames: true, layouts: ['single'] });
+  assert.doesNotMatch(message, /"wide"/);
   assert.deepEqual(schema.required, ['captionStyle', 'cuts', 'phrases', 'punchIns', 'layouts']);
   assert.deepEqual(schema.properties!.layouts!.items!.properties!.layout!.enum, ['single']);
   assert.match(message, /"layouts":\[\{"from":int,"to":int,"layout":"single"\}\]/);

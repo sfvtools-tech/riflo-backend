@@ -18,7 +18,7 @@ import { safeValidationIssue } from './diagnostics.js';
 import { buildShortPostPrompt, buildXThreadPrompt, shortPostPromptVersion, xThreadPromptVersion } from './prompts/short-posts.js';
 import { buildLongFormPrompt, longFormPromptVersion } from './prompts/long-form.js';
 import { buildCarouselPrompt, carouselPromptVersion } from './prompts/carousel.js';
-import { buildVisualRanges, buildShortVideoEdit, buildShortVideoPrompt, shortVideoPromptVersion } from './prompts/short-video.js';
+import { buildVisualRanges, buildShortVideoEdit, wideRanges, buildShortVideoPrompt, shortVideoPromptVersion } from './prompts/short-video.js';
 import { buildMomentsPrompt, momentsPromptVersion } from './prompts/moments.js';
 import type { Project } from '../projects/service.js';
 import { isTransientStorageReadError } from '../storage/read.js';
@@ -574,10 +574,10 @@ export function createGenerationProviders({ config, audio, readBrand, request = 
           // editFrames returns no stills for a portrait source, so a portrait edit is unchanged.
           const stills = picture?.frames.length ? picture : undefined;
           const twoPeople = buildVisualRanges(transcript, segments, true);
-          // Layouts are offered only when some selected stretch has two people.
-          const layouts = Boolean(stills) && twoPeople.some(([, , state]) => state === 'two_people');
+          // Layouts are offered only for what applies: single where some selected stretch has two people, wide where one has a small enough face.
+          const layouts = !stills ? [] : [...(twoPeople.some(([, , state]) => state === 'two_people') ? ['single' as const] : []), ...(stills.width > stills.height && wideRanges(transcript, twoPeople).length ? ['wide' as const] : [])];
           const { schema, message } = buildShortVideoEdit(settings, Boolean(transcript.shots), { frames: Boolean(stills), layouts });
-          const text = `${tagged('transcript', { words, segments })}\n\n${tagged('settings', settings)}\n\n${settings.captionBrand ? `${tagged('caption_brand', captionBrand)}\n\n` : ''}${transcript.shots ? `${tagged('visual', { ranges: layouts ? twoPeople : buildVisualRanges(transcript, segments) })}\n\n` : ''}${stills ? `${tagged('source', { width: stills.width, height: stills.height })}\n\n${tagged('frames', stills.frames.map(frame => frame.seconds))}\n\n` : ''}${message}`;
+          const text = `${tagged('transcript', { words, segments })}\n\n${tagged('settings', settings)}\n\n${settings.captionBrand ? `${tagged('caption_brand', captionBrand)}\n\n` : ''}${transcript.shots ? `${tagged('visual', { ranges: layouts.length ? twoPeople : buildVisualRanges(transcript, segments) })}\n\n` : ''}${stills ? `${tagged('source', { width: stills.width, height: stills.height })}\n\n${tagged('frames', stills.frames.map(frame => frame.seconds))}\n\n` : ''}${message}`;
           messages.push(...responseMessages, { role: 'user', content: stills ? [{ type: 'text', text }, ...stills.frames.map(frame => ({ type: 'file' as const, data: frame.data, mediaType: 'image/jpeg' }))] : text });
           const editSchema = jsonSchema<Record<string, unknown>>(schema);
           const editResult = await traceWorkerAwait('provider.anthropic-edit', () => generateText({

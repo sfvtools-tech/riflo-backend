@@ -11,7 +11,7 @@ export type ElementsInput = {
   shortPath: string;
   durationSeconds: number;
   words: ShortWord[];
-  /** The short's shots in order, on its clock: punch-in zoom (1 = none) and the speaker's face box in output pixels, null when no face is found. A split-screen shot also has the second person's face2. */
+  /** The short's shots in order, on its clock: punch-in zoom (1 = none) and the speaker's face box in output pixels, null when no face is found. A split-screen shot also has the second person's face2; a wide-layout shot has the close-up face as face and the whole-frame card's face as face2. */
   shots: Array<{ from: number; to: number; zoom: number; face: Box | null; face2?: Box }>;
   /** Where burned-in captions sit, if the short has captions. */
   captionBox?: Box;
