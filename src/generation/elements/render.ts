@@ -26,7 +26,8 @@ const startDenyAllProxy = () => denyAllProxy ??= new Promise(resolve => {
 // Layout measurement: frames sampled per second. Near-solid pixels (alpha >= solidAlpha) count as cover.
 // Darkening of half or more (alpha >= dimAlpha) turns the captions grey. On the face, a translucent layer from dimFaceAlpha up to solid is a dim; it must hold dimSpanSeconds, so fades pass.
 const measureFps = 4, minSpanSeconds = 0.5, dimSpanSeconds = 1, solidAlpha = 217, dimAlpha = 128, dimFaceAlpha = 64;
-const maxFaceCover = 0.25, maxEyeCover = 0.1, maxCaptionCover = 0.1, maxDim = 0.25;
+const maxFaceCover = 0.25, maxEyeCover = 0.1, maxCaptionCover = 0.1, maxDim = 0.25, minTakeover = 0.5;
+const wholeFrame = { x: 0, y: 0, width: 1080, height: 1920 };
 
 /** Share of a box whose overlay pixels are near-solid; overlay is raw 1080-wide RGBA. */
 function cover(overlay: Buffer, box: Box, minAlpha = solidAlpha) {
@@ -224,18 +225,20 @@ export function createElementsRenderer({ ffmpegPath, ffprobePath, headlessShellP
         const onFace = Math.max(0, ...boxes.map(box => cover(overlay, box)));
         const onEyes = Math.max(0, ...eyes.map(box => cover(overlay, box)));
         // ponytail: full-frame pages may replace the picture with a solid panel, so only dims count there; face boxes are where the short has them, not where a moved picture puts them.
-        face.push(overlayMode && (onFace > maxFaceCover || onEyes > maxEyeCover) && Math.max(onFace, onEyes));
+        // A takeover (graphics solid over most of the frame) may hide the face and the captions; the words are still heard.
+        const takeover = cover(overlay, wholeFrame) > minTakeover;
+        face.push(overlayMode && !takeover && (onFace > maxFaceCover || onEyes > maxEyeCover) && Math.max(onFace, onEyes));
         const translucent = (box: Box) => cover(overlay, box, dimFaceAlpha) - cover(overlay, box);
         const dimFace = Math.max(0, ...boxes.map(translucent)), dimEyes = Math.max(0, ...eyes.map(translucent));
         dim.push((dimFace > maxDim || dimEyes > maxDim) && Math.max(dimFace, dimEyes));
         const page = input.captionBox && input.captionPages?.find(page => time >= page.from && time < page.to);
         const box = page && (page.box ?? input.captionBox!);
-        captions.push(!!box && (overlayMode ? cover(overlay, box, dimAlpha) : 1 - shown / (box.width * box.height)) > maxCaptionCover && 1);
+        captions.push(!!box && !takeover && (overlayMode ? cover(overlay, box, dimAlpha) : 1 - shown / (box.width * box.height)) > maxCaptionCover && 1);
       }
       return [
         ...spans(face, input.durationSeconds, worst => `graphics cover up to ${Math.round(worst * 100)}% of the speaker's face or eye line; move or shrink them off the face`),
         ...spans(dim, input.durationSeconds, worst => `a translucent layer (shade, vignette, gradient or tint) darkens or washes up to ${Math.round(worst * 100)}% of the speaker's face or eye line; keep it off the face, or cover the picture fully with a solid panel`, dimSpanSeconds),
-        ...spans(captions, input.durationSeconds, () => 'graphics or a heavy darkening layer cover the captions, or push them out of frame; lighten it or keep the captions clear and in frame'),
+        ...spans(captions, input.durationSeconds, () => 'graphics or a heavy darkening layer cover the captions, or push them out of frame, outside a takeover of the whole frame; lighten it, keep the captions clear and in frame, or take over the frame'),
       ];
     },
 

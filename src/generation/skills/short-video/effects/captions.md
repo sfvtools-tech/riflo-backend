@@ -10,7 +10,7 @@ The safe default. Words appear as spoken, keyword in the accent colour. Quiet ty
 
 ## accent
 
-A small uppercase lead-in above a large italic keyword (Playfair Display without a brand font). Gives a stressed word room in deliberate, reflective delivery, and suits a serif or display brand font. Words after the keyword get a plain page of their own, so put the keyword at or near the end of its phrase, and make it a word that holds attention alone.
+A small lead-in line above a large italic keyword (Playfair Display without a brand font). Gives a stressed word room in deliberate, reflective delivery, and suits a serif or display brand font. Words after the keyword get a plain page of their own, so put the keyword at or near the end of its phrase, and make it a word that holds attention alone.
 
 ## box
 

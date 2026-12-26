@@ -19,7 +19,7 @@ import { resolveGenerationControls } from '../../src/generation/controls.js';
 
 const execute = promisify(execFile);
 const transcript = { text: 'A useful source idea.', words: [{ text: 'A', start: 1, end: 2 }, { text: 'useful', start: 2, end: 3 }, { text: 'idea', start: 10, end: 11 }] };
-const plan = { status: 'ok' as const, startSeconds: 1, endSeconds: 11 };
+const plan = { status: 'ok' as const, segments: [{ startSeconds: 1, endSeconds: 11 }] };
 
 test('J/L offsets alternate in whole frames, conserve frames, and skip short or source-limited joins', () => {
   const shots = [{ start: 0, end: 8, face: null }];

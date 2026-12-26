@@ -80,13 +80,18 @@ const failures: Array<[string, (value: any) => void]> = [
   ['overlapping cuts', value => { value.cuts.splice(1, 0, { from: 3, to: 4, reason: 'false_start' }); }],
   ['unsorted phrases', value => { value.phrases.reverse(); }],
   ['overlapping phrases', value => { value.phrases.splice(1, 0, { from: 11, to: 11, keyword: 11 }); }],
-  ['missing kept word', value => { value.phrases[0].from = 5; }],
   ['cuts over half the words', value => { value.cuts = [{ from: 2, to: 11, reason: 'retake' }, { from: 20, to: 20, reason: 'unfinished' }]; value.phrases = [{ from: 21, to: 28, keyword: 21 }, { from: 29, to: 29, keyword: 29 }]; }],
 ];
 for (const [rule, mutate] of failures) test(`edit rejects ${rule}`, () => {
   const input = edit();
   mutate(input);
   assert.throws(() => validateShortVideoEdit(input, transcript, segments, on), { code: 'invalid_generated_output' });
+});
+
+test('a kept word no phrase covers joins its neighbouring phrase', () => {
+  const input = edit();
+  input.phrases[0].from = 5;
+  assert.deepEqual(validateShortVideoEdit(input, transcript, segments, on), edit());
 });
 
 test('edit rejects null and nonobject entries', () => {
@@ -167,13 +172,13 @@ test('exactly half may be cut and exactly ten seconds kept; all cut reasons acce
   assert.deepEqual(validateShortVideoEdit(input, source, [{ startSeconds: 0, endSeconds: 20 }], on), input);
 });
 
-test('short video retains validated edit, accepts legacy shape, and rejects mixed shapes', () => {
+test('short video retains validated edit and rejects old and mixed shapes', () => {
   assert.deepEqual(validateShortVideo({ status: 'ok', segments, edit: edit() }, transcript, 60).content, { status: 'ok', segments, edit: edit() });
-  assert.deepEqual(validateShortVideo({ status: 'ok', startSeconds: 4, endSeconds: 23 }, transcript, 60).content, { status: 'ok', segments: [segments[0]] });
   for (const value of [
     { status: 'ok', segments, edit: undefined },
     { status: 'ok', segments, edit: { cuts: [], phrases: [] } },
     { status: 'ok', segments, startSeconds: 4 },
+    { status: 'ok', startSeconds: 4, endSeconds: 23 },
     { status: 'ok', startSeconds: 4, endSeconds: 23, edit: edit() },
   ]) assert.throws(() => validateShortVideo(value, transcript, 60), { code: 'invalid_generated_output' });
 });
