@@ -382,12 +382,11 @@ test('a wide mark on one speaker shows the whole frame above a close-up with cap
       transcript, new AbortController().signal, { localSource: source });
     const { stdout } = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', output]);
     assert.equal(stdout.trim(), '1080,1920');
-    // 10 one-frame transition pieces expand in after 4 s and 10 collapse out before 9 s; the top card never overlaps the close-up.
-    const morph = seen!.shots.filter(shot => Math.abs(shot.to - shot.from - 1 / 30) < 1e-6);
-    assert.ok(morph.length === 20 && morph.filter(shot => shot.from < 6).every(shot => shot.from >= 4 - 0.1 && shot.to <= 4 + 11 / 30) && morph.filter(shot => shot.from > 6).every(shot => shot.from >= 9 - 11 / 30 && shot.to <= 9 + 0.1), JSON.stringify(morph));
+    // Graphics see the resting cards: the expand and collapse frames join the wide entry instead of one entry per frame.
+    assert.ok(!seen!.shots.some(shot => Math.abs(shot.to - shot.from - 1 / 30) < 1e-6), JSON.stringify(seen!.shots));
     for (const shot of seen!.shots.filter(shot => shot.face2)) assert.ok(shot.face2!.y + shot.face2!.height <= shot.face!.y);
-    const wide = seen!.shots.filter(shot => shot.face2 && !morph.includes(shot));
-    assert.ok(wide.length && Math.abs(wide[0]!.from - 4 - 1 / 3) < 0.1 && Math.abs(wide.at(-1)!.to - 9 + 1 / 3) < 0.1, JSON.stringify(seen!.shots));
+    const wide = seen!.shots.filter(shot => shot.face2);
+    assert.ok(wide.length === 1 && Math.abs(wide[0]!.from - 4) < 0.1 && Math.abs(wide[0]!.to - 9) < 0.1, JSON.stringify(seen!.shots));
     for (const shot of wide) assert.ok(shot.face!.y >= 894 && shot.face2!.y >= 150 && shot.face2!.y + shot.face2!.height <= 704, 'close-up face in the lower card, whole-frame face in the top card');
     assert.ok(seen!.captionPages!.filter(page => page.box).every(page => page.box!.y === 711 && page.from >= 4 - 0.1) && seen!.captionPages!.some(page => page.box));
     assert.ok(seen!.shots.every(shot => shot.zoom === 1), 'no punch-in inside a wide stretch');

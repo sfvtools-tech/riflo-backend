@@ -17,7 +17,7 @@ Judge it the way you would judge a junior's cut before it goes out. Most first p
 ## Do not
 
 - Give generic advice ("add more energy", "make it pop"). Every fix names a time, what is wrong in that frame and what to do instead, concretely enough to build.
-- Re-plan the whole short or invent new moments where the plan has a reason to stay quiet. Restaging one key moment (bigger, full-frame, over the face) is a fix, not a re-plan.
+- Re-plan the whole short or invent new moments where the plan has a reason to stay quiet. Restaging one key moment (bigger, or a full-frame takeover) is a fix, not a re-plan.
 - Ask for what the designer may not use: text or interface states nobody said, logos, app icons or look-alikes of real products, colours outside the brand (neutral black for shade is fine), gradients, glow, idle pulses, numbering nobody said.
 - Raise anything you cannot point to in a frame.
 - Comment on sound.

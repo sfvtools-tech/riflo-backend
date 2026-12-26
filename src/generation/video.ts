@@ -659,8 +659,12 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
             const from = (pictureFrame + range.start) / fps, to = (pictureFrame + range.end) / fps;
             if (wideSpans.at(-1)?.[1] === from) wideSpans.at(-1)![1] = to;
             else wideSpans.push([from, to]);
-            const face2 = panelFace(face, framing, { x: 0, y: 0, width: framing.width, height: framing.height }, upper);
-            pictureShots.push({ from, to, zoom: 1, face: panelFace(face, framing, morph.crop, morph.rect), ...(face2.y >= 0 ? { face2 } : {}) });
+            // Graphics see the resting cards: transition frames join one entry instead of one per frame.
+            const face2 = panelFace(face, framing, { x: 0, y: 0, width: framing.width, height: framing.height }, top);
+            const entry = { from, to, zoom: 1, face: panelFace(face, framing, close.value, bottom), ...(face2.y >= 0 ? { face2 } : {}) };
+            const last = pictureShots.at(-1);
+            if (last && last.to === from && JSON.stringify({ ...last, from: 0, to: 0 }) === JSON.stringify({ ...entry, from: 0, to: 0 })) last.to = to;
+            else pictureShots.push(entry);
             // Rounded corners: one mask frame per card, which alphamerge repeats for the whole piece.
             const mask = (box: Rect, r: number, name: string) => `color=black:s=${box.width}x${box.height}:r=${fps}:d=1,trim=end_frame=1,format=gray,geq=lum='255*clip(${r + 0.5}-hypot(max(0,abs(X-${(box.width - 1) / 2})-${box.width / 2 - r}),max(0,abs(Y-${(box.height - 1) / 2})-${box.height / 2 - r})),0,1)'[${name}m${id}]`;
             const card = (name: string, filters: string[], box: Rect, r: number) => r < 1 ? [`[${name}${id}]${[...filters, `scale=${box.width}:${box.height}`, 'setsar=1'].join(',')}[${name}c${id}]`]
