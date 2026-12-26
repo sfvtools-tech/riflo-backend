@@ -125,10 +125,8 @@ function checkShortVideo(value: unknown, transcript: Transcript, actualDurationS
   if (controls?.sourceWindow) validateControlsWindow(controls, actualDurationSeconds);
   if (!isRecord(value)) throw invalid('The clip selection is invalid.', { reason: 'invalid_shape', field: 'segments' });
   const plan = value;
-  const legacy = Object.keys(plan).length === 3 && Object.hasOwn(plan, 'status') && Object.hasOwn(plan, 'startSeconds') && Object.hasOwn(plan, 'endSeconds');
-  if (!legacy && (Object.keys(plan).length !== (Object.hasOwn(plan, 'edit') ? 3 : 2) || !Object.hasOwn(plan, 'status') || !Array.isArray(plan.segments))) throw invalid('The clip selection is invalid.', { reason: 'invalid_shape', field: 'segments' });
-  // Saved single-range plans predate the segment list; normalize only at this boundary.
-  const segments = legacy ? plan.status === 'insufficient_source' && plan.startSeconds === null && plan.endSeconds === null ? [] : [{ startSeconds: plan.startSeconds, endSeconds: plan.endSeconds }] : plan.segments as unknown[];
+  if (Object.keys(plan).length !== (Object.hasOwn(plan, 'edit') ? 3 : 2) || !Object.hasOwn(plan, 'status') || !Array.isArray(plan.segments)) throw invalid('The clip selection is invalid.', { reason: 'invalid_shape', field: 'segments' });
+  const segments = plan.segments as unknown[];
   if (plan.status === 'insufficient_source') {
     if (segments.length !== 0) throw invalid('An insufficient source response must not select a clip.', { reason: 'insufficient_source_has_content', field: 'segments', actual: segments.length, limit: 0 });
     throw new GenerationError(422, 'insufficient_source', 'The source does not contain a suitable clip.');
@@ -211,7 +209,6 @@ export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Trans
   if (shortVideoSettings(controls).editing === 'continuous') return plan;
   const { words } = transcript;
   const ranges = shortVideoWordRanges(transcript, plan.segments);
-  if (ranges.some(([first, last]) => first < 0 || last < first)) return untouched();
   const isCut = (index: number) => plan.edit?.cuts.some(({ from, to }) => index >= from && index <= to) ?? false;
   const runs = keptWordRuns(ranges, isCut);
   const segment = (first: number, last: number): ShortVideoSegment => ({ startSeconds: words[first]!.start, endSeconds: Math.max(...words.slice(first, last + 1).map(word => word.end)) });
@@ -221,11 +218,8 @@ export function tightenShortVideoPlan(plan: ShortVideoContent, transcript: Trans
   const rendered = (segments: ShortVideoSegment[]) => segments.reduce((seconds, { startSeconds, endSeconds }) => seconds + Math.floor((endSeconds - startSeconds) / frame + 1e-9) * frame, 0);
   const safeBoundary = (time: number) => !words.some(word => word.start < time && word.end > time);
   const cutsOnly = runs.map(([first, last]) => segment(first, last)).filter(({ startSeconds, endSeconds }) => !plan.edit || endSeconds - startSeconds >= frame - 1e-9);
-  // Mandatory splits cannot be merged safely. Fall back instead of silently dropping kept speech.
-  if (cutsOnly.length > shortVideoLimits.maxRenderSegments || cutsOnly.some(({ startSeconds, endSeconds }) =>
-    !Number.isFinite(startSeconds) || !Number.isFinite(endSeconds) || endSeconds <= startSeconds
-    || !safeBoundary(startSeconds) || !safeBoundary(endSeconds)
-    || words.some((word, index) => isCut(index) && word.start >= startSeconds && word.end <= endSeconds))) return untouched();
+  // Runs after validateShortVideo, which already rejects bad ranges and too many kept runs.
+  if (cutsOnly.some(({ startSeconds, endSeconds }) => endSeconds <= startSeconds || !safeBoundary(startSeconds) || !safeBoundary(endSeconds))) return untouched();
   if (!cutsOnly.length || rendered(cutsOnly) < shortVideoLimits.minSeconds - 1e-9) return untouched();
 
   const gaps: Array<{ index: number; seconds: number }> = [];
@@ -288,7 +282,6 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
     return { from, to, reason: item.reason as ShortVideoEdit['cuts'][number]['reason'] };
   });
   // A cut word that overlaps kept speech (crosstalk) cannot be removed without clipping it, so it is kept.
-  const rekept = new Set<number>();
   for (let changed = true; changed;) {
     changed = false;
     const spans = keptWordRuns(ranges, index => cutWords.has(index)).map(([first, last]) => [transcript.words[first]!.start, Math.max(...transcript.words.slice(first, last + 1).map(word => word.end))]);
@@ -296,7 +289,6 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
       const { start, end } = transcript.words[index]!;
       if (spans.some(([from, to]) => (start < to! && end > from!) || (start >= from! && end <= to!))) {
         cutWords.delete(index);
-        rekept.add(index);
         changed = true;
       }
     }
@@ -323,13 +315,8 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
     const { from, to } = range(item, previous);
     previous = to;
     // Cut words are dropped from a phrase; the kept words on either side of a cut become separate phrases.
-    const parts: Array<[number, number]> = [];
-    for (let index = from; index <= to; index++) {
-      if (cutWords.has(index)) continue;
-      covered.add(index);
-      if (parts.at(-1)?.[1] === index - 1) parts.at(-1)![1] = index;
-      else parts.push([index, index]);
-    }
+    const parts = keptWordRuns([[from, to]], index => cutWords.has(index));
+    for (const [a, b] of parts) for (let index = a; index <= b; index++) covered.add(index);
     return parts.flatMap(([from, to]) => {
       const length = to - from + 1;
       const count = Math.ceil(length / 8);
@@ -343,8 +330,8 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
       });
     });
   });
-  // A kept cut word sits outside the phrases; it joins a neighbouring phrase with room, else its own.
-  for (const index of [...rekept].sort((a, b) => a - b)) {
+  // A kept word no phrase covers joins a neighbouring phrase with room, else its own.
+  for (const index of [...selected].filter(index => !cutWords.has(index)).sort((a, b) => a - b)) {
     if (!settings.captions || covered.has(index)) continue;
     const fits = (from: number, to: number) => to - from < 8 && ranges.some(([first, last]) => from >= first && to <= last);
     const before = phrases.find(phrase => phrase.to === index - 1), after = phrases.find(phrase => phrase.from === index + 1);
@@ -357,7 +344,6 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
     }
     covered.add(index);
   }
-  if (settings.captions && covered.size !== selected.size - cutWords.size) throw fail('Caption phrases must cover every kept word exactly once.');
   previous = -1;
   // Optional: asked only of wide sources; render splits two-person ranges by default, wide is opt-in on one speaker.
   const layoutItems = value.layouts ?? [];

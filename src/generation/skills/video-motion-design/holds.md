@@ -42,6 +42,7 @@ Slow, constant motion during a hold (a scale creeping up, a position sliding a f
 - Compute what the edges do: a 900 px wide block scaling from 1 to 1.03 over 3 s about its centre moves each edge 13.5 px, 0.15 px per frame. At well under a pixel per frame the drift reads as life; at several pixels per frame it reads as a move with no reason.
 - Drift must not change the graphic's relation to anything: it must not creep into the face, the captions, or the frame edge by the end of the hold. Check the last frame of the hold, not only the first.
 - The drift ends where the exit begins. Because an in-ease exit starts at zero speed, there is a tiny stop at the joint; at drift speeds it is invisible, and that is why the pair works.
+- A full-frame takeover that hides the speaker has nothing moving under it, so a frozen hold there reads as a slide. Carry its hold on a camera: a linear push of about 1 to 1.04 on the panel's wrapper, or a reframe to the part being named on its word; with layers, the near layer drifts more than the far one, same direction. The camera stops where the exit begins.
 
 ## What reads as idle motion
 

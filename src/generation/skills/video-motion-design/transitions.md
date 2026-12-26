@@ -35,7 +35,7 @@ The element moves, resizes, recolours or changes what it shows, and stays the sa
 
 The guide rules out two states crossfading in one spot, because every frame of the overlap shows both. So a change in place is sequenced, or separated in space:
 
-- Sequenced: the old text leaves (3 to 5 frames, opacity with a small move and a little blur), and the new text enters on its word. No overlap. Both moves are small, sized as in SKILL.md (Sizes of a move).
+- Sequenced: the old text leaves (4 to 6 frames, opacity with a small move and a little blur), and the new text enters on its word. No overlap. Both moves are small, sized as in SKILL.md (Sizes of a move).
 - Separated in space: the old text moves out along one axis while the new one moves in along the same axis behind a mask, so at every frame each pixel shows one or the other. This reads as one push. The mask is sized from the glyph band in /skills/video-visual-design/type-metrics.md (Marks on the glyphs); its build is in /skills/hyperframes-pages/text.md.
 - Direction means something: a value that goes up shifts up, one that goes down shifts down.
 - The shared part stays still (see "Only what changes moves" in [choreography.md](choreography.md)).
@@ -72,3 +72,4 @@ A graphic that covers most of the frame, or a full-frame page that reshapes the 
 
 - Its arrival is fast enough to read as a decision (under about 0.3 s for the part that covers), and its timing follows the cut rules in [cuts.md](cuts.md): on the beat, or on a shot change.
 - Uncovering is the moment the speaker returns, and the viewer reads the speaker's face before anything else, so nothing of the graphic lingers in the frame afterwards, and the uncovering is timed to the speaker's next phrase.
+- A takeover starts and ends between sentences, never mid-sentence. Two takeovers with only a second or two of face between them read as flicker: merge them into one, or keep the stronger.

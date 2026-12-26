@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { tightenShortVideoPlan } from '../../src/generation/validation.js';
+import { tightenShortVideoPlan, validateShortVideo } from '../../src/generation/validation.js';
 import { resolveCutSegments } from '../../src/generation/video.js';
 import type { ShortVideoContent, Transcript } from '../../src/generation/service.js';
 
@@ -85,16 +85,16 @@ test('cap retains largest gaps while mandatory cuts and original segment boundar
   assert.deepEqual(result.segments.slice(1), times.slice(4).filter((_, index) => index + 4 !== 10).map(([start, end]) => segment(start, end)));
 });
 
-test('too many mandatory runs fall back without silently deleting kept speech', () => {
+// Tighten runs only on validated plans; validation handles these before it.
+test('validation rejects too many mandatory runs before tighten sees them', () => {
   const transcript = source(...Array.from({ length: 49 }, (_, index): [number, number] => [index, index + 1]));
-  const input = plan(49, Array.from({ length: 24 }, (_, index) => index * 2 + 1));
-  assert.deepEqual(tightenShortVideoPlan(input, transcript), untouched(input));
+  assert.throws(() => validateShortVideo(plan(49, Array.from({ length: 24 }, (_, index) => index * 2 + 1)), transcript, 49), /too many pieces/);
 });
 
-test('overlapping cut words and missing boundaries fall back safely', () => {
+test('validation keeps overlapping cut words and rejects missing boundaries before tighten sees them', () => {
   const input = plan(20, [1]);
-  assert.deepEqual(tightenShortVideoPlan(input, source([0, 6], [5, 7], [7, 20])), untouched(input));
-  assert.deepEqual(tightenShortVideoPlan(input, source([1, 20])), untouched(input));
+  assert.deepEqual(validateShortVideo(input, source([0, 6], [5, 7], [7, 20]), 20).content.edit?.cuts, []);
+  assert.throws(() => validateShortVideo(input, source([1, 20]), 20), /original word boundary/);
 });
 
 test('a gap inside overlapping speech does not truncate the earlier word', () => {

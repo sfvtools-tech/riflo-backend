@@ -95,7 +95,7 @@ const captionStyles = {
 } satisfies Record<CaptionStyleName, CaptionStyleSpec>;
 const maxCaptionHeight = 160;
 const captionHeightLimit = (lines: string[], spec: CaptionStyleSpec) => lines.length === 1 ? spec.singleLineHeight : maxCaptionHeight;
-const stackTypography = { leadSize: 40, leadHeight: 44, leadSpacing: 3000, keywordHeight: 106, gap: 8 };
+const stackTypography = { leadSize: 40, leadHeight: 44, keywordHeight: 106, gap: 8 };
 const boxRadius = 10;
 type RenderStyle = { spec: CaptionStyleSpec; text: CaptionStyle; keywordFont: ResolvedBrandFont; accent: string };
 
@@ -139,9 +139,8 @@ async function renderContent(cue: StyledCue, style: RenderStyle) {
     const trailing = cue.parts.slice(cue.parts.indexOf(keyword) + 1).filter(part => attachedPunctuation(part.text));
     const leadParts = cue.parts.filter(part => !part.keyword && !trailing.includes(part));
     const keywordWithPunctuation = keyword.text + trailing.map(part => part.text).join('');
-    const lead = leadParts.map((part, index) => ({ ...part, text: part.text.toUpperCase(), prefix: index ? wordSeparator(leadParts.slice(0, index).map(part => part.text).join(''), part.text, ' ') : '' }));
-    const tracking = lead.every(part => /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}0-9\p{M}\p{P}\p{Z}\p{S}]*$/u.test(part.text)) ? stackTypography.leadSpacing : 0;
-    const leadImage = lead.length ? await fitImage(await lineImage(`<span letter_spacing="${tracking}">${wordsMarkup(lead, style, cue.spokenWordIndex)}</span>`, { ...style.text, size: stackTypography.leadSize }), captionLayout.maxLineWidth, stackTypography.leadHeight) : undefined;
+    const lead = leadParts.map((part, index) => ({ ...part, prefix: index ? wordSeparator(leadParts.slice(0, index).map(part => part.text).join(''), part.text, ' ') : '' }));
+    const leadImage = lead.length ? await fitImage(await lineImage(wordsMarkup(lead, style, cue.spokenWordIndex), { ...style.text, size: stackTypography.leadSize }), captionLayout.maxLineWidth, stackTypography.leadHeight) : undefined;
     // Keep ellipses and expressive punctuation; strip only closing commas, colons and a single period.
     const bare = keywordWithPunctuation.replace(/[,;:，；：]+$/u, '').replace(/(?<![.。])[.。]$/u, '') || keywordWithPunctuation;
     const keywordText = /[./?]/u.test(bare.replace(/[?!.…。]+$/u, "")) || /\p{Lu}/u.test(bare.slice(1)) ? bare : bare.replace(/\p{L}/u, letter => letter.toUpperCase());

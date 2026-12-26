@@ -877,7 +877,7 @@ test('source expiry queues unfinished carousel images for cleanup without chargi
 });
 
 const videoTranscript: Transcript = { text: 'A useful source idea.', words: [{ text: 'A', start: 0, end: 1 }, { text: 'useful', start: 1, end: 2 }, { text: 'idea', start: 9, end: 10 }] };
-const videoPlan = () => ({ status: 'ok' as const, startSeconds: 0, endSeconds: 10 });
+const videoPlan = () => ({ status: 'ok' as const, segments: [{ startSeconds: 0, endSeconds: 10 }] });
 
 test('a stitched clip validates its summed duration and consumes one video allowance', emulatorOnly, async () => {
   await withStore(async ({ uid, store, intake, readySource }) => {

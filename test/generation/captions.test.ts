@@ -522,11 +522,10 @@ test('accent keyword casing and punctuation preserve brands addresses and expres
   }
 });
 
-test('accent lead tracking is limited to Latin Greek Cyrillic and ASCII digits', async () => {
-  for (const text of ['hello', 'γειά', 'привет', '123', 'ภาษาไทย', 'नमस्ते', 'مرحبا', 'שלום', '你好']) {
+test('accent lead keeps its casing with no extra tracking', async () => {
+  for (const text of ['Hello', 'γειά', 'привет', '123', 'ภาษาไทย', 'नमस्ते', 'مرحبا', 'שלום', '你好']) {
     await sampleCaption([text, 'key'], 'accent', async (_, directory) => {
-      const spacing = ['hello', 'γειά', 'привет', '123'].includes(text) ? 3000 : 0;
-      let reference = await sharp({ text: { text: `<span foreground="#ffffff" letter_spacing="${spacing}">${text.toUpperCase()}</span>`, font: 'Noto Sans Bold 40', dpi: 72, rgba: true, wrap: 'none' } }).png().toBuffer({ resolveWithObject: true });
+      let reference = await sharp({ text: { text: `<span foreground="#ffffff">${text}</span>`, font: 'Noto Sans Bold 40', dpi: 72, rgba: true, wrap: 'none' } }).png().toBuffer({ resolveWithObject: true });
       if (reference.info.width > 780 || reference.info.height > 44) reference = await sharp(reference.data).resize({ width: 780, height: 44, fit: 'inside', withoutEnlargement: true }).png().toBuffer({ resolveWithObject: true });
       assert.deepEqual(await solidMask(await cueImage(directory, 1), [255, 255, 255]), await solidMask(reference.data, [255, 255, 255]));
     });

@@ -184,7 +184,7 @@ test('successful carousel and video delivery settle frozen weighted credits exac
       const video = (await generations.claim('video-worker', now + 9, 1000))!;
       assert.equal(video.slot!.feature, 'short_videos');
       const videoResult = {
-        ...result({ status: 'ok' as const, startSeconds: 0, endSeconds: 10 }),
+        ...result({ status: 'ok' as const, segments: [{ startSeconds: 0, endSeconds: 10 }] }),
         assets: [{ id: 'clip', storagePath: videoPath(uid, id, video.slot!.id, video.attempt), contentType: 'video/mp4' as const, bytes: 123, width: 1080, height: 1920, durationSeconds: 10 }],
       };
       assert.equal(await generations.saveOutput(video, videoResult, now + 10), true);

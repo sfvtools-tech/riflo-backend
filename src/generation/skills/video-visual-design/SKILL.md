@@ -25,11 +25,11 @@ Over video the levers rank differently from a web page. Size and light-dark cont
 - The speaker's face is the strongest attractor in any frame: eyes win over text. A graphic beside a face needs more size or contrast to be read first than the same graphic on an empty frame.
 - Promotion without demotion is not hierarchy. When one thing must read first, the second thing gets smaller, dimmer or further away; making the first bigger while the second stays equal only makes two loud things.
 - The floor is for the smallest supporting word. Text that is the moment sits well above it, large enough that the frame is plainly about it.
-- Scale is one lever, not the look. When the relation is size, order or position, geometry or the picture itself carries it (see /skills/choosing-video-graphics/SKILL.md). A short where every graphic is a big word is one device repeated.
+- Scale is one lever, not the look. When the relation is size, order or position, geometry or the picture itself carries it (see /skills/choosing-video-graphics/SKILL.md).
 
 ## Reading a still
 
-Stills are half scale (540 px wide), so 40 px text shows as 20 px and a 2 px line as 1 px. That is close to what a phone shows, so judge size and weight at that scale. The look budget is small and stated in the short message; batch several times into each look call and spend it as one feedback loop rather than a tour.
+At half scale a 2 px line shows as 1 px; that is close to what a phone shows, so judge size and weight at that scale. The look budget is small and stated in the short message; batch several times into each look call and spend it as one feedback loop rather than a tour.
 
 1. **Predict.** Before calling look, write what each requested still should show: which element, at what state, where in px (from your metrics), over what part of the picture. Done when every time you request has a written prediction.
 2. **Choose the times.** Rank moments by how unsure you are, not by order in the short: text near the face or captions, anything over a bright or busy patch, each graphic's landing, an entrance part way in, the frame after an exit, any cut a graphic spans. Done when each time tests a named doubt.

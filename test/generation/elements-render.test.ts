@@ -216,6 +216,9 @@ test('measure follows the burned-in captions when a full-frame page moves the pi
     assert.deepEqual(await measure(lifted), []);
     assert.match((await measure(lifted.replace('top:1490px', 'top:1300px'))).join('\n'), /cover the captions, or push them out of frame/);
     assert.match((await measure('#base{transform:translateY(400px)}')).join('\n'), /cover the captions, or push them out of frame/);
+    // A takeover of the whole frame may hide the face and the captions, in both modes.
+    for (const mode of ['overlay', 'full-frame'] as const)
+      assert.deepEqual(await renderer.measure(layered(mode, '#layer{top:0;height:1920px;background:#111827}'), { ...input(directory, short), shots: [{ from: 0, to: 2, zoom: 1, face: { x: 340, y: 600, width: 400, height: 560 } }], captionBox: { x: 100, y: 1500, width: 600, height: 150 }, captionPages: [{ from: 0, to: 2, text: 'hi' }] }), [], mode);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

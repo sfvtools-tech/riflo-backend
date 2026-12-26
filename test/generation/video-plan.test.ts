@@ -19,12 +19,8 @@ test('clip plans preserve ordered excerpts and measure delivered duration rather
   assert.equal(shortVideoDuration(validateShortVideo(select([segment(0, 45), segment(60, 105)]), transcript, 120).content), 90);
 });
 
-test('saved single-range plans normalize without requiring a data migration', () => {
-  assert.deepEqual(validateShortVideo({ status: 'ok', startSeconds: 2, endSeconds: 12 }, transcript, 90).content,
-    select([segment(2, 12)]));
-  for (const value of [{ status: 'insufficient_source', segments: [] }, { status: 'insufficient_source', startSeconds: null, endSeconds: null }]) {
-    assert.throws(() => validateShortVideo(value, transcript, 90), { code: 'insufficient_source', status: 422, retryable: false });
-  }
+test('an insufficient source selects no clip', () => {
+  assert.throws(() => validateShortVideo({ status: 'insufficient_source', segments: [] }, transcript, 90), { code: 'insufficient_source', status: 422, retryable: false });
 });
 
 test('invalid multi-cut plans cannot reorder, repeat, overlap or escape timing and response bounds', () => {

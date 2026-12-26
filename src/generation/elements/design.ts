@@ -12,7 +12,7 @@ import type { VideoElements } from '../video.js';
 import { createElementsRenderer } from './render.js';
 import type { Composition, ElementsInput, ElementsRenderer, ElementsResult } from './types.js';
 
-export const elementsPromptVersion = 'elements-v2';
+export const elementsPromptVersion = 'elements-v4';
 // Same on every call so the cache holds; raise after the eval if quality needs it.
 const graphicsEffort = 'low';
 // Thinking counts against this; at 16000 the design call hit the cap on 2 of 5 spike shorts.

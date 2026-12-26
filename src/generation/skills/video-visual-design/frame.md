@@ -43,7 +43,7 @@ Overlay draws on a transparent page over the finished short. The speaker, the fr
 Full-frame replaces the picture with the page and keeps the audio. A copy of the short can be cropped, scaled, moved, rounded, dimmed or blurred, which makes the picture itself a material: its size, position and shape become design variables like any other element's. In full-frame:
 
 - Whatever no element covers must be the short, or the frame shows the page's ground.
-- A cutaway that covers the caption box hides the captions for its length; the words are still heard, so the viewer loses the text, not the meaning. Decide that on purpose.
+- A cutaway that covers the caption box takes over most of the frame and hides the captions for its length; the words are still heard, so the viewer loses the text, not the meaning. Decide that on purpose.
 - The mechanics (the base video, copies, what freezes) are in /skills/hyperframes-pages/full-frame.md.
 
 ## Balance

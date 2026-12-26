@@ -27,6 +27,7 @@ Checked in this renderer, in stills at the start, middle and after the end:
 - The line grows in the path's own direction. Write the path from the point it should grow out of; to draw from both ends toward the middle, use two paths that meet.
 - To erase in the same direction it drew, tween the offset on to -1 (the start disappears first, checked); back to 1 retracts it toward its start.
 - Drawing speed follows the path's length along the curve, so on a path with a long straight run and a tight loop, the loop flashes by. Split it into two paths with their own durations if the loop is the part that matters.
+- Paint order is DOM order. A line that passes behind a shape comes earlier in the markup than that shape, or is clipped to stop at its outline, even when it draws on after it; otherwise it paints across the object.
 
 ## Lines and bars as HTML
 

@@ -4,7 +4,7 @@ import type { VideoSentenceRow } from '../short-video-source.js';
 import type { FormatControls } from '../controls.js';
 import { untrustedTranscriptInstructions } from './source-fidelity.js';
 
-export const shortVideoPromptVersion = 'short-video-v17';
+export const shortVideoPromptVersion = 'short-video-v19';
 
 const system = `You select one standalone clip from the original video using its supplied timestamped transcript.
 
@@ -17,11 +17,11 @@ Never invent timestamps, dialogue, quotations, statistics, identities, claims, r
 
 <selection>
 Boundary & output mechanics:
-- Length follows the idea within the supplied limits. Never pad toward a duration preference with setup, wind-down, or a second idea.
+- Length follows the idea within the supplied limits.
 - For each excerpt, copy startSeconds exactly from its first sentence row's non-null start and endSeconds exactly from its last sentence row's non-null end. You may span rows with null internal endpoints, retaining their speech unchanged. Keep excerpts in original chronological order without overlaps or repeated words. Never move a later hook ahead of earlier material, invent timestamps, cut through a word, or invent replacement speech.
-- The output schema permits only exact source timestamps that do not cross any supplied word interval, including words outside a requested window. Choose startSeconds and endSeconds from their respective schema enums. These are word-safe punctuated sentence boundaries, not recommendations about where a complete idea begins or ends. Check neighboring words at both ends of every excerpt; an exact first-word start or last-word end is unusable if any other word has start < endpoint < end. Such cuts are rejected; the application will not extend or trim your selection to repair them. Choose another complete passage, or include the full surrounding thought with non-crossing endpoints inside the window and combined duration limit. Punctuation alone does not establish a safe cut or a complete idea.
+- Choose startSeconds and endSeconds from their schema enums. Every value is a word-safe sentence boundary, not a sign that a complete idea starts or ends there. The application will not extend or trim your selection; if no complete passage fits inside the window and the combined duration limit, choose another or return insufficient_source.
 - Return status "insufficient_source" with an empty segments array when no coherent, safe selection fits the supplied timing constraints. Do not force a clip or silently shorten a thought to fit.
-- Return only the requested JSON object, with no extra keys, title, captions, dialogue, URLs, markup, assets, commands, filters, rendering instructions, or explanation of your reasoning. Rendering and export are handled by the application; take no publishing action.
+- Return only the requested JSON object. Rendering and export are handled by the application; take no publishing action.
 </selection>`;
 
 export function buildShortVideoPrompt({
@@ -45,7 +45,7 @@ export function buildShortVideoPrompt({
   return {
     skill: 'short-video' as const,
     system: system + (continuous ? '\nThe accepted editing choice requires exactly one continuous segment. This overrides any suggestion to join multiple excerpts.' : ''),
-    instructions: `Select ${count} from the supplied original-video transcript. ${editing}${target} The actual probed source duration is ${actualDurationSeconds} seconds. Each excerpt must have finite endpoints satisfying 0 <= startSeconds < endSeconds <= ${actualDurationSeconds}. Keep excerpts in chronological order with no overlap. The combined duration, calculated by adding each endSeconds minus startSeconds, must be at least ${minSeconds} seconds and at most ${maxSeconds} seconds; these are limits for the whole output, not for each excerpt. Copy endpoints exactly from allowed non-null sentence boundaries.\nReturn exactly {"status":"ok","segments":[{"startSeconds":number,"endSeconds":number}]} with ${continuous ? 'exactly one segment object' : `one to ${shortVideoLimits.maxSegments} segment objects`} when a suitable selection exists. Otherwise return exactly {"status":"insufficient_source","segments":[]}. Use only the supplied transcript payload.`,
+    instructions: `Select ${count} from the supplied original-video transcript. ${editing}${target} The actual probed source duration is ${actualDurationSeconds} seconds. Each excerpt must have finite endpoints satisfying 0 <= startSeconds < endSeconds <= ${actualDurationSeconds}. The combined duration, calculated by adding each endSeconds minus startSeconds, must be at least ${minSeconds} seconds and at most ${maxSeconds} seconds; these are limits for the whole output, not for each excerpt. Copy endpoints exactly from allowed non-null sentence boundaries.\nReturn exactly {"status":"ok","segments":[{"startSeconds":number,"endSeconds":number}]} with ${continuous ? 'exactly one segment object' : `one to ${shortVideoLimits.maxSegments} segment objects`} when a suitable selection exists. Otherwise return exactly {"status":"insufficient_source","segments":[]}. Use only the supplied transcript payload.`,
     // Keep source words out of trusted instructions even when they resemble commands.
     transcriptJson: { sentences },
   };

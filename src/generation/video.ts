@@ -121,19 +121,22 @@ function seamPages(pages: Array<{ from: number; to: number; text: string }>, spa
   return pages.map(page => spans.some(([a, b]) => (page.from + page.to) / 2 >= a && (page.from + page.to) / 2 < b) ? { ...page, box } : page);
 }
 
+const frameEdges = (allowed: number[], total: number) => [...new Set([0, total, ...allowed.filter(e => e > 0 && e < total)])].sort((a, b) => a - b);
+const joinRuns = (runs: Array<{ startFrame: number; endFrame: number }>) => runs.reduce<Array<{ startFrame: number; endFrame: number }>>((joined, { startFrame, endFrame }) => {
+  const last = joined.at(-1);
+  if (last && last.endFrame >= startFrame) last.endFrame = Math.max(last.endFrame, endFrame);
+  else joined.push({ startFrame, endFrame });
+  return joined;
+}, []);
+
 /**
  * Split stretches in the short's frames: two-person runs join (across camera changes and cuts) and snap inward to the
  * allowed edges; a gap under `minimum` (also at either end) is bridged unless a single mark lies in it; single marks
  * (snapped outward) are cut out; leftovers under `minimum` go. So no split and no single is shorter than `minimum`.
  */
 export function splitStretches(runs: Array<{ startFrame: number; endFrame: number }>, allowed: number[], singles: Array<[number, number]>, total: number, minimum: number) {
-  const edges = [...new Set([0, total, ...allowed.filter(e => e > 0 && e < total)])].sort((a, b) => a - b);
-  let pieces: Array<{ startFrame: number; endFrame: number }> = [];
-  for (const { startFrame, endFrame } of runs) {
-    const last = pieces.at(-1);
-    if (last && last.endFrame >= startFrame) last.endFrame = Math.max(last.endFrame, endFrame);
-    else pieces.push({ startFrame, endFrame });
-  }
+  const edges = frameEdges(allowed, total);
+  let pieces = joinRuns(runs);
   pieces = pieces.map(p => ({ startFrame: edges.find(e => e >= p.startFrame)!, endFrame: edges.findLast(e => e <= p.endFrame)! })).filter(p => p.endFrame > p.startFrame);
   const marks = singles.filter(([from, to]) => to - from >= minimum).map(([from, to]) => [edges.findLast(e => e <= from)!, edges.find(e => e >= to)!] as const);
   const free = (from: number, to: number) => to - from < minimum && !marks.some(([a, b]) => a < to && b > from);
@@ -154,13 +157,8 @@ export function splitStretches(runs: Array<{ startFrame: number; endFrame: numbe
  * camera changes) and never inside a split, then snapped inward to the allowed edges; pieces under `minimum` go.
  */
 export function wideStretches(marks: Array<[number, number]>, runs: Array<{ startFrame: number; endFrame: number }>, splits: Array<{ startFrame: number; endFrame: number }>, allowed: number[], total: number, minimum: number) {
-  const edges = [...new Set([0, total, ...allowed.filter(e => e > 0 && e < total)])].sort((a, b) => a - b);
-  const joined: Array<[number, number]> = [];
-  for (const { startFrame, endFrame } of runs) {
-    const last = joined.at(-1);
-    if (last && last[1] >= startFrame) last[1] = Math.max(last[1], endFrame);
-    else joined.push([startFrame, endFrame]);
-  }
+  const edges = frameEdges(allowed, total);
+  const joined = joinRuns(runs).map(({ startFrame, endFrame }) => [startFrame, endFrame] as [number, number]);
   // Page edges floor word starts and `at` ceils them: a mark starts a frame early so a page it starts on is kept.
   let pieces = marks.flatMap(([from, to]) => joined.map(([a, b]) => [Math.max(from - 1, a), Math.min(to, b)] as [number, number]));
   for (const split of splits) pieces = pieces.flatMap(([a, b]) => split.endFrame <= a || split.startFrame >= b ? [[a, b] as [number, number]] : [[a, split.startFrame], [split.endFrame, b]] as Array<[number, number]>);

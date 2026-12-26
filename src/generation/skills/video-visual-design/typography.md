@@ -46,4 +46,3 @@ Break lines yourself, by sense: each line a phrase that could be said in one bre
 
 - Barlow Condensed has real small capitals (`font-variant-caps: small-caps`, and `all-small-caps` to set capitals as small caps too), true fractions (`font-variant-numeric: diagonal-fractions` turns 1/2 into a fraction) and ordinals (`font-variant-numeric: ordinal`). A unit or abbreviation in real small caps next to a large figure is quieter than a second size.
 - Noto Sans has fractions; Instrument Serif has `font-feature-settings: "case"` (raises punctuation and brackets to sit with capitals) and a stylistic set (`"ss01"`) whose change you have to see in a still before relying on it.
-- Kerning is on by default in all three; never turn it off to fix spacing.
