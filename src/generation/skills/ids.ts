@@ -2,50 +2,50 @@
 export const uploadedSkills: Readonly<Record<string, { id: string; version: string }>> = {
   "blog": {
     "id": "skill_01XwuCjB4mms8Y7PeS4v9BKh",
-    "version": "1798273693606400"
+    "version": "1798287363987494"
   },
   "carousel": {
     "id": "skill_01C2ZvMJgXoNiUWidNxjWxj7",
-    "version": "1798273694849373"
+    "version": "1798287365237903"
   },
   "choosing-video-graphics": {
     "id": "skill_01GuRJmoDS4fjtyqXUnNb6kV",
-    "version": "1798273695936818"
+    "version": "1798287366642540"
   },
   "hyperframes-pages": {
     "id": "skill_01HAz5powUeTidRehtsBeteP",
-    "version": "1798273697183222"
+    "version": "1798287368209902"
   },
   "linkedin-post": {
     "id": "skill_01XdP3nEQnMytWhg3Ne833ZA",
-    "version": "1798273698704688"
+    "version": "1798287369808810"
   },
   "moments": {
     "id": "skill_01VxJQY9X4KYzwCbXUddKttA",
-    "version": "1798273700197428"
+    "version": "1798287371234745"
   },
   "newsletter": {
     "id": "skill_01XdpV6vLsXKWNpRaovHi1gu",
-    "version": "1798273701504482"
+    "version": "1798287372604733"
   },
   "short-video": {
     "id": "skill_01F92p7wAgNqSL669rfm3DUc",
-    "version": "1798273702640749"
+    "version": "1798287374200258"
   },
   "video-motion-design": {
     "id": "skill_01NRmptquFJFoRzVZx7eHEhu",
-    "version": "1798273703817688"
+    "version": "1798287375561341"
   },
   "video-visual-design": {
     "id": "skill_01GLKQSXaWCBeuQgXV86aWsN",
-    "version": "1798273705023239"
+    "version": "1798287376947152"
   },
   "x-post": {
     "id": "skill_011HXjiqEocJPoeMVxZ3MjUQ",
-    "version": "1798273706253730"
+    "version": "1798287378433791"
   },
   "x-thread": {
     "id": "skill_01YQKJmdXUz5LipYPZh8ce6f",
-    "version": "1798273707510016"
+    "version": "1798287379963197"
   }
 };
