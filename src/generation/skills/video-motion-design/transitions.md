@@ -72,3 +72,4 @@ A graphic that covers most of the frame, or a full-frame page that reshapes the 
 
 - Its arrival is fast enough to read as a decision (under about 0.3 s for the part that covers), and its timing follows the cut rules in [cuts.md](cuts.md): on the beat, or on a shot change.
 - Uncovering is the moment the speaker returns, and the viewer reads the speaker's face before anything else, so nothing of the graphic lingers in the frame afterwards, and the uncovering is timed to the speaker's next phrase.
+- A takeover starts and ends between sentences, never mid-sentence. Two takeovers with only a second or two of face between them read as flicker: merge them into one, or keep the stronger.

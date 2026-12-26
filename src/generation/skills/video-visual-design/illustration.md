@@ -4,7 +4,7 @@ Read before drawing an illustration, diagram or full-frame panel. finish.md cove
 
 ## Build an object in layers
 
-1. **Silhouette first.** Draw the object as one flat filled shape and judge it alone. If that shape at a quarter size is not this object rather than its neighbour, no detail will save it. Find the feature that makes it this thing (a part its neighbour lacks) and push it to about 1.2-1.5x its true proportion.
+1. **Silhouette first.** Draw the object as one flat filled shape and judge it alone. If that shape at a quarter size is not this object rather than its neighbour, no detail will save it. Ask what else it reads as at that size: a mirror-symmetric outline often reads as a sign or a ball, so let one side differ. Find the feature that makes it this thing (a part its neighbour lacks) and push it to about 1.2-1.5x its true proportion.
 2. **A view with volume.** A dead-front view shows one face and reads as a sign. A slight top or three-quarter view shows two faces, so the object has a side to shade.
 3. **Two or three tonal planes.** Planes follow the faces the view shows (top, front, side); a flat front view split down its middle is a seam, not a plane. A shape with no second face stays one fill and gets its weight from silhouette and shadow. One light direction for the whole short, taken from the footage. Split the form into a lit plane, a shade plane and at most one middle: flat shapes with hard edges, clipped to the silhouette, never gradients (they band and read as rendered). The lit plane is a mix toward ink (`color-mix(in oklab, var(--brand-surface) 70%, var(--brand-ink))`); the shade is neutral black at partial opacity over the base fill. Keep the steps far enough apart to separate in greyscale.
 4. **One highlight.** A single sliver of ink on the lit edge: a rim, a glint on glass. Several read as shine.
@@ -45,7 +45,7 @@ Before the first drawing, write the short's style in one line: light direction, 
 
 ## Building it in on the words
 
-A drawing enters the way it was built: silhouette first, then planes, then the telling detail, each beat landing on the word that names it. Strokes draw on along their path, parts arrive from where they belong, a fill rises the way the thing fills. Once in, it keeps answering the speech (a state change, a part moving, a label landing) until its idea is done, then hands over. A whole drawing that fades or slides in at once, or sits frozen while the speech moves on, reads as a placed asset, not an animation.
+A drawing enters the way it was built: silhouette first, then planes, then the telling detail, each beat landing on the word that names it. With outlines, the outline draws on and the fills rise inside it. The accent is held back until its word, so it is usually the last thing to land. Strokes draw on along their path, parts arrive from where they belong, a fill rises the way the thing fills. Once in, it keeps answering the speech (a state change, a part moving, a label landing) until its idea is done, then hands over. A whole drawing that fades or slides in at once, or sits frozen while the speech moves on, reads as a placed asset, not an animation.
 
 ## What reads as junior
 

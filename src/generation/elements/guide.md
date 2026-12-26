@@ -60,6 +60,7 @@ Layout
 Type
 - Nothing meant to be read under 40 px: text is up for a second or two on a small screen.
 - Levels differ by at least 1.5x in size, or they read as a mistake rather than a hierarchy. At most two weights on screen at once.
+- At most two text levels on screen at once (one large line or figure and one label). A third level reads as a slide.
 
 Colour
 - Brand colour variables only, as given in the request. The one exception is neutral black for shadows, and neutral black or white for layers that darken, shade or knock back the footage (at partial opacity, or through a blend mode); text and marks stay brand variables. Values change per creator, so check every pair you use against these ratios:
