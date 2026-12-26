@@ -280,6 +280,31 @@ export async function resolveCutSegments(
       remainingBudget = Math.max(0, remainingBudget - (renderEnd - segment.endSeconds));
     }
 
+    // The render keeps whole frames (segmentFrameCount floors). When that would shave the last kept word, round up
+    // into silence (tail, then head); with no silence, give the rounding back from the pads; with neither, let under
+    // a frame of the next cut word in (else the previous one's tail), under the edge fade.
+    const frame = 1 / shortVideoLimits.framesPerSecond;
+    const span = renderEnd - renderStart;
+    const extra = Math.ceil(span / frame - 1e-6) * frame - span;
+    // Under a millisecond is timestamp noise, not speech.
+    if (extra > 1e-9 && renderEnd + extra - frame < segment.endSeconds - 1e-3) {
+      const tailRoom = Math.max(0, safeMaxEnd - renderEnd), headRoom = Math.max(0, renderStart - safeMinStart);
+      const pads = segment.startSeconds - renderStart + renderEnd - segment.endSeconds;
+      // ponytail: at the length cap with no pads the floor still clips; fine until shorts hit the cap with tight joins.
+      if (extra <= remainingBudget + 1e-9 && (tailRoom + headRoom >= extra - 1e-9 || pads < frame - extra - 1e-9)) {
+        const tail = Math.min(extra, tailRoom), head = Math.min(extra - tail, headRoom);
+        const leakTail = Math.min(extra - tail - head, Math.max(0, Math.min(windowMax, nextSegment?.startSeconds ?? windowMax) - renderEnd - tail));
+        const leakHead = Math.min(extra - tail - head - leakTail, Math.max(0, renderStart - head - Math.max(windowMin, previousRenderEnd)));
+        renderStart -= head + leakHead;
+        renderEnd += tail + leakTail;
+        remainingBudget = Math.max(0, remainingBudget - extra);
+      } else {
+        const head = Math.min(frame - extra, segment.startSeconds - renderStart);
+        renderStart += head;
+        renderEnd -= frame - extra - head;
+      }
+    }
+
     resolved.push({
       startSeconds: renderStart,
       endSeconds: renderEnd,
