@@ -26,7 +26,7 @@ test('an insufficient source selects no clip', () => {
 test('invalid multi-cut plans cannot reorder, repeat, overlap or escape timing and response bounds', () => {
   const invalid = [
     select([]), select([segment(0, 3), segment(5, 8), segment(10, 13), segment(15, 18)]),
-    select([segment(10, 16), segment(0, 5)]), select([segment(0, 6), segment(5, 10)]),
+    select([segment(20, 26), segment(10, 16), segment(0, 5)]), select([segment(0, 6), segment(5, 10)]),
     select([segment(0, 10), segment(0, 10)]), select([segment(0, 5), segment(10, 14)]),
     select([segment(0, 46), segment(60, 105)]), select([segment(0, 0), segment(1, 12)]),
     select([segment(-1, 10)]), select([segment(110, 121)]), select([segment(NaN, 10)]),

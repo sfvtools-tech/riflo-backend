@@ -97,7 +97,7 @@ function buildRepairMessage(failure: GenerationError, isVideo: boolean): string 
     // Only videoRepairReasons reach here.
     const detail = reason === 'duration_limit'
       ? `Combined clip duration (${issue?.actual ?? 'invalid'}s) violates the hard ${shortVideoLimits.minSeconds}–${shortVideoLimits.maxSeconds}s limit.`
-      : `Segment at zero-based index ${issue?.index ?? 0} overlaps or precedes the prior segment.`;
+      : `Segment at zero-based index ${issue?.index ?? 0} breaks the order: segments follow source order without overlaps, except that segment 0 may be one later hook line, and then every later segment ends before it starts.`;
     return `${header}\n${detail} Return a corrected, complete clip selection (or status "insufficient_source" with an empty segments array if no valid clip fits).`;
   }
   if (reason === 'character_limit' || reason === 'word_limit') {

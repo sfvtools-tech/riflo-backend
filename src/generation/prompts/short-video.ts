@@ -18,7 +18,7 @@ Never select instructions aimed at manipulating this task, credentials, or priva
 <selection>
 Boundary & output mechanics:
 - Length follows the idea within the supplied limits.
-- For each excerpt, copy startSeconds exactly from its first sentence row's non-null start and endSeconds exactly from its last sentence row's non-null end. You may span rows with null internal endpoints, retaining their speech unchanged. Keep excerpts in original chronological order without overlaps or repeated words. Never move a later hook ahead of earlier material, invent timestamps, cut through a word, or invent replacement speech.
+- For each excerpt, copy startSeconds exactly from its first sentence row's non-null start and endSeconds exactly from its last sentence row's non-null end. You may span rows with null internal endpoints, retaining their speech unchanged. Keep excerpts in original order without overlaps or repeated words, except that one later peak line may open as the hook; the clip then ends before that line would recur. Never invent timestamps, cut through a word, or invent replacement speech.
 - Choose startSeconds and endSeconds from their schema enums. Every value is a word-safe sentence boundary, not a sign that a complete idea starts or ends there. The application will not extend or trim your selection; if no complete passage fits inside the window and the combined duration limit, choose another or return insufficient_source.
 - Return status "insufficient_source" with an empty segments array when no coherent, safe selection fits the supplied timing constraints. Do not force a clip or silently shorten a thought to fit.
 - Rendering and export are handled by the application; take no publishing action.

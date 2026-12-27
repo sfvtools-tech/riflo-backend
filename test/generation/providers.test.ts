@@ -380,7 +380,7 @@ test('the SDK requests timestamped selections then edits and retains usage for r
   assert.deepEqual((await providers.generate(timestamped, slot, selection, signal(), markRequest, { deadline: Date.now() + 180_000, actualDurationSeconds: 120 })).value, answer);
   const rejected = [
     { segments: [{ startSeconds: 0, endSeconds: 3 }, { startSeconds: 5, endSeconds: 8 }, { startSeconds: 10, endSeconds: 13 }, { startSeconds: 15, endSeconds: 18 }], reason: 'item_count', expectedTokens: 20 },
-    { segments: [{ startSeconds: 20, endSeconds: 26 }, { startSeconds: 0, endSeconds: 6 }], reason: 'out_of_order', expectedTokens: 40 },
+    { segments: [{ startSeconds: 40, endSeconds: 46 }, { startSeconds: 20, endSeconds: 26 }, { startSeconds: 0, endSeconds: 6 }], reason: 'out_of_order', expectedTokens: 40 },
     { segments: [{ startSeconds: 0, endSeconds: 6 }, { startSeconds: 5, endSeconds: 11 }], reason: 'out_of_order', expectedTokens: 40 },
     { segments: [{ startSeconds: 0.5, endSeconds: 11 }], reason: 'word_boundary', expectedTokens: 20 },
     { segments: [{ startSeconds: 0, endSeconds: 46 }, { startSeconds: 50, endSeconds: 95 }], reason: 'duration_limit', expectedTokens: 40 },

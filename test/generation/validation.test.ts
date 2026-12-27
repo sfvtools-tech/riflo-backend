@@ -131,6 +131,22 @@ test('validation failures identify the rule without retaining private content', 
   check(() => validateShortVideo({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 11 }, { startSeconds: 0, endSeconds: 11 }] }, transcript, 20), { reason: 'out_of_order', field: 'segment', index: 1 });
 });
 
+test('one later peak line may open the clip, and the rest ends before it', () => {
+  const transcript = { text: '', words: Array.from({ length: 60 }, (_, index) => ({ text: `word${index}.`, start: index, end: index + 1 })) };
+  const run = (...ranges: Array<[number, number]>) => validateShortVideo({ status: 'ok', segments: ranges.map(([startSeconds, endSeconds]) => ({ startSeconds, endSeconds })) }, transcript, 60);
+  const hooked = run([40, 46], [0, 6], [20, 26]);
+  assert.deepEqual(hooked.content.segments, [{ startSeconds: 40, endSeconds: 46 }, { startSeconds: 0, endSeconds: 6 }, { startSeconds: 20, endSeconds: 26 }]);
+  assert.deepEqual(run([20, 26], [10, 20]).content.segments.map(segment => segment.startSeconds), [20, 10]);
+  for (const [ranges, index] of [
+    [[[40, 46], [20, 26], [0, 6]], 2], // two out of order
+    [[[20, 26], [0, 6], [22, 30]], 2], // replays the hook
+    [[[20, 26], [0, 6], [30, 35]], 2], // runs past the hook
+    [[[20, 26], [10, 21]], 1], // overlaps the hook
+    [[[0, 6], [20, 26], [10, 16]], 2], // out of order after the opening
+  ] as Array<[Array<[number, number]>, number]>) assert.throws(() => run(...ranges), (error: any) => error.validation?.reason === 'out_of_order' && error.validation.index === index);
+  assert.deepEqual(tightenShortVideoPlan({ ...hooked.content, edit: { cuts: [{ from: 42, to: 42, reason: 'filler' }], phrases: [], punchIns: [] } }, transcript).segments.map(segment => segment.startSeconds), [40, 43, 0, 20]);
+});
+
 test('diagnostic persistence accepts only known labels and finite measurements', () => {
   assert.deepEqual(safeValidationIssue({ reason: 'character_limit', field: 'text', actual: 282, limit: 280, rawText: 'private-marker', index: NaN }), { reason: 'character_limit', field: 'text', actual: 282, limit: 280 });
   assert.equal(safeValidationIssue({ reason: 'private-marker', field: 'text' }), undefined);

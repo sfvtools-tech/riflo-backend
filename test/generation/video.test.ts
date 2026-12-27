@@ -239,28 +239,32 @@ test('stitched clips preserve selected picture and audio order while excluding t
       '-f', 'lavfi', '-i', "aevalsrc=sin(2*PI*if(lt(t\\,4)\\,440\\,if(between(t\\,6\\,10)\\,660\\,if(gte(t\\,12)\\,880\\,110)))*t):s=48000:d=16",
       '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', source,
     ], { timeout: 60_000 });
-    const assets = await render(selected, claim, { text: 'Three complete source thoughts.', words }, new AbortController().signal);
-    assert.ok(assets[0]!.durationSeconds! >= 11.13 - 0.1 && assets[0]!.durationSeconds! <= 11.13 + 0.9);
-    for (const [time, channel, frequency] of [[1, 0, 440], [5, 1, 660], [9, 2, 880]] as const) {
-      const frame = join(directory, `frame-${time}.png`);
-      await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-ss', String(time), '-i', output, '-frames:v', '1', frame]);
-      const pixel = await sharp(frame).extract({ left: 360, top: 640, width: 1, height: 1 }).removeAlpha().raw().toBuffer();
-      assert.ok(pixel[channel]! > 100 && pixel.every((value, index) => index === channel || value < 30), `Wrong excerpt picture at ${time}s: ${pixel}`);
-      const audio = await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-ss', String(time), '-i', output, '-t', '0.5', '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1'], { encoding: 'buffer', maxBuffer: 64 * 1024 });
-      let crossings = 0;
-      let amplitude = 0;
-      for (let offset = 2; offset < audio.stdout.length; offset += 2) {
-        const current = audio.stdout.readInt16LE(offset);
-        const previous = audio.stdout.readInt16LE(offset - 2);
-        if (previous <= 0 && current > 0) crossings++;
-        amplitude += Math.abs(current);
+    // A hook-first plan plays the later blue line first, then red and green.
+    const hookFirst = { ...selected, segments: [selected.segments[2]!, selected.segments[0]!, selected.segments[1]!] };
+    for (const [plan, order] of [[selected, [[1, 0, 440], [5, 1, 660], [9, 2, 880]]], [hookFirst, [[1, 2, 880], [5, 0, 440], [9, 1, 660]]]] as Array<[typeof selected, Array<[number, 0 | 1 | 2, number]>]>) {
+      const assets = await render(plan, claim, { text: 'Three complete source thoughts.', words }, new AbortController().signal);
+      assert.ok(assets[0]!.durationSeconds! >= 11.13 - 0.1 && assets[0]!.durationSeconds! <= 11.13 + 0.9);
+      for (const [time, channel, frequency] of order) {
+        const frame = join(directory, `frame-${plan.segments[0]!.startSeconds}-${time}.png`);
+        await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-ss', String(time), '-i', output, '-frames:v', '1', frame]);
+        const pixel = await sharp(frame).extract({ left: 360, top: 640, width: 1, height: 1 }).removeAlpha().raw().toBuffer();
+        assert.ok(pixel[channel]! > 100 && pixel.every((value, index) => index === channel || value < 30), `Wrong excerpt picture at ${time}s: ${pixel}`);
+        const audio = await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-ss', String(time), '-i', output, '-t', '0.5', '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1'], { encoding: 'buffer', maxBuffer: 64 * 1024 });
+        let crossings = 0;
+        let amplitude = 0;
+        for (let offset = 2; offset < audio.stdout.length; offset += 2) {
+          const current = audio.stdout.readInt16LE(offset);
+          const previous = audio.stdout.readInt16LE(offset - 2);
+          if (previous <= 0 && current > 0) crossings++;
+          amplitude += Math.abs(current);
+        }
+        assert.ok(Math.abs(crossings * 2 - frequency) < 10, `Wrong excerpt audio at ${time}s: ${crossings * 2}Hz`);
+        assert.ok(amplitude / (audio.stdout.length / 2) > 500, 'Excerpt audio must not be silent.');
       }
-      assert.ok(Math.abs(crossings * 2 - frequency) < 10, `Wrong excerpt audio at ${time}s: ${crossings * 2}Hz`);
-      assert.ok(amplitude / (audio.stdout.length / 2) > 500, 'Excerpt audio must not be silent.');
+      const probe = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-show_entries', 'stream=codec_type,duration', '-of', 'json', output]);
+      const streams = JSON.parse(probe.stdout).streams;
+      assert.ok(Math.abs(Number(streams[0].duration) - Number(streams[1].duration)) <= 0.1, 'Audio and video stay synced across crossfaded joins');
     }
-    const probe = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-show_entries', 'stream=codec_type,duration', '-of', 'json', output]);
-    const streams = JSON.parse(probe.stdout).streams;
-    assert.ok(Math.abs(Number(streams[0].duration) - Number(streams[1].duration)) <= 0.1, 'Audio and video stay synced across crossfaded joins');
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -513,6 +517,16 @@ test('waveform cut snapping places cuts in silence valleys while respecting neig
   );
   assert.equal(capped[0]!.startSeconds, 1);
   assert.equal(capped[0]!.endSeconds, 91);
+
+  // A hook-first clip: the opening line and the earlier piece after it are not source neighbours, so both keep their pads.
+  const hooked = await resolveCutSegments(
+    { status: 'ok', segments: [{ startSeconds: 20, endSeconds: 30 }, { startSeconds: 2, endSeconds: 12 }] },
+    { text: '', words: [{ text: 'Before.', start: 0, end: 1.8 }, { text: 'Inside.', start: 2, end: 12 }, { text: 'Gap.', start: 12.5, end: 13 }, { text: 'Hook.', start: 20, end: 30 }, { text: 'After.', start: 30.5, end: 31 }] },
+    40,
+    async () => samples,
+  );
+  assert.ok(hooked[0]!.endSeconds >= 30.09 && hooked[0]!.endSeconds <= 30.12);
+  assert.ok(hooked[1]!.startSeconds >= 1.8 && hooked[1]!.startSeconds < 2);
 
   assert.equal(parseLoudnormStats('no json'), null);
   assert.equal(parseLoudnormStats('{"input_i":"-inf","input_tp":"-inf","input_lra":"0","input_thresh":"-70","target_offset":"0"}'), null);

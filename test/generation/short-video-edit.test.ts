@@ -20,6 +20,8 @@ test('edit normalizes global ranges across segments with cuts and every kept wor
   const normalized = validateShortVideoEdit(input, transcript, segments, on);
   assert.deepEqual(normalized, input);
   assert.notEqual(normalized, input);
+  // A hook-first clip plays segments out of source order; its edit lists stay sorted by word index.
+  assert.deepEqual(validateShortVideoEdit(edit(), transcript, segments.toReversed(), on), input);
 });
 
 test('a punctuation-only keyword takes the longest visible word, and a phrase without one is rejected', () => {

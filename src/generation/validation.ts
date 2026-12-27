@@ -136,8 +136,7 @@ function checkShortVideo(value: unknown, transcript: Transcript, actualDurationS
   if (segments.length < 1 || segments.length > maxSegments) throw invalid('The clip selection does not match the accepted editing choice.', { reason: 'item_count', field: 'segments', actual: segments.length, limit: maxSegments });
   if (!Number.isFinite(actualDurationSeconds) || actualDurationSeconds <= 0) throw invalid('The clip selection is invalid.', { reason: 'invalid_source_duration', field: 'sourceDuration' });
   if (checkTranscript) transcript = validateTranscript(transcript, actualDurationSeconds);
-  let previousEnd = -1;
-  let previousWord = -1;
+  let previousEnd = -1, previousWord = -1, openingStart = 0, openingWord = 0, hookStart = Infinity, hookWord = Infinity;
   const selectedSegments = segments.map((value, index) => {
     if (!isRecord(value)) throw invalid('The clip selection is invalid.', { reason: 'invalid_shape', field: 'segment', index });
     const { startSeconds, endSeconds } = value;
@@ -146,11 +145,14 @@ function checkShortVideo(value: unknown, transcript: Transcript, actualDurationS
     const end = endSeconds as number;
     const window = controls?.sourceWindow;
     if (window && (start < window.startSeconds || end > window.endSeconds)) throw invalid('The selected clip must stay inside the source window.', { reason: 'invalid_timestamps', field: 'segment', index }, 'source_window_conflict');
-    if (start < previousEnd) throw invalid('The clip ranges must be within the source and in their original order.', { reason: 'out_of_order', field: 'segment', index });
+    // One later peak line may open the clip as its hook; the rest then plays in order and ends before the hook starts.
+    if (index === 1 && end <= openingStart) [hookStart, hookWord, previousEnd, previousWord] = [openingStart, openingWord, -1, -1];
+    if (start < previousEnd || end > hookStart) throw invalid('The clip ranges must be within the source and in their original order.', { reason: 'out_of_order', field: 'segment', index });
     const first = transcript.words.findIndex((word, wordIndex) => wordIndex > previousWord && word.start === start);
     if (first < 0) throw invalid('The clip must start at an original word boundary.', { reason: 'word_boundary', field: 'startSeconds', index, actual: start });
     const last = transcript.words.findLastIndex((word, wordIndex) => wordIndex >= first && word.end === end);
     if (last < first) throw invalid('The clip must end at an original word boundary.', { reason: 'word_boundary', field: 'endSeconds', index, actual: end });
+    if (last >= hookWord) throw invalid('The clip ranges must be within the source and in their original order.', { reason: 'out_of_order', field: 'segment', index });
     // Reject ambiguous cuts: expanding them can add an orphan opening or unfinished clause.
     // Even an exact word timestamp can intersect another word outside this slice.
     for (const [field, boundary] of [['startSeconds', start], ['endSeconds', end]] as const) {
@@ -162,6 +164,7 @@ function checkShortVideo(value: unknown, transcript: Transcript, actualDurationS
     if (selected.some((word, wordIndex) => !Number.isFinite(word.start) || !Number.isFinite(word.end) || word.start < start || word.end > end || word.end < word.start || (wordIndex > 0 && word.start < selected[wordIndex - 1]!.start))) throw invalid('The selected transcript timing is invalid.', { reason: 'invalid_timestamps', field: 'wordTiming', index });
     previousEnd = end;
     previousWord = last;
+    if (index === 0) [openingStart, openingWord] = [start, first];
     return { startSeconds: start, endSeconds: end };
   });
   const content = { status: 'ok' as const, segments: selectedSegments, ...(Object.hasOwn(plan, 'edit') ? { edit: validateShortVideoEdit(plan.edit, transcript, selectedSegments, shortVideoSettings(controls)) } : {}) };
@@ -173,7 +176,9 @@ function checkShortVideo(value: unknown, transcript: Transcript, actualDurationS
 // Use the same inclusive source slices as selection validation, including global indices.
 export function shortVideoWordRanges(transcript: Transcript, segments: ShortVideoSegment[]): Array<[number, number]> {
   let previousWord = -1;
-  return segments.map(segment => {
+  return segments.map((segment, position) => {
+    // A hook-first clip: the pieces after the opening line restart from earlier in the source.
+    if (position === 1 && segment.endSeconds <= segments[0]!.startSeconds) previousWord = -1;
     const first = transcript.words.findIndex((word, index) => index > previousWord && word.start === segment.startSeconds);
     const last = transcript.words.findLastIndex((word, index) => index >= first && word.end === segment.endSeconds);
     previousWord = last;

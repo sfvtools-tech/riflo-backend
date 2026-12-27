@@ -23,7 +23,7 @@ Do not:
 - Pick callbacks, inside jokes, sponsor, crew or housekeeping talk, moments that depend on what is shown ("look at this"), long setup for a small payoff, or lines that mislead out of context (a hypothetical that sounds like a result, a joke that sounds sincere).
 - Stretch or pad an excerpt to fit a shape or a duration.
 
-Prefer stretches where the speaker is on camera (offCameraSeconds, when given, marks where they are not); screens and inserts crop badly to portrait. In continuous mode the clip is one excerpt. Otherwise fewer and longer excerpts read better: join only to drop a tangent, interruption, restart or repeat, or to reach the line that answers what the first excerpt raised. [code: count, order, duration, word-safe boundaries]
+Prefer stretches where the speaker is on camera (offCameraSeconds, when given, marks where they are not); screens and inserts crop badly to portrait. In continuous mode the clip is one excerpt. Otherwise fewer and longer excerpts read better: join only to drop a tangent, interruption, restart or repeat, or to reach the line that answers what the first excerpt raised. One later peak line may open as the hook; end before it would recur. [code: count, order, duration, word-safe boundaries]
 
 ## Editing the clip
 

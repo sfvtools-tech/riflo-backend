@@ -92,7 +92,7 @@ export function shortClockWords(words: Transcript['words'], segments: VideoTimel
     const shift = segment.startFrame / fps - segment.sourceStartSeconds;
     const end = Math.min(word.end, segment.sourceStartSeconds + (segment.endFrame - segment.startFrame) / fps);
     return [{ text: word.text, start: word.start + shift, end: end + shift }];
-  });
+  }).sort((a, b) => a.start - b.start);
 }
 
 /** Maps a source-frame face (fractions of the source) into the 1080x1920 output piece: base crop, punch crop, then scale-and-pad. */
@@ -290,9 +290,10 @@ export async function resolveCutSegments(
 
   for (let index = 0; index < plan.segments.length; index++) {
     const segment = plan.segments[index]!;
-    const previousSegment = index > 0 ? plan.segments[index - 1]! : undefined;
-    const nextSegment = index + 1 < plan.segments.length ? plan.segments[index + 1]! : undefined;
-    const previousRenderEnd = index > 0 ? resolved[index - 1]!.endSeconds : windowMin;
+    // A hook-first clip's opening line is later in the source than the piece after it, so the two are not source neighbours.
+    const previousSegment = index > 0 && plan.segments[index - 1]!.startSeconds <= segment.startSeconds ? plan.segments[index - 1]! : undefined;
+    const nextSegment = index + 1 < plan.segments.length && plan.segments[index + 1]!.startSeconds >= segment.startSeconds ? plan.segments[index + 1]! : undefined;
+    const previousRenderEnd = previousSegment ? resolved[index - 1]!.endSeconds : windowMin;
 
     let prevWordEnd = windowMin;
     let nextWordStart = windowMax;
@@ -521,7 +522,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
       // Include the possible J/L handles before deciding which joins may move.
       const handle = Math.round(shortVideoLimits.jlCutSeconds * fps) / fps;
       const shotSegments = renderSegments.map(s => ({ startSeconds: Math.max(window?.startSeconds ?? 0, s.startSeconds - handle),
-        endSeconds: Math.min(actualDurationSeconds, window?.endSeconds ?? actualDurationSeconds, s.startSeconds + segmentFrameCount(s) / fps + handle) })).reduce<RenderSegment[]>((merged, segment) => {
+        endSeconds: Math.min(actualDurationSeconds, window?.endSeconds ?? actualDurationSeconds, s.startSeconds + segmentFrameCount(s) / fps + handle) })).sort((a, b) => a.startSeconds - b.startSeconds).reduce<RenderSegment[]>((merged, segment) => {
           const previous = merged.at(-1);
           if (previous && segment.startSeconds <= previous.endSeconds) previous.endSeconds = Math.max(previous.endSeconds, segment.endSeconds);
           else merged.push(segment);
@@ -589,7 +590,16 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
       const bases = videoFrames.map((_, index) => videoFrames.slice(0, index).reduce((sum, count) => sum + count, 0));
       const totalFrames = videoFrames.reduce((sum, count) => sum + count, 0);
       // The short's frame edge at a source time (a time in a cut gap maps to the next piece's first frame).
-      const at = (t: number) => renderSegments.reduce((sum, segment, index) => sum + Math.min(videoFrames[index]!, Math.max(0, Math.ceil((t - segment.startSeconds) * fps - 1e-9) - offsets[index]!)), 0);
+      // A hook-first clip plays its later opening pieces before the rest, so a time maps within its own group;
+      // at the hook's start an end edge belongs to the rest.
+      const rest = renderSegments.findIndex((segment, index) => index > 0 && segment.startSeconds < renderSegments[index - 1]!.startSeconds);
+      const at = (t: number, end = false) => {
+        const hook = rest > 0 && (end ? t > original.segments[0]!.startSeconds : t >= original.segments[0]!.startSeconds);
+        const [from, to] = rest < 0 ? [0, renderSegments.length] : hook ? [0, rest] : [rest, renderSegments.length];
+        let frame = bases[from]!;
+        for (let index = from; index < to; index++) frame += Math.min(videoFrames[index]!, Math.max(0, Math.ceil((t - renderSegments[index]!.startSeconds) * fps - 1e-9) - offsets[index]!));
+        return frame;
+      };
       const onClock = <T>(values: Map<NonNullable<typeof shots>[number], T | null | undefined>) => renderSegments.flatMap((segment, index) => [...values].flatMap(([shot, value]) => {
         const frame = (t: number) => Math.min(videoFrames[index]!, Math.max(0, Math.round((t - segment.startSeconds) * fps) - offsets[index]!));
         return value && frame(shot.end) > frame(shot.start) ? [{ startFrame: bases[index]! + frame(shot.start), endFrame: bases[index]! + frame(shot.end), value, shot }] : [];
@@ -598,10 +608,10 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
       const pages = captions ? captionPages(captions.cues, fps) : undefined;
       let splits: Array<{ startFrame: number; endFrame: number }> = [], wides: typeof splits = [];
       if (paired.length || closeUps.length) {
-        const wordEdges = new Set(transcript.words.flatMap(w => [at(w.start), at(w.end)]));
+        const wordEdges = new Set(transcript.words.flatMap(w => [at(w.start), at(w.end, true)]));
         // With captions, layouts switch only where a caption page does, so a page never moves mid-way.
         const edges = pages ? pages.flatMap(p => [Math.round(p.from * fps), Math.round(p.to * fps)]).filter(f => [f - 1, f, f + 1].some(e => wordEdges.has(e))) : [...wordEdges];
-        const marks = (layout: string) => (plan.edit?.layouts ?? []).filter(item => item.layout === layout).map(({ from, to }) => [at(transcript.words[from]!.start), at(transcript.words[to]!.end)] as [number, number]);
+        const marks = (layout: string) => (plan.edit?.layouts ?? []).filter(item => item.layout === layout).map(({ from, to }) => [at(transcript.words[from]!.start), at(transcript.words[to]!.end, true)] as [number, number]);
         splits = splitStretches(paired, edges, marks('single'), totalFrames, 2 * fps);
         // A split wins over a wide mark.
         wides = wideStretches(marks('wide'), closeUps, splits, edges, totalFrames, 2 * fps);
