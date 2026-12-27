@@ -1,13 +1,15 @@
 # Illustration craft: drawings that look finished
 
-Read before drawing an illustration, diagram or full-frame panel. finish.md covers strokes over footage, shadow direction and depth cues; this covers building the drawing.
+Read before drawing an illustration, diagram or full-frame panel. Strokes over footage, shadow direction and depth cues are in finish.md.
 
 ## Build an object in layers
 
-1. **Silhouette first.** Draw the object as one flat filled shape and judge it alone. If that shape at a quarter size is not this object rather than its neighbour, no detail will save it. Ask what else it reads as at that size: a mirror-symmetric outline often reads as a sign or a ball, so let one side differ. Find the feature that makes it this thing (a part its neighbour lacks) and push it to about 1.2-1.5x its true proportion.
+Steps 2-4 are for a shaded style; a flat one skips them.
+
+1. **Silhouette first.** Draw the object as one flat filled shape, built from circles, rectangles and triangles at standard angles with as little detail as the idea needs, and judge it alone: if at a quarter size it is not this object rather than its neighbour, no detail will save it. Ask what else it reads as at that size: a mirror-symmetric outline often reads as a sign or a ball, so let one side differ. Find the feature that makes it this thing (a part its neighbour lacks) and push it to about 1.2-1.5x its true proportion.
 2. **A view with volume.** A dead-front view shows one face and reads as a sign. A slight top or three-quarter view shows two faces, so the object has a side to shade.
 3. **Two or three tonal planes.** Planes follow the faces the view shows (top, front, side); a flat front view split down its middle is a seam, not a plane. A shape with no second face stays one fill and gets its weight from silhouette and shadow. One light direction for the whole short, taken from the footage. Split the form into a lit plane, a shade plane and at most one middle: flat shapes with hard edges, clipped to the silhouette, never gradients (they band and read as rendered). The lit plane is a mix toward ink (`color-mix(in oklab, var(--brand-surface) 70%, var(--brand-ink))`); the shade is neutral black at partial opacity over the base fill. Keep the steps far enough apart to separate in greyscale.
-4. **One highlight.** A single sliver of ink on the lit edge: a rim, a glint on glass. Several read as shine.
+4. **One highlight.** A single sliver of ink on the lit edge (a rim, a glint on glass). Several read as shine.
 5. **One contact shadow.** A tight, flat ellipse of neutral black at partial opacity where the object meets its ground, a little wider than the contact. It makes the object sit instead of float.
 6. **Detail last, cut in.** Inner detail is a darker or lighter plane or a hole in the shape, not a line laid on top. Moving parts (a hand, a lid, a pan) are their own elements so they turn about their real joint.
 
@@ -41,7 +43,7 @@ Read before drawing an illustration, diagram or full-frame panel. finish.md cove
 
 ## One language across the short
 
-Before the first drawing, write the short's style in one line: light direction, outlines and weights, corner, number of tones, shadow, level of detail, where labels sit. Put the values in :root custom properties (`--stroke`, `--radius`, `--shade`) and draw everything from them. A named interface object (a toggle, a timer) is drawn in that language, not as flat app UI.
+Before the first drawing, write the short's style in one line: flat or shaded (kept for every drawing), light direction, outlines and weights, corner, number of tones, shadow, level of detail, where labels sit. Put the values in :root custom properties (`--stroke`, `--radius`, `--shade`) and draw everything from them. A named interface object (a toggle, a timer) is drawn in that language, not as flat app UI.
 
 ## Building it in on the words
 
@@ -49,7 +51,6 @@ A drawing enters the way it was built: silhouette first, then planes, then the t
 
 ## What reads as junior
 
-- One flat fill with no planes, highlight or shadow: a cut-out.
 - Concentric outlines standing in for a solid form or for layers.
 - Empty rounded boxes holding a place for something.
 - A generic shape plus surface marks standing in for the named object.

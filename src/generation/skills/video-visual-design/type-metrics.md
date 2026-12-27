@@ -1,8 +1,6 @@
 # Type metrics: placing text exactly
 
-Each font in the request comes with metrics as fractions of the font size: capHeight, xHeight, ascender, descender (positive, below the baseline) and averageWidth (the mean advance of a-z). Layout measurement in script is not available, so every position is computed from these, or from the glyph figures below, before the first look.
-
-Contents: line geometry; trimming the box to the glyphs; the ink band; marks on the glyphs; side bearings and italic overhang; width.
+Each font in the request comes with metrics as fractions of the font size: capHeight, xHeight, ascender, descender (positive, below the baseline) and averageWidth (the mean advance of a-z). Layout measurement in script is not available, so compute every position from these, or from the glyph figures below, before the first look.
 
 ## Line geometry
 
@@ -14,13 +12,13 @@ For font size S and an explicit line-height L, both in px, Chrome lays out one l
 - Cap top = baseline - capHeight x S. x-height top = baseline - xHeight x S.
 - Descender line = baseline + descender x S.
 
-Worked through for S = 240, L = 240 with capHeight 0.70, ascender 1.00, descender 0.20: content area 288, half-leading -24, baseline at top + 216, cap top at top + 48. So an all-caps line has 48 px of empty line box above the caps and 24 px below the baseline. Spacing set between line boxes adds that 72 px of air nobody asked for, more above than below.
+Worked through for S = 240, L = 240 with capHeight 0.70, ascender 1.00, descender 0.20: content area 288, half-leading -24, baseline at top + 216, cap top at top + 48. So an all-caps line has 48 px of empty line box above the caps and 24 px below the baseline. Spacing set between line boxes adds those 72 px of unwanted air, more above than below.
 
 Use the visible extents for every vertical decision: the gap between two lines of different sizes, padding inside a shape, the distance to the caption box or the face. The guide's 8 px steps apply to those visible gaps; the box offsets that produce them can be any whole px.
 
 ## Trimming the box to the glyphs
 
-The renderer's Chrome supports `text-box: trim-both cap alphabetic`. On a block of text it cuts the first line's box down to the cap top and the last line's box up to the baseline, so the element's box is exactly the visible cap band (checked: Barlow Condensed at 200 px gives a 140 px box, 0.70 x 200). After that, padding, flex gaps and margins are measured to the glyphs with no arithmetic. Use `ex` instead of `cap` for lowercase without ascenders.
+The renderer's Chrome supports `text-box: trim-both cap alphabetic`. On a block of text it cuts the first line's box down to the cap top and the last line's box up to the baseline, so the element's box is exactly the visible cap band (checked: Barlow Condensed at 200 px gives a 140 px box, 0.70 x 200). Padding, flex gaps and margins are then measured to the glyphs with no arithmetic. Use `ex` instead of `cap` for lowercase without ascenders.
 
 - Only the outer edges are trimmed. Lines inside a multi-line block are still spaced by line-height, so a stack built as one element per line, each trimmed, gives you direct control of every gap.
 - Descenders and accents still draw outside the trimmed box. They are not clipped unless something has `overflow: hidden`, but nothing reserves space for them either: a gap below a line with descenders is measured from the baseline, so leave room for the descender figure below.
@@ -28,7 +26,7 @@ The renderer's Chrome supports `text-box: trim-both cap alphabetic`. On a block 
 
 ## The ink band
 
-The ascender metric is not where the letters reach. It is a spacing value, and it sits far above the tallest lowercase. Measured from the bundled fonts, as fractions of S:
+The ascender metric is a spacing value, far above the tallest lowercase, not where the letters reach. Measured from the bundled fonts, as fractions of S:
 
 | Face | Cap top | Tall lowercase (b d f h k l t) | Round overshoot | Accented capital (E acute) | Descender ink (g j p q y) |
 | --- | --- | --- | --- | --- | --- |
@@ -48,7 +46,7 @@ The ascender metric is not where the letters reach. It is a spacing value, and i
 
 ## Side bearings and italic overhang
 
-Every glyph has empty space at its sides, and it differs by letter. At display size that becomes visible:
+Every glyph has empty space at its sides, different per letter, and visible at display size:
 
 - Noto Sans Bold: H, I, M, N start 0.09 S in from the box edge; A, V, W, Y start at 0. Two left-aligned lines at 300 px, one starting with H and one with A, show visible ink edges 27 px apart. Barlow Condensed is tighter (H 0.044, A 0.011), so the same pair differs by about 10 px at 300 px.
 - Fix it by shifting the line, not the block: move the line whose first letter has the larger bearing left by the difference times S, so the ink edges align. A small supporting line under a large one needs the large line's bearing taken off too, or the large line looks indented.

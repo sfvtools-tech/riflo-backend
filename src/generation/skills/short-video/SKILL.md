@@ -13,13 +13,13 @@ Read the whole transcript before choosing; the best bit is often late, so never 
 
 - Opens on its point: the first sentence could be the video's title. A claim, figure, question or outcome a stranger gets at once.
 - One bit: you can say what it is about in one sentence. Loosely related remarks are a montage.
-- Moves: a setup, a turn, a payoff. A strong opener followed by restatement is weak.
+- Moves: the opener raises a question or tension, the bit turns, and the payoff answers what the opener promised. A strong opener followed by restatement is weak.
 - Worth a stranger's time: they laugh, learn something they did not expect, or want to send it to someone. Candid, specific and at stake beats polished and generic.
 - Fair: it carries the qualification that keeps it true and represents what the video is about, because it stands for the speaker in front of strangers.
 
 Do not:
 - Start on a greeting, agenda, recap, "so" or an unexplained "it", "this", "they" or "number one". If the best line leans on earlier context, start where that context is set up. Start on someone else's question only when the answer cannot stand without it.
-- End before the answer, or after the payoff on wind-down, recap, handoff or the next topic. The last thing heard is the strongest line.
+- End before the answer, or after the payoff on wind-down, recap, handoff, a plug or the next topic. The last thing heard is the strongest line.
 - Pick callbacks, inside jokes, sponsor, crew or housekeeping talk, moments that depend on what is shown ("look at this"), long setup for a small payoff, or lines that mislead out of context (a hypothetical that sounds like a result, a joke that sounds sincere).
 - Stretch or pad an excerpt to fit a shape or a duration.
 
