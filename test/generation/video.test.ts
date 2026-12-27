@@ -281,13 +281,13 @@ test('rare hard-cut punch-ins preserve every video frame and stay within one fra
       onTimeline: (timeline) => { events = timeline.visualEvents; },
       storage: { uploadFile: async (_path, local) => { await writeFile(output, await readFile(local)); }, remove: async () => {} },
     });
-    // Back-to-back words keep one segment; three punches are requested; only two survive spacing.
+    // Back-to-back words keep one segment; three punches are requested and all three land.
     const words = Array.from({ length: 6 }, (_, i) => ({ text: `Word${i}.`, start: i * 2, end: i * 2 + 2 }));
     await render({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }],
       edit: { cuts: [], phrases: [], punchIns: [1, 3, 5].map(i => ({ from: i, to: i })) } },
       { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 50_000_000 }, uid: 'alice', id: 'punch', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1, batch: { controls: { formats: { short_videos: { captions: false } } } } } as GenerationClaim,
       { text: words.map(word => word.text).join(' '), words, shots: [{ start: 0, end: 6, face: { cx: 0.45, cy: 0.4, width: 0.3, height: 0.2 } }, { start: 6, end: 8, face: null }, { start: 8, end: 12, face: { cx: 0.55, cy: 0.4, width: 0.3, height: 0.2 } }] }, new AbortController().signal);
-    assert.equal(events.filter(event => event.type === 'zoom_in').length, 2, 'Exactly two punch-ins must actually render.');
+    assert.equal(events.filter(event => event.type === 'zoom_in').length, 3, 'All three punch-ins must actually render.');
     const { stdout } = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-show_entries', 'stream=codec_type,duration,nb_frames', '-of', 'json', output]);
     const { streams } = JSON.parse(stdout) as { streams: Array<{ codec_type: string; duration: string; nb_frames: string }> };
     const video = streams.find(stream => stream.codec_type === 'video')!;
@@ -356,7 +356,7 @@ test('the expand plays only after a normal frame and before one: never at the cl
   const { punchSchedule } = await import('../../src/generation/effects.js');
   const words = Array.from({ length: 14 }, (_, i) => ({ text: `Word${i}.`, start: i, end: i + 1 }));
   const transcript = { text: '', words, shots: [{ start: 0, end: 14, face: { cx: 0.5, cy: 0.4, width: 0.08, height: 0.15 } }] };
-  const punched = (guards: Array<{ startFrame: number; endFrame: number }>) => punchSchedule({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 14 }], edit: { cuts: [], phrases: [], punchIns: [{ from: 2, to: 3 }] } }, transcript, [{ startSeconds: 0, endSeconds: 14 }], [0, 0], { width: 1920, height: 1080 }, guards)[0]!.map(p => p.endFrame);
+  const punched = (guards: Array<{ startFrame: number; endFrame: number }>) => punchSchedule({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 14 }], edit: { cuts: [], phrases: [], punchIns: [{ from: 2, to: 3 }] } }, transcript, [{ startSeconds: 0, endSeconds: 14 }], [0, 0], { width: 3840, height: 2160 }, guards)[0]!.map(p => p.endFrame);
   assert.deepEqual([punched(pieces([[120, 300]])), punched(punchClear(pieces([[120, 300]]), wideTransitions(pieces([[120, 300]]), [], 420)))], [[120], [110]], 'a punch ends a transition before the morph');
 });
 

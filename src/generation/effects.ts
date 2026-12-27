@@ -9,19 +9,19 @@ function punchLevel(source: SourceFraming, face?: NonNullable<Transcript['shots'
   const framing = faceCrop(source.width, source.height, { ...(face ?? source.face ?? { cx: 0.5, cy: 0.4, width: 0, height: 0 }), found: true });
   // ponytail: calibration-knob: 0.45 face/crop width avoids cheek clipping (was 0.6 on pico boxes, which are 1.33x wider than YuNet's); tune with portrait samples.
   if (face && face.width * source.width / framing.width > 0.45) return 0;
-  // ponytail: calibration-knob: at most 2x total upscale, so 1080p landscape (1.78x base crop) punches about 1.12x;
-  // under 1.1x extra the punch is not visible, so 720p landscape gets none.
+  // ponytail: calibration-knob: at most 1.5x total upscale, so 1080p landscape (1.78x base crop) and 720p portrait get none;
+  // under 1.1x extra the punch is not visible.
   // On a wide source a punched face never fills more than 40% of the frame height.
-  const level = Math.min(shortVideoLimits.punchInScale, 2 / Math.max(1080 / framing.width, 1920 / framing.height), face && isWide(source.width, source.height) ? 0.4 / face.height : Infinity);
+  const level = Math.min(shortVideoLimits.punchInScale, 1.5 / Math.max(1080 / framing.width, 1920 / framing.height), face && isWide(source.width, source.height) ? 0.4 / face.height : Infinity);
   return level >= 1.1 ? level : 0;
 }
 export function punchSchedule(plan: ShortVideoContent, transcript: Transcript, segments: RenderSegment[], offsets: number[], crop: SourceFraming, splits: Array<{ startFrame: number; endFrame: number }> = []): Punch[][] {
-  let base = 0, lastEnd = -Infinity, count = 0;
+  let base = 0;
   return segments.map((segment, index) => {
     const frames = segmentFrameCount(segment) + offsets[index + 1]! - offsets[index]!, punches: Punch[] = [];
     for (const punch of plan.edit?.punchIns ?? []) {
       const word = transcript.words[punch.from]!, end = transcript.words[punch.to]!;
-      if (count >= 2 || word.start < segment.startSeconds || end.end > segment.endSeconds) continue;
+      if (word.start < segment.startSeconds || end.end > segment.endSeconds) continue;
       const shot = transcript.shots?.find(s => s.face && word.start >= s.start && end.end <= s.end);
       if (!shot) continue;
       const level = punchLevel(crop, shot.face);
@@ -31,8 +31,6 @@ export function punchSchedule(plan: ShortVideoContent, transcript: Transcript, s
       while (last < transcript.words.length - 1 && !/[.?!。！？]["'”’」』]*$/.test(transcript.words[last]!.text)) last++;
       const start = Math.max(segment.startSeconds, word.start);
       const sentenceEnd = transcript.words[last]!.end;
-      // ponytail: calibration-knob: 9s max hold, unsourced; pro holds measured 2–6.5s.
-      if (sentenceEnd - word.start > 9) continue;
       const shotEnd = Math.round((shot.end - segment.startSeconds) * fps) - offsets[index]!;
       const startFrame = Math.max(0, Math.ceil((start - segment.startSeconds) * fps - 1e-9) - offsets[index]!);
       let endFrame = Math.min(frames, shotEnd, Math.ceil((sentenceEnd - segment.startSeconds) * fps - 1e-9) - offsets[index]!);
@@ -43,9 +41,11 @@ export function punchSchedule(plan: ShortVideoContent, transcript: Transcript, s
       const next = splits.find(s => s.endFrame > global);
       if (next && next.startFrame <= global) continue;
       if (next && next.startFrame - base < endFrame) { if (next.startFrame - global < fps) continue; endFrame = next.startFrame - base; }
-      // ponytail: calibration-knob: no punch in the first 0.6s, 6s apart; unsourced restraint, not research.
-      if (global < 0.6 * fps || endFrame <= startFrame || global - lastEnd < 6 * fps) continue;
-      punches.push({ startFrame, endFrame, level }); count++; lastEnd = base + endFrame;
+      if (endFrame <= startFrame) continue;
+      // A move holds to its sentence end, so the next one cuts it short; one left with nothing is dropped.
+      const previous = punches.at(-1);
+      if (previous && previous.endFrame > startFrame) { previous.endFrame = startFrame; if (previous.endFrame <= previous.startFrame) punches.pop(); }
+      punches.push({ startFrame, endFrame, level });
     }
     base += frames; return punches;
   });

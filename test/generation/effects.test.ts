@@ -14,24 +14,28 @@ test('face crop always fills portrait, clamps both edges, leaves vertical source
   assert.equal(right.x + right.width, 1920);
   assert.deepEqual(faceCrop(1080, 1920, { ...fallbackFace, found: true }), { width: 1080, height: 1920, x: 0, y: 0 });
 });
-test('punches are static, at most two, spaced six seconds and resolution capped', () => {
+test('punches are static, not counted or spaced, and capped at 1.5x total upscale', () => {
   const punches = punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 1440, height: 2560 })[0]!;
-  assert.equal(punches.length, 2);
-  assert.equal(punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 1080, height: 1920 })[0]!.length, 2);
-  assert.deepEqual(punches[0], { startFrame: 120, endFrame: 237, level: 1.20 });
-  assert.ok(punches[1]!.startFrame - punches[0]!.endFrame >= 180);
+  assert.equal(punches.length, 20, 'every requested punch lands, the first one at frame 0');
+  assert.equal(punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 1080, height: 1920 })[0]!.length, 20);
+  assert.deepEqual(punches.slice(0, 2), [{ startFrame: 0, endFrame: 117, level: 1.20 }, { startFrame: 120, endFrame: 237, level: 1.20 }]);
   const wide = { ...transcript, shots: [{ start: 0, end: 80, face: { ...face, width: 0.1 } }] };
-  const landscape = punchSchedule(plan, wide, plan.segments, [0, 0], { width: 1920, height: 1080 })[0]!;
-  assert.equal(landscape.length, 2, '1080p landscape punches on top of its upscaled portrait crop');
-  assert.ok(landscape[0]!.level > 1.1 && landscape[0]!.level < 1.15);
-  assert.equal(punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 720, height: 1280 })[0]![0]!.level, 1.20);
-  assert.deepEqual(punchSchedule(plan, wide, plan.segments, [0, 0], { width: 1280, height: 720 }), [[]]);
+  assert.deepEqual(punchSchedule(plan, wide, plan.segments, [0, 0], { width: 1920, height: 1080 }), [[]], '1080p landscape is already 1.78x up in its portrait crop');
+  assert.deepEqual(punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 720, height: 1280 }), [[]], '720p portrait is already 1.5x up');
+  assert.ok(Math.abs(punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 810, height: 1440 })[0]![0]!.level - 1.125) < 1e-9, '1.5x total over a 1.33x base');
 });
-test('a split wins over a punch-in without using up its count or spacing; a punch left under 1 s by a split is dropped', () => {
+test('close punches all land; one holding past the next is cut short there', () => {
+  const words = Array.from({ length: 8 }, (_, i) => ({ text: i === 3 ? 'end.' : 'word', start: i, end: i + 1 }));
+  const at = (punchIns: Array<{ from: number; to: number }>) => punchSchedule({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 8 }], edit: { cuts: [], phrases: [], punchIns } },
+    { text: '', words, shots: [{ start: 0, end: 8, face }] }, [{ startSeconds: 0, endSeconds: 8 }], [0, 0], { width: 1440, height: 2560 })[0]!.map(p => [p.startFrame, p.endFrame]);
+  assert.deepEqual(at([{ from: 0, to: 0 }, { from: 1, to: 1 }, { from: 2, to: 2 }]), [[0, 30], [30, 60], [60, 120]]);
+  assert.deepEqual(at([{ from: 0, to: 0 }]), [[0, 120]]);
+});
+test('a split wins over a punch-in; a punch left under 1 s by a split is dropped', () => {
   const portrait = { width: 1440, height: 2560 }, run = (splits: Array<{ startFrame: number; endFrame: number }>) => punchSchedule(plan, transcript, plan.segments, [0, 0], portrait, splits)[0]!;
-  assert.deepEqual(run([{ startFrame: 0, endFrame: 300 }]).map(p => p.startFrame), [360, 720], 'punches in the split are skipped, two still land after it');
-  assert.deepEqual(run([{ startFrame: 200, endFrame: 260 }])[0], { startFrame: 120, endFrame: 200, level: 1.20 }, 'a punch running into a split ends where it starts');
-  assert.equal(run([{ startFrame: 140, endFrame: 200 }])[0]!.startFrame, 240, 'a punch left with 20 frames is dropped');
+  assert.deepEqual(run([{ startFrame: 0, endFrame: 300 }]).map(p => p.startFrame).slice(0, 2), [360, 480], 'punches in the split are skipped, the rest still land after it');
+  assert.deepEqual(run([{ startFrame: 200, endFrame: 260 }])[1], { startFrame: 120, endFrame: 200, level: 1.20 }, 'a punch running into a split ends where it starts');
+  assert.equal(run([{ startFrame: 140, endFrame: 200 }])[1]!.startFrame, 240, 'a punch left with 20 frames is dropped');
 });
 test('sentence timing and shot visibility override requested punches', () => {
   const words = Array.from({ length: 12 }, (_, i) => ({ text: i % 3 === 2 ? 'end.' : 'word', start: i, end: i + 1 }));
@@ -44,7 +48,7 @@ test('sentence timing and shot visibility override requested punches', () => {
   assert.deepEqual(punchSchedule(selection, { text: '', words }, selection.segments, [0, 0], { width: 3840, height: 2160 }), [[]]);
   assert.deepEqual(run([{ start: 0, end: 5.5, face }, { start: 5.5, end: 12, face }]), [{ startFrame: 120, endFrame: 165, level: 1.20 }], 'A punch never holds into the next shot');
   words[2]!.text = 'end.'; words[5]!.text = 'word'; words[8]!.text = 'word'; words[11]!.end = 14;
-  assert.deepEqual(run([{ start: 0, end: 14, face }]), [], 'Sentences longer than nine seconds never end a punch mid-sentence');
+  assert.deepEqual(run([{ start: 0, end: 14, face }]), [{ startFrame: 120, endFrame: 360, level: 1.20 }], 'A long sentence holds to the clip end');
 });
 test('pinned YuNet model finds the fixture face and nothing on a blank frame', async () => {
   const { readFile } = await import('node:fs/promises');
@@ -182,7 +186,7 @@ test('split pairs need both crops to frame and neither panel to hold part of the
 });
 test('face tightness uses face width relative to the portrait crop, not the source', () => {
   const run = (width: number) => punchSchedule(plan, { ...transcript, shots: [{ start: 0, end: 80, face: { cx: 0.5, cy: 0.4, width, height: 0.2 } }] }, plan.segments, [0, 0], { width: 3840, height: 2160 })[0]!;
-  assert.equal(run(0.14).length, 2);
+  assert.equal(run(0.14).length, 20);
   assert.deepEqual(run(0.15), []);
 });
 test('visual ranges retain adjacent speaker shot boundaries', async () => {
