@@ -112,6 +112,20 @@ test('stills and render refuse a page that fails its checks before anything runs
   await assert.rejects(renderer.render(remote, input(), '/unused/out.mp4'), /fails its checks: remote URL/);
 });
 
+test('a still at the very end works when the video stream ends before the audio', { skip: !shell, timeout: 120_000 }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'elements-render-'));
+  try {
+    const short = join(directory, 'short.mp4');
+    // 1.9 s of video under 2 s of audio, as an encoded short can end up.
+    execFileSync(ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=gray:s=1080x1920:r=30:d=1.9', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', short]);
+    const [still] = await renderer.stills(composition('overlay'), input(directory, short), [1.99]);
+    const { width, height } = await sharp(still!).metadata();
+    assert.deepEqual([width, height], [540, 960]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('stills and final render for both modes', { skip: !shell, timeout: 300_000 }, async () => {
   const directory = mkdtempSync(join(tmpdir(), 'elements-render-'));
   try {
