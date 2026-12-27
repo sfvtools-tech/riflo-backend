@@ -2,7 +2,7 @@ import { generationBatchLimits } from '../../src/access/policy.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseSelection } from '../../src/generation/service.js';
-import { validatePost, validateShortPost, validateTranscript, validateLongForm, validateCarousel, validateShortVideo, tightenShortVideoPlan, validateShortVideoEdit } from '../../src/generation/validation.js';
+import { validatePost, validateShortPost, validateTranscript, validateLongForm, validateCarousel, validateShortVideo, tightenShortVideoPlan, validateShortVideoEdit, shortVideoWordRanges } from '../../src/generation/validation.js';
 import { safeValidationIssue } from '../../src/generation/diagnostics.js';
 import { readGenerationConfig } from '../../src/generation/config.js';
 
@@ -145,6 +145,10 @@ test('one later peak line may open the clip, and the rest ends before it', () =>
     [[[0, 6], [20, 26], [10, 16]], 2], // out of order after the opening
   ] as Array<[Array<[number, number]>, number]>) assert.throws(() => run(...ranges), (error: any) => error.validation?.reason === 'out_of_order' && error.validation.index === index);
   assert.deepEqual(tightenShortVideoPlan({ ...hooked.content, edit: { cuts: [{ from: 42, to: 42, reason: 'filler' }], phrases: [], punchIns: [] } }, transcript).segments.map(segment => segment.startSeconds), [40, 43, 0, 20]);
+  // A zero-length word at the join belongs to the hook, so the rest still ends before it.
+  const comma = { ...transcript, words: transcript.words.toSpliced(20, 0, { text: ',', start: 20, end: 20 }) };
+  const joined = validateShortVideo({ status: 'ok', segments: [{ startSeconds: 20, endSeconds: 30 }, { startSeconds: 5, endSeconds: 20 }] }, comma, 60);
+  assert.deepEqual(shortVideoWordRanges(comma, joined.content.segments), [[20, 30], [5, 19]]);
 });
 
 test('diagnostic persistence accepts only known labels and finite measurements', () => {

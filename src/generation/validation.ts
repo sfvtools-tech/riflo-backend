@@ -150,9 +150,9 @@ function checkShortVideo(value: unknown, transcript: Transcript, actualDurationS
     if (start < previousEnd || end > hookStart) throw invalid('The clip ranges must be within the source and in their original order.', { reason: 'out_of_order', field: 'segment', index });
     const first = transcript.words.findIndex((word, wordIndex) => wordIndex > previousWord && word.start === start);
     if (first < 0) throw invalid('The clip must start at an original word boundary.', { reason: 'word_boundary', field: 'startSeconds', index, actual: start });
-    const last = transcript.words.findLastIndex((word, wordIndex) => wordIndex >= first && word.end === end);
+    // After a hook, a zero-length word at the join belongs to the hook, never to the rest.
+    const last = transcript.words.findLastIndex((word, wordIndex) => wordIndex >= first && wordIndex < hookWord && word.end === end);
     if (last < first) throw invalid('The clip must end at an original word boundary.', { reason: 'word_boundary', field: 'endSeconds', index, actual: end });
-    if (last >= hookWord) throw invalid('The clip ranges must be within the source and in their original order.', { reason: 'out_of_order', field: 'segment', index });
     // Reject ambiguous cuts: expanding them can add an orphan opening or unfinished clause.
     // Even an exact word timestamp can intersect another word outside this slice.
     for (const [field, boundary] of [['startSeconds', start], ['endSeconds', end]] as const) {
@@ -175,13 +175,14 @@ function checkShortVideo(value: unknown, transcript: Transcript, actualDurationS
 
 // Use the same inclusive source slices as selection validation, including global indices.
 export function shortVideoWordRanges(transcript: Transcript, segments: ShortVideoSegment[]): Array<[number, number]> {
-  let previousWord = -1;
-  return segments.map((segment, position) => {
+  let previousWord = -1, hookWord = Infinity, openingWord = -1;
+  return segments.map((segment, position): [number, number] => {
     // A hook-first clip: the pieces after the opening line restart from earlier in the source.
-    if (position === 1 && segment.endSeconds <= segments[0]!.startSeconds) previousWord = -1;
+    if (position === 1 && segment.endSeconds <= segments[0]!.startSeconds) [previousWord, hookWord] = [-1, openingWord];
     const first = transcript.words.findIndex((word, index) => index > previousWord && word.start === segment.startSeconds);
-    const last = transcript.words.findLastIndex((word, index) => index >= first && word.end === segment.endSeconds);
+    const last = transcript.words.findLastIndex((word, index) => index >= first && index < hookWord && word.end === segment.endSeconds);
     previousWord = last;
+    if (position === 0) openingWord = first;
     return [first, last];
   });
 }
@@ -264,7 +265,9 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
     const items = wanted ? value[key] : value[key] ?? [];
     if (!Array.isArray(items)) throw fail('The clip edit is invalid.');
     if (!wanted && items.length) throw fail(key === 'cuts' ? 'A continuous clip has no cuts.' : 'Captions are off.');
-    return items as unknown[];
+    // Sorted by index here, so a list given in playback order (a hook's items first) still validates.
+    const from = (item: unknown) => isRecord(item) && typeof item.from === 'number' ? item.from : 0;
+    return (items as unknown[]).toSorted((a, b) => from(a) - from(b));
   };
   const captionStyle = value.captionStyle as ShortVideoEdit['captionStyle'];
   if (settings.captions ? !captionStyleNames.includes(captionStyle!) : captionStyle != null) throw fail(settings.captions ? 'Unknown caption style.' : 'Captions are off.');

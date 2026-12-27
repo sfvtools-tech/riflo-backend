@@ -20,8 +20,11 @@ test('edit normalizes global ranges across segments with cuts and every kept wor
   const normalized = validateShortVideoEdit(input, transcript, segments, on);
   assert.deepEqual(normalized, input);
   assert.notEqual(normalized, input);
-  // A hook-first clip plays segments out of source order; its edit lists stay sorted by word index.
+  // A hook-first clip plays segments out of source order; its edit lists come back sorted by word index, even when given in playback order.
   assert.deepEqual(validateShortVideoEdit(edit(), transcript, segments.toReversed(), on), input);
+  const playback = edit();
+  for (const key of ['cuts', 'phrases', 'punchIns'] as const) (playback[key] as unknown[]).reverse();
+  assert.deepEqual(validateShortVideoEdit(playback, transcript, segments.toReversed(), on), input);
 });
 
 test('a punctuation-only keyword takes the longest visible word, and a phrase without one is rejected', () => {
@@ -83,9 +86,7 @@ const failures: Array<[string, (value: any) => void]> = [
   ['reversed phrase', value => { value.phrases[0].to = 3; }],
   ['cut spanning segments', value => { value.cuts = [{ from: 11, to: 20, reason: 'retake' }]; }],
   ['phrase spanning segments', value => { value.phrases[0].to = 20; }],
-  ['unsorted cuts', value => { value.cuts.reverse(); }],
   ['overlapping cuts', value => { value.cuts.splice(1, 0, { from: 3, to: 4, reason: 'false_start' }); }],
-  ['unsorted phrases', value => { value.phrases.reverse(); }],
   ['overlapping phrases', value => { value.phrases.splice(1, 0, { from: 11, to: 11, keyword: 11 }); }],
   ['cuts over half the words', value => { value.cuts = [{ from: 2, to: 11, reason: 'retake' }, { from: 20, to: 20, reason: 'unfinished' }]; value.phrases = [{ from: 21, to: 28, keyword: 21 }, { from: 29, to: 29, keyword: 29 }]; }],
 ];
@@ -120,7 +121,7 @@ test('a misplaced punch-in is dropped and the rest of the edit kept', () => {
     [[punch(21, 23)], []],
     [[punch(21, 23), punch(23, 23)], [punch(23, 23)]],
     [[punch(4, 5), punch(11, 20), punch(23, 23)], [punch(4, 5), punch(23, 23)]],
-    [[punch(23, 23), punch(4, 5)], [punch(23, 23)]],
+    [[punch(23, 23), punch(4, 5)], [punch(4, 5), punch(23, 23)]],
     [[punch(4, 5), punch(5, 6), punch(7, 7)], [punch(4, 5), punch(7, 7)]],
   ];
   for (const [punchIns, kept] of cases) assert.deepEqual(validateShortVideoEdit({ ...edit(), punchIns }, transcript, segments, on), { ...edit(), punchIns: kept });
