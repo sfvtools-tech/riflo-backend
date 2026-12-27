@@ -18,7 +18,8 @@ The element moves, resizes, recolours or changes what it shows, and stays the sa
 - It was at rest and comes to rest, so the carry is an inOut or a soft-start curve: an out ease starting from rest jumps in its first frame (velocity table in [curves.md](curves.md)).
 - Its new state is complete on the word that causes it, scheduled like a landing.
 - Tween a wrapper for position and scale, so the element's own entrance tween stays untouched (the guide allows only one fromTo per property).
-- Change one thing at a time on one element, or several on one curve as a single change. Two changes on one element with different timings read as a glitch.
+- Change one thing at a time on one element, or several on one curve as a single change. Two changes on one element with different timings read as a glitch. A chart moving between states takes about 1 s per stage, one change per stage.
+- Keep what both states share and move or reshape it; clear the rest before the carry, and add or swap parts in its fastest frames (the middle of an inOut), never at its ends. A showcase morph runs about 12 frames.
 - A colour or weight change that marks emphasis is quick (4 to 8 frames); a slow colour change reads as a fade, not a statement.
 
 ## Changing text or a value in place
@@ -45,7 +46,7 @@ The push implies the two things are in sequence (next, then, instead): use it on
 
 ## Where the eye has to travel
 
-The eye needs about a fifth of a second (6 frames) to move to something that appears far from where it was looking, and it is usually on the face or the caption line. An element that appears far from both and lands within its first few frames has landed before the eye arrives, so the landing is missed. When a new element appears in a new part of the frame, start its move earlier so it is still arriving when the eye gets there, or have the previous element hand over from a place close to it.
+The eye is usually on the face, the caption line or the spot the last element left, and the next element's focal point starts there (/skills/video-visual-design/frame.md). It needs about 6 frames to reach anything far from that, so an element that must appear elsewhere starts its move earlier and is still arriving when the eye gets there; one that lands in its first few frames has landed before the eye arrives.
 
 ## Handing back to the speaker
 
@@ -59,6 +60,7 @@ The speaker is the default subject; a graphic borrows the eye. The hand-back is 
 
 A graphic that covers most of the frame, or a full-frame page that reshapes the picture, is a cut for the viewer: the picture they were watching is replaced. Treat its arrival and departure like cuts:
 
-- Its arrival is fast enough to read as a decision (under about 0.3 s for the part that covers), and its timing follows the cut rules in [cuts.md](cuts.md): on the beat, or on a shot change.
+- Its arrival is fast enough to read as a decision (under about 0.3 s for the part that covers), on the beat, or a few frames before a shot change it hides (/skills/hyperframes-pages/full-frame.md, Time).
+- It can ride a move: accelerate into the switch and decelerate out, so the switch sits in the fastest frames. A scale carry across it stays small.
 - Uncovering is the moment the speaker returns, and the viewer reads the speaker's face before anything else, so nothing of the graphic lingers in the frame afterwards, and the uncovering is timed to the speaker's next phrase.
 - A takeover starts and ends between sentences, never mid-sentence. Two takeovers with only a second or two of face between them read as flicker: merge them into one, or keep the stronger.

@@ -13,12 +13,12 @@ Every short gets the same three bundled faces plus, sometimes, the creator's bra
 
 Two faces read as hierarchy only when they differ in more than one property. Noto Sans and Barlow Condensed are both bold grotesque sans; they differ in width only, so at similar sizes they read as a mistake, and they pair only when size separates them strongly too. Either sans with Instrument Serif differs in style, stroke contrast and texture at once.
 
-Switching to the italic face for one word is the most common generated emphasis; use it only when the second face differs from its neighbours in more than slant and the word carries the stress. One face for a whole moment, with hierarchy from size and light, is often stronger: fewer decisions on screen, each more visible.
+Use the italic face for one word only when the second face differs from its neighbours in more than slant and the word carries the stress. One face for a whole moment, with hierarchy from size and light, is often stronger: fewer decisions on screen, each more visible.
 
 ## Size and scale
 
-- A ratio between levels of 1.5x or more reads as hierarchy (the guide's bar); 2-3x reads as one thing and its note. Close sizes (1.1-1.3x) are the generated default and read as an error.
-- Size the top level from the space and the reading time, not from a scale: the moment's words at the largest size that fits its free space with margins, then everything else down from that.
+- Levels differ by the guide's ratio; 2-3x reads as one thing and its note. Close sizes (1.1-1.3x) are the generated default and read as an error.
+- Size the top level to read at a glance on a phone, not to fill its free space, then everything else down from that. Reading time limits how many words it carries, not their size.
 - Lines of one level share one size. Resizing lines inside a level so every line fills the same width (a justified stack) is a template move unless the words themselves call for it.
 
 ## Case, tracking and leading
@@ -27,6 +27,7 @@ Switching to the italic face for one word is the most common generated emphasis;
 - Tracking follows size. Display text slightly negative (about -0.01 to -0.03em, more as it grows); text near the floor 0 or slightly positive, since tight small text closes up after compression. Condensed faces need less negative tracking than wide ones: their counters are already narrow.
 - Leading: display lines tight, about 0.9-1.05 for caps and 1.0-1.15 for mixed case; smaller text 1.2-1.35. Caps-only lines can sit closer because they have no descenders. Instrument Serif's long descenders (0.22 of the size in ink) collide with the next line's tall letters below about 1.0.
 - Sentence case for anything over a few words. Title Case On Every Word reads as a slide heading.
+- Never stretch or squash a face; set text level.
 
 ## Breaking lines
 

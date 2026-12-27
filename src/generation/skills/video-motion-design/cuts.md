@@ -8,7 +8,7 @@ shots lists every shot with from, to, zoom (1 = none, above 1 = punched in) and 
 
 ## Snap to the cut, or stay well clear
 
-A move within 3 to 8 frames of a cut reads as a stumble: two jolts close together, and the second looks like a mistake. When a planned move lands near a cut, move it onto the cut or clearly away from it (at least about a third of a second), whichever keeps it closest to its word:
+A move within about half a second of a cut reads as a stumble: two jolts close together, and the second looks like a mistake. Snap it onto the cut, unless its word holds it:
 
 - An entrance whose word is near a cut can usually start on the cut: the cut already reset the eye, and the new picture plus the new graphic read as one new frame.
 - An exit near a cut is cleanest gone on the cut or starting on it. An element that survives into the new shot for 3 frames and then leaves looks left behind.

@@ -10,9 +10,9 @@ Text that reflows while it animates looks broken: lines rewrap and earlier words
 
 There is no SplitText; split by hand in the markup.
 - Each unit is its own `inline-block` span (inline elements ignore transforms). Keep the spaces between word spans as ordinary text so the line keeps its natural word spacing.
-- Letter spans lose kerning, because each is shaped on its own: pairs like AV, To and Ty open up visibly at display sizes. Split into letters only when the letters move independently, and look at a still of the settled word.
+- Animate type by word or line. Split into letters only for expressive type, the letters' moves overlapping. Letter spans lose kerning, because each is shaped on its own: pairs like AV, To and Ty open up visibly at display sizes, so look at a still of the settled word.
 - A per-unit cascade is one tween with a seek-safe `stagger` (SKILL.md), all units sharing one ease.
-- Each unit looks complete on its word's start, not its end; compute the tween start with /skills/video-motion-design/curves.md (Scheduling a landing).
+- Each unit lands on its word as in /skills/video-motion-design/curves.md (Scheduling a landing).
 
 ## Masked rises
 
@@ -29,7 +29,7 @@ A mask is a wrapper with `overflow: hidden` and the text moving inside it by `yP
 
 ## Changing what the text says
 
-Text content cannot change on the timeline: lay out each state as its own element in the same spot and switch, wipe or move between them. Switching on one frame (`tl.set` visibility or opacity) is clean; a crossfade shows both states on every frame of the overlap.
+Text content cannot change on the timeline: lay out each state as its own element in the same spot and switch, wipe or move between them. Shared parts stay put (/skills/video-motion-design/choreography.md). Switching on one frame (`tl.set` visibility or opacity) is clean; a crossfade shows both states on every frame of the overlap.
 
 ## Counting numbers
 
@@ -41,7 +41,7 @@ A callback that writes the current value into the text cannot be used (callbacks
 
 ## Outlined text
 
-`-webkit-text-stroke: <width> <colour>` with `color: transparent` draws outlines only (checked). The stroke is centred on the outline, so half its width eats into the counters: as the stroke thickens, small counters (e, a, 8) close up first. Look at a still at the real size. The outline face and a filled copy of the same text in the same spot share every glyph position, so a wipe or a switch between them reads as one word changing state.
+`-webkit-text-stroke: <width> <colour>` with `color: transparent` draws outlines only (checked). The stroke is centred on the outline, so half its width eats into the counters: as the stroke thickens, small counters (e, a, 8) close up first. Keep the outline thin, and look at a still at the real size. The outline face and a filled copy of the same text in the same spot share every glyph position, so a wipe or a switch between them reads as one word changing state.
 
 ## Text along a path
 
@@ -53,4 +53,4 @@ Full-frame only (an overlay page cannot see the short). A layer filled with blac
 
 ## Tracking and size changes
 
-`letterSpacing` tweens (checked), but it changes the text's width and pushes everything after it, so anchor the block at the edge that should stay still: a left-aligned line grows rightward. `font-size` tweens relayout the text on every frame and move everything around it; scale the element with a transform instead, with `transformOrigin` at the anchored edge.
+`letterSpacing` tweens (checked), but it changes the text's width and pushes everything after it, so anchor the block at the edge that should stay still: a left-aligned line grows rightward. A slow open of the tracking suits only a calm title. `font-size` tweens relayout the text on every frame and move everything around it; scale the element with a transform instead, with `transformOrigin` at the anchored edge.

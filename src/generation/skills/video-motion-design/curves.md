@@ -6,7 +6,7 @@ Every figure here was measured from GSAP 3.15's own ease functions; fractions ar
 
 A curve decides when the element looks arrived and how hard it moves on its busiest frame; duration alone says neither. A 0.5 s expo.out looks landed at 0.17 s and then creeps; a 0.5 s sine.out is still visibly moving at 0.35 s. Pick the curve from the character of the move, then set the duration from when it must look arrived, never the other way round.
 
-The character comes from the speaker and the short, not from the element. One curve family for all arrivals in a short makes the motion feel authored; each element's size and weight then adjust duration and travel inside that family.
+The character comes from the speaker and the short, not from the element. One curve family for all arrivals in a short makes the motion feel authored; vary the move itself (property, direction, camera move) so consecutive graphics do not enter the same way. Each element's size and weight then adjust duration and travel inside that family.
 
 ## The core eases and how each feels
 
@@ -40,11 +40,11 @@ The curve most UI motion libraries call "smooth out", cubic-bezier(0.22, 1, 0.36
 
 ## Scheduling a landing
 
-The meaningful state must look complete on the word, not merely be complete. The eye reads a move as done at about 90% of the travel, so:
+A move starts 0 to 5 frames before its word starts and looks complete before the word ends. The eye reads a move as done at about 90% of the travel, so:
 
-start = word start - (90% fraction x duration) - 1/30 s
+start = word start - 0 to 5 frames, and start + (90% fraction x duration) <= word end
 
-Example: 0.45 s on power3.out landing on a word at 12.40 s: 0.44 x 0.45 = 0.20 s, so start at 12.40 - 0.20 - 0.03 = 12.17 s. The tween keeps settling until 12.62 s. That tail is invisible and does not count against the hold, but nothing else may tween the same property of that element until it ends.
+Example: 0.45 s on power3.out on a word from 12.40 to 12.70 s: start 2 frames early at 12.33 s; 0.44 x 0.45 = 0.20 s, so it looks landed at 12.53 s, before the word ends. A short word may need a harder ease or a shorter move. The tween keeps settling until 12.78 s. That tail is invisible and does not count against the hold, but nothing else may tween the same property of that element until it ends.
 
 The harder the ease, the earlier it looks arrived and the more of the tween is slow settle. A hard ease with a long duration gives a quick arrival and a long quiet tail, so a large element can arrive crisply without its settle feeling cut short. A soft ease with a short duration is visibly moving almost to the end.
 
@@ -60,7 +60,7 @@ An exit that must be gone by a moment (before the next element, before a cut) is
 
 ## Overshoot
 
-Overshoot (going past the target and settling back) says the object has mass and was moving fast enough to need stopping. It earns its place on small, light marks arriving with energy: a dot, a short line, a single numeral. On a large block or a line of type the same percentage is many pixels, and a big thing that wobbles reads as unstable rather than lively. Measured peaks:
+Overshoot (going past the target and settling back) says the object has mass and was moving fast enough to need stopping. It is a style choice, and only on small, light marks arriving with energy: a dot, a short line. Never on text, and never on a mark whose length or fill is the value (a bar, a gauge): passing the target shows a wrong number. On a large block the same percentage is many pixels, and a big thing that wobbles reads as unstable rather than lively. Measured peaks:
 
 | back.out( ) | 1.0 | 1.2 | 1.4 | 1.7 | 2.0 | 2.5 |
 | --- | --- | --- | --- | --- | --- | --- |

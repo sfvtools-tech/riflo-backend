@@ -4,7 +4,9 @@ Open this before using any of them. The core eases, landing and exit timing, vel
 
 ## Anticipation
 
-Anticipation (a small move against the direction before the main move) tells the viewer a move is coming. On video it costs real time: back.in(1.4) moves backwards for the first 58% of its duration, reaching -7% at 0.39, and only then leaves, a long, visible wind-up. Use it when the departure is itself the event the speaker is making (something dismissed, thrown out, rejected on a word), and time the reversal point, not the tween start, to that word. Anticipation on an entrance is impossible (there is nothing to pull back), and on a hand-over it delays the moment the viewer is waiting for.
+Anticipation (a small move against the direction before the main move) tells the viewer a move is coming. Never on an entrance: there is nothing to pull back.
+- Before a carry or morph of an element already on screen: about 3 frames of small opposite move, on the same or another property (a slight dip in scale before a grow). The main move, not the dip, lands on the word. Skip it when the short's character is precise.
+- A departure that is itself the event the speaker is making (something dismissed, thrown out, rejected on a word): back.in, a long, visible wind-up. back.in(1.4) moves backwards for the first 58% of its duration, reaching -7% at 0.39, and only then leaves. Time the reversal point, not the tween start, to that word.
 
 | back.in( ) | 1.0 | 1.2 | 1.4 | 1.7 | 2.0 |
 | --- | --- | --- | --- | --- | --- |

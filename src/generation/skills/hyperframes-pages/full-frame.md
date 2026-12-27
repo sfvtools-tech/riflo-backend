@@ -40,15 +40,16 @@ To crop, zoom, split, frame or move the picture, add another video with the same
 
 To put the short's point (fx, fy) at the centre of a window W x H at scale s, give `#frame` `transform: translate(Xpx, Ypx) scale(s)` in CSS with X = W/2 - s*fx and Y = H/2 - s*fy (pixels with no rotation, which GSAP reads back exactly as x, y and scale). Example: window 500x500, s = 2, point (540, 960) gives X -830, Y -1670. Tween `#frame`'s x, y and scale to reframe, never left and top: layout properties snap to whole pixels, so a slow move on them steps 1 px every few frames (checked); tween `#win` to move or resize the window. Every number comes from the request; nothing is measured in script.
 - The face box in `shots` moves at cuts. A window that follows a face sets new frame values at each cut time with `tl.set`, so it never shows the wrong part of the picture for a frame after a cut.
-- A reframe on the speaker pivots on the eye line, so the face does not slide while the scale changes. The short is already punched in by its shot's zoom, so your scale multiplies it.
-- A push-in on a stressed sentence starts in the pause before it, eases in over 0.4-0.6 s (power2.inOut) to about 1.08-1.15, holds still through the sentence and eases back out in the next pause. Under about 1.05 it does not read. Back-to-back stressed sentences step to the next level instead of returning to 1. Add force3D: false to these tweens so the picture does not shift when the tween ends.
-- Any scale above 1 enlarges the short's own pixels (it is 1080 px wide); by about 2x the softness is visible, and a shot the edit already punched in (zoom above 1) starts softer.
-- A split is two or more windows, each with its own frame and copy, sharing one edge or gap.
+- A reframe on the speaker pivots on the eye line, so the face does not slide while the scale changes. A push can instead shift the speaker aside so a graphic takes the freed side on the same move; it may show past the video's edge only where that graphic covers it, and whether the graphic may overlap the face depends on the edit. The short is already punched in by its shot's zoom, so your scale multiplies it.
+- A push or zoom on the speaker is picked from /skills/video-motion-design/holds.md (Camera moves) and moves `#frame`'s scale. Add force3D: false to these tweens so the picture does not shift when the tween ends.
+- Any scale above 1 enlarges the short's own pixels (it is 1080 px wide): keep the total, the shot's zoom included, under about 1.5x, or it goes soft.
+- A split is two or more windows stacked top and bottom, each with its own frame and copy and each filled, the seam exactly on the split line (960, or 640 and 1280).
 
 ## Time: windows, slow motion and near-holds
 
 - A copy can live for part of the short: `data-start="T" data-duration="L"` shows it only from T to T+L, starting at source time `data-media-start` (checked: hidden before, live during, gone after). It is not held on screen after its window.
 - `data-playback-rate` plays a copy slower or faster, from 0.1 to 10 (0.1 checked). At 0.1 each source frame stays for about ten output frames, so a one-second hold advances three source frames: close to a freeze, with small steps. A true freeze of a chosen frame is not available; the base video and any copy at rate 1 always show the moment being heard.
+- A takeover can hide a speech cut (a shot change in `shots`): bring it in a few frames before the cut, never on it.
 - A copy that is not at the heard moment (other start, other rate) shows lips out of sync with the voice. On a talking face that reads as a fault unless the picture plainly reads as a different moment from the one being heard.
 
 ## Layering

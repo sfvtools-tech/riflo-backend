@@ -46,7 +46,8 @@ Full-frame replaces the picture with the page and keeps the audio. A copy of the
 
 ## Balance
 
-- A graphic counters the speaker from the space they leave: on the side they do not fill, at a size that balances them, not stacked on the side they already weigh down.
+- A graphic counters the speaker from the space they leave: on the side they do not fill, at a size that balances them, not stacked on the side they already weigh down. In a split or takeover, balance runs top and bottom: never crowd everything into one half.
 - A graphic either is the moment or it is not. If it is, it is big and clear, and the face gives way (smaller, moved, or replaced by a full-frame takeover for the length of the idea). If not, it supports the speaker from the space they leave, at a size that reads at once. Halfway, it competes.
 - A small object near a corner that does not change with the speech reads as a watermark or a platform badge, not as content.
 - Vertical position carries meaning on a phone: the eye starts near the face, usually in the upper half. A graphic at the eye's height is read with the face; one near the captions is read with the captions.
+- Then the eye is where the last thing left it (the caption line, the spot the last element left): start the next element's focal point there, not top right then bottom left; when it must be elsewhere, start its move earlier.

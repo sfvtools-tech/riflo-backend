@@ -2,16 +2,17 @@
 
 ## Decided or defaulted
 
-Generated graphics are rarely wrong in any single value. They are correct and flat: every choice is the one nothing pushed against, so the sum looks like every other generated short. Design is a few choices made on purpose for this moment, this picture and this creator, pushed far enough to be seen. For each property of an element (face, size, position, colour, shape, edge, timing) ask whether it was decided from something in the short or is what you always do. The generated look lives in the defaulted ones.
+Generated graphics are rarely wrong in any single value. They are correct and flat: every choice is the one nothing pushed against. Design is a few choices made on purpose for this moment, this picture and this creator, pushed far enough to be seen. Before the first element, name two or three words for what the short is about and how it feels. For each property of an element (face, size, position, colour, shape, edge, timing) ask whether it was decided from those words and the short or is what you always do. The generated look lives in the defaulted ones.
 
 ## Where generated graphics come from
 
 Defaults that read as machine-made over video (the guide's Never list holds the hard bans; these are subtler):
 
 - Flat hierarchy: two or three things at similar sizes and the same brightness, so nothing leads.
-- Monotone rhythm: every gap the same, every graphic the same size in the same region of the frame. Real layouts are uneven on purpose: tight inside a group, open between groups, dense where the content is dense.
+- Crowding: captions, the speaker and each graphic all compete for the eye; past a few at once the eye has no path.
+- Monotone rhythm: every gap the same, every graphic the same size in the same region whatever it holds. Repeated content (items in a series, a subject that returns) keeps one size, margin and region. Real layouts are uneven on purpose: tight inside a group, open between groups, dense where the content is dense.
 - The card: a rounded rectangle with padding and a soft drop shadow around text. Over video it reads as an app notification pasted on the picture, whatever is inside it.
-- Centred everything: centring needs no decision. A graphic placed from the speaker's position, the free space or the words' own shape shows one.
+- Centred by habit. In 9:16 a takeover's main graphic sits centred; beside a speaker, place from the free space or the words' own shape.
 - Richness spread thin: an effect on every surface (a border here, a shadow there, a tint behind) says nothing is important. Put the care in the one thing the moment is about and keep everything around it plain.
 - Browser defaults left in: line-height normal, lines the browser wrapped, default tracking at 200 px, equal CSS padding around a line box.
 - Timid colour: the accent applied lightly to several things, or a low-opacity tint of it, instead of fully on one.

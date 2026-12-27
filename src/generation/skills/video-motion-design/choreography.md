@@ -8,7 +8,7 @@ The lead is what the moment is about, usually the part that lands on the stresse
 
 A follower caused by the lead (a line under a word, a unit after a number, a label beside a mark) starts when the lead reaches its landed point (its 90% time in [curves.md](curves.md)), so it lands 2 to 4 frames after the lead. Starting it with the lead makes the two compete; starting it after the lead's tween fully ends leaves a dead gap while the lead is just settling.
 
-When the parts are spoken one by one, the words set the order and spacing and no stagger is needed: each part lands on its own word ([speech.md](speech.md)). When they are not, order them by importance, not by position on screen: a top-to-bottom cascade of parts not spoken in that order tells the viewer the order matters when it does not.
+When the parts are spoken one by one, the words set the order and spacing and no stagger is needed: each part lands on its own word ([speech.md](speech.md)). When they are not, type goes in reading order (top to bottom, left to right) and other parts by importance.
 
 ## Offsets in frames
 

@@ -16,7 +16,7 @@ Checked in both modes: `perspective` on a container with `transform-style: prese
 - Perspective is the viewer's distance in px. Roughly 800-1500 px on the 1080 px wide stage gives visible depth without the near edge ballooning; much shorter exaggerates the near edge and pinches the far one.
 - The vanishing point is the container's `perspective-origin` (default its centre). Elements rotating at the edge of a stage-sized container foreshorten off-axis; give each its own container or `transformPerspective` when they should turn symmetrically.
 - Rotate about the edge the element hinges on (`transformOrigin`).
-- Mid-turn, text is foreshortened and hard to read; reading happens before and after the turn, not during it.
+- Mid-turn, text is foreshortened and hard to read; reading happens before and after the turn, not during it. For something the viewer must follow, a move or a scale reads more easily than a turn.
 - At 90 degrees the element is edge-on and nearly invisible for a frame or two. That is where a swap of content can hide.
 
 ## Things that flatten 3D
@@ -26,7 +26,7 @@ By the CSS rules, these on an element with `transform-style: preserve-3d` flatte
 ## Filters
 
 - `filter` tweens as a string: same functions in the same order at both ends, `blur(12px)` to `blur(0px)`, or `brightness(1) blur(0px)` to `brightness(0.6) blur(8px)`. A function missing at one end makes it jump.
-- After an entrance that clears a blur, `tl.set` the filter to `none` at the landing time. Any filter other than `none`, even `blur(0px)`, keeps the element a separate group: it flattens 3D and isolates it from blend modes around it.
+- A blur entrance clears from heavy to 0 over the move's span, on the move's ease; `tl.set` the filter to `none` when that tween ends. Any filter other than `none`, even `blur(0px)`, keeps the element a separate group: it flattens 3D and isolates it from blend modes around it.
 - `drop-shadow()` follows the alpha of what is drawn, so it hugs glyphs and SVG shapes; `box-shadow` follows the box. Shadows stay neutral black (the guide).
 - A blurred element spreads past its box by about the blur radius (masks-and-clipping.md, Bleed at the clip edge).
 - In full-frame, `filter` on a copy's wrapper or video treats the picture: brightness, contrast, saturation, blur (checked on the video element). Amounts that make text legible over it: /skills/video-visual-design/colour.md.

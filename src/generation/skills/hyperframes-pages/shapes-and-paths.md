@@ -24,12 +24,12 @@ Checked here, in stills at the start, middle and after the end:
 ## Lines and bars as HTML
 
 A straight line or bar is simpler as a div with a background.
-- Grow it with `scaleX` (or `scaleY`) from 0 with `transformOrigin` at its start edge. A line growing from its start edge is a draw, not an object appearing from nothing.
+- Grow it with `scaleX` (or `scaleY`) from 0 with `transformOrigin` at its start edge. A line growing from its start edge is a draw, not an object appearing from nothing; a data bar grows from its axis this way, never slides in.
 - Do not scale a div that has a radius or border: scaling stretches both. Reveal it with a clip-path wipe instead (masks-and-clipping.md), which keeps the corners true.
 
 ## Changing a shape
 
-Core GSAP tweens the `d` attribute number by number (checked): `tl.to("#p", { attr: { d: "M20 200 L 200 20 L 400 180" } })`. That only morphs when both paths have the same commands in the same order with the same count of numbers; otherwise the shape jumps at the end. Write both states yourself with matching structure, absolute commands only (`M L C Q`, not `m l c q`, since relative commands accumulate and a small change moves every later point), and the same number of points: add points to the simpler shape where it needs to bend.
+Morph timing: /skills/video-motion-design/transitions.md (Carrying an element). Core GSAP tweens the `d` attribute number by number (checked): `tl.to("#p", { attr: { d: "M20 200 L 200 20 L 400 180" } })`. That only morphs when both paths have the same commands in the same order with the same count of numbers; otherwise the shape jumps at the end. Write both states yourself with matching structure, absolute commands only (`M L C Q`, not `m l c q`, since relative commands accumulate and a small change moves every later point), and the same number of points: add points to the simpler shape where it needs to bend.
 - `points` on a polygon or polyline tweens the same way.
 - A circle's `r`, a rect's `width`, `height`, `rx`, and any `x`, `y` tween as attributes.
 - For a shape that moves along a curve, there is no MotionPath plugin: tween `x` and `y` as two tweens with the same start and duration but different eases (x on sine.out with y on sine.in travels a quarter-arc that leaves horizontally and arrives vertically), or use `keyframes` for a path of points.

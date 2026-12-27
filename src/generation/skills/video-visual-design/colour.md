@@ -30,7 +30,7 @@ Browsers composite in sRGB values, so a black layer at opacity a multiplies each
 - A white wall at v = 0.9 needs a >= 0.48 for small text and a >= 0.35 for large text.
 - A mid wall at v = 0.6 needs a >= 0.23 for small text and almost nothing for large.
 
-This sizes every darkening tool: a neutral black text-shadow (darkest right behind the glyphs, falling off with the blur radius, so it lifts glyphs only where its own opacity reaches a), or a dimmed copy of the short in full-frame. It also tells you when a tool cannot work: a shadow faint enough to stay invisible as a shape rarely exceeds a of about 0.4 at the glyph, so on anything brighter than about #c0c0c0 a shadow alone will not carry small text; move the text or raise its size.
+This sizes every darkening tool: a neutral black text-shadow (darkest right behind the glyphs, falling off with the blur radius, so it lifts glyphs only where its own opacity reaches a), or a dimmed copy of the short in full-frame, blurred too over a busy picture. It also tells you when a tool cannot work: a shadow faint enough to stay invisible as a shape rarely exceeds a of about 0.4 at the glyph, so on anything brighter than about #c0c0c0 a shadow alone will not carry small text; move the text or raise its size.
 
 ## What video encoding does to colour
 
@@ -45,6 +45,7 @@ The output is H.264 in yuv420p at CRF 23, and the platform re-encodes it again:
 - In this short the accent already means "the word being said now", because the captions teach it every second. Accent on a graphic links it to the spoken word: right when it marks that word at that moment, confusing anywhere else.
 - Viewers carry colour conventions into every frame: red reads as loss, danger or stop; green as gain or go. A red brand accent on a gain reads as a loss. When a moment's meaning fights the accent's hue, carry the meaning with lightness, size or position instead.
 - Hues within about 15 degrees of each other read as one colour with a mistake, not two colours. Two brand colours that close cannot mean two different things in one frame.
+- Ink and neutrals carry most of a graphic; the accent is a spot (about a tenth of the coloured area) on the one thing.
 - One colour, one role across the short. If the accent marked the key figure in one moment, it marks the key figure in the next, not a decorative line.
 
 ## Tints and mixes
