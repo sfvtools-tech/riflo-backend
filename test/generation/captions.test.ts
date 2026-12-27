@@ -237,7 +237,7 @@ test('an edit without phrases (cuts not applied) captions every spoken word like
   };
   const plain = await lines(base);
   assert.equal(plain.length, words.length);
-  assert.deepEqual(await lines({ ...base, edit: { cuts: [], phrases: [], punchIns: [{ from: 1, to: 2 }] } }), plain);
+  assert.deepEqual(await lines({ ...base, edit: { cuts: [], phrases: [], punchIns: [{ from: 1, to: 2, move: 'punch' as const, scale: 1.2, curve: 'ease-out' as const }] } }), plain);
 });
 
 test('edit pages use brand accent, escape markup and split oversized pages within two lines', async () => {

@@ -304,7 +304,7 @@ test('the SDK requests plain slide objects and retains usage when a carousel sou
 test('the SDK requests timestamped selections then edits and retains usage for rejected selections', async (t) => {
   const warnings: any[] = [];
   t.mock.method(console, 'warn', (_prefix: string, json: string) => warnings.push(JSON.parse(json)));
-  let editAnswer: object = { captionStyle: 'accent', cuts: [], phrases: [{ from: 0, to: 1, keyword: 1 }], punchIns: [{ from: 0, to: 0 }] };
+  let editAnswer: object = { captionStyle: 'accent', cuts: [], phrases: [{ from: 0, to: 1, keyword: 1 }], punchIns: [{ from: 0, to: 0, move: 'punch', scale: 1.2, curve: 'ease-out' }] };
   let selectionBody: any;
   let editBody: any;
   let answer: object = { status: 'ok', segments: [{ startSeconds: 1, endSeconds: 11 }] };
@@ -650,7 +650,7 @@ test('optional video edit failures keep selection, but abort and shutdown stop d
       if (mode === 'abort') controller.abort();
       if (mode === 'shutdown') throw new GenerationError(503, 'worker_shutdown', 'Worker stopped.');
       if (mode === 'api') return Response.json({ error: { type: 'api_error', message: 'Unavailable' } }, { status: 500 });
-      const response = await anthropicResponse({ cuts: [], phrases: [{ from: 2, to: 7, keyword: 2 }, { from: 12, to: 17, keyword: 12 }], punchIns: [{ from: 2, to: 3 }] }).json();
+      const response = await anthropicResponse({ cuts: [], phrases: [{ from: 2, to: 7, keyword: 2 }, { from: 12, to: 17, keyword: 12 }], punchIns: [{ from: 2, to: 3, move: 'punch', scale: 1.2, curve: 'ease-out' }] }).json();
       return Response.json({ ...response, stop_reason: mode === 'refusal' ? 'refusal' : mode === 'pause' ? 'pause_turn' : mode === 'incomplete' ? 'max_tokens' : 'end_turn' });
     } });
     const result = providers.generate(source, { id: mode, feature: 'short_videos', ordinal: 1, attempts: 1, status: 'pending', errorCode: null }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, controller.signal, markRequest, { deadline: Date.now() + 180_000, actualDurationSeconds: 20 });
@@ -846,7 +846,7 @@ test('a video edit without enough time before the worker deadline is skipped and
 test('a failed skill retry drops the retry turns before asking for the video edit', async () => {
   const source = { text: 'Source.', words: Array.from({ length: 20 }, (_, index) => ({ text: `word${index}.`, start: index, end: index + 1 })) };
   const answer = { status: 'ok', segments: [{ startSeconds: 2, endSeconds: 18 }] };
-  const edit = { captionStyle: 'line', cuts: [], phrases: [{ from: 2, to: 9, keyword: 2 }, { from: 10, to: 17, keyword: 10 }], punchIns: [{ from: 2, to: 3 }] };
+  const edit = { captionStyle: 'line', cuts: [], phrases: [{ from: 2, to: 9, keyword: 2 }, { from: 10, to: 17, keyword: 10 }], punchIns: [{ from: 2, to: 3, move: 'punch', scale: 1.2, curve: 'ease-out' }] };
   const bodies: any[] = [];
   const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async (_url, options) => {
     bodies.push(JSON.parse(String(options!.body)));

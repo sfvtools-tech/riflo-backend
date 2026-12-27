@@ -1,5 +1,5 @@
 import { faceCrop, fallbackFace, isWide, keptTime, sampleFace, renderShots, splitCrop, splitPair } from './face.js';
-import { punchSchedule } from './effects.js';
+import { punchSchedule, zoomFilter } from './effects.js';
 import { decodedMediaLimitsFromEnvironment, type DecodedMediaLimits } from '../projects/adapters.js';
 import { allowedSourceFormats, runMediaTool } from '../shared/media-tool.js';
 import { rethrowScratchMediaError, stageSourceScratch } from './audio.js';
@@ -681,15 +681,18 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
           const anchor = shots ? (near?.face ? { ...near.face, found: true } : fallbackFace) : framing.face;
           const localCrop = faceCrop(framing.width, framing.height, anchor);
           const face = { ...anchor, cx: (anchor.cx * framing.width - localCrop.x) / localCrop.width };
-          const level = stretches[index]!.find(p => range.start >= p.startFrame && range.start < p.endFrame)?.level ?? 1;
+          const move = stretches[index]!.find(p => range.start >= p.startFrame && range.start < p.endFrame), level = move?.level ?? 1;
           let filter = `[part${id}]trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS,crop=${localCrop.width}:${localCrop.height}:${localCrop.x}:0`;
           const tightWidth = localCrop.width / level, tightHeight = localCrop.height / level;
           let x = 0, y = 0;
           if (level > 1) {
             const eyeY = face.found ? face.cy - face.height * 0.15 : face.cy;
-            x = Math.max(0, Math.min(localCrop.width - tightWidth, face.cx * localCrop.width - tightWidth * (face.cx < 0.5 ? 0.56 : 0.44)));
+            const side = face.cx < 0.5 ? 0.56 : 0.44;
+            x = Math.max(0, Math.min(localCrop.width - tightWidth, face.cx * localCrop.width - tightWidth * side));
             y = Math.max(0, Math.min(localCrop.height - tightHeight, eyeY * localCrop.height - 0.40 * tightHeight));
-            filter += `,crop=iw/${level.toFixed(8)}:ih/${level.toFixed(8)}:${x.toFixed(3)}:${y.toFixed(3)}`;
+            // ponytail: an eased move reports its tightest framing (level) to the graphics stage, so the face box is the tightest one during the ramp; report per frame if graphics need it.
+            filter += move!.move === 'punch' ? `,crop=iw/${level.toFixed(8)}:ih/${level.toFixed(8)}:${x.toFixed(3)}:${y.toFixed(3)}`
+              : `,${zoomFilter(move!, range.start - move!.startFrame, localCrop.width, localCrop.height, face.cx * localCrop.width, side, eyeY * localCrop.height)}`;
           }
           // The graphics stage gets only faces the detector found in this shot, never the borrowed or fallback anchor.
           const seen = (shots ? shot?.face : anchor.found) ? anchor : null;

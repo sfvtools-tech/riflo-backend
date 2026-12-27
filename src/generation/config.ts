@@ -128,6 +128,8 @@ const videoDurations = [15, 30, 45, 60, 90] as const;
 export const captionStyleNames = ['line', 'accent', 'box'] as const;
 export type CaptionStyleName = (typeof captionStyleNames)[number];
 export const cutReasons = ['pre_roll', 'retake', 'false_start', 'unfinished', 'filler'] as const;
+export const cameraMoves = ['punch', 'push', 'quick', 'pull'] as const;
+export const moveCurves = ['ease-out', 'ease-in-out', 'ease-in'] as const;
 
 export const shortVideoLimits = {
   minSeconds: 10,
@@ -143,8 +145,10 @@ export const shortVideoLimits = {
   minCutPaddingSeconds: 2 / videoFps,
   maxCutPaddingSeconds: 4 / videoFps,
   crossfadeSeconds: 2 / videoFps,
-  // ponytail: calibration-knob: chosen because the user liked it on the Riverside test, not a research constant.
-  punchInScale: 1.20,
+  // Camera-move scale ranges the edit plan picks from: a hard punch, and an eased push, quick zoom or pull.
+  punchScale: [1.1, 1.25],
+  zoomScale: [1.05, 1.3],
+  quickZoomFrames: 10,
   jlCutSeconds: 5 / videoFps,
   // The wide layout (whole frame above a close-up) only where the face is at most this share of the source height.
   wideMaxFace: 0.45,

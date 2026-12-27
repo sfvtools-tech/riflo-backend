@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { faceCrop, fallbackFace } from '../../src/generation/face.js';
-import { punchSchedule } from '../../src/generation/effects.js';
+import { punchSchedule, zoomFilter, type Punch } from '../../src/generation/effects.js';
 import type { ShortVideoContent } from '../../src/generation/service.js';
 const words = Array.from({ length: 20 }, (_, i) => ({ text: `word${i}.`, start: i * 4, end: i * 4 + 3.9 }));
 const face = { cx: 0.5, cy: 0.4, width: 0.3, height: 0.2 };
 const transcript = { text: '', words, shots: [{ start: 0, end: 80, face }] };
-const plan: ShortVideoContent = { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 79.9 }], edit: { cuts: [], phrases: [], punchIns: words.map((_, i) => ({ from: i, to: i })) } };
+const plan: ShortVideoContent = { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 79.9 }], edit: { cuts: [], phrases: [], punchIns: words.map((_, i) => ({ from: i, to: i, move: 'punch' as const, scale: 1.2, curve: 'ease-out' as const })) } };
 test('face crop always fills portrait, clamps both edges, leaves vertical sources unchanged', () => {
   assert.deepEqual(faceCrop(1920, 1080, fallbackFace), { width: 606, height: 1080, x: 656, y: 0 });
   assert.equal(faceCrop(1920, 1080, { ...fallbackFace, found: true, cx: 0 }).x, 0);
@@ -18,7 +18,7 @@ test('punches are static, not counted or spaced, and capped at 1.5x total upscal
   const punches = punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 1440, height: 2560 })[0]!;
   assert.equal(punches.length, 20, 'every requested punch lands, the first one at frame 0');
   assert.equal(punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 1080, height: 1920 })[0]!.length, 20);
-  assert.deepEqual(punches.slice(0, 2), [{ startFrame: 0, endFrame: 117, level: 1.20 }, { startFrame: 120, endFrame: 237, level: 1.20 }]);
+  assert.deepEqual(punches.slice(0, 2), [{ startFrame: 0, endFrame: 117, level: 1.20, move: 'punch', curve: 'ease-out' }, { startFrame: 120, endFrame: 237, level: 1.20, move: 'punch', curve: 'ease-out' }]);
   const wide = { ...transcript, shots: [{ start: 0, end: 80, face: { ...face, width: 0.1 } }] };
   assert.deepEqual(punchSchedule(plan, wide, plan.segments, [0, 0], { width: 1920, height: 1080 }), [[]], '1080p landscape is already 1.78x up in its portrait crop');
   assert.deepEqual(punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 720, height: 1280 }), [[]], '720p portrait is already 1.5x up');
@@ -26,29 +26,50 @@ test('punches are static, not counted or spaced, and capped at 1.5x total upscal
 });
 test('close punches all land; one holding past the next is cut short there', () => {
   const words = Array.from({ length: 8 }, (_, i) => ({ text: i === 3 ? 'end.' : 'word', start: i, end: i + 1 }));
-  const at = (punchIns: Array<{ from: number; to: number }>) => punchSchedule({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 8 }], edit: { cuts: [], phrases: [], punchIns } },
+  const at = (punchIns: Array<{ from: number; to: number }>) => punchSchedule({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 8 }], edit: { cuts: [], phrases: [], punchIns: punchIns.map(p => ({ ...p, move: 'punch' as const, scale: 1.2, curve: 'ease-out' as const })) } },
     { text: '', words, shots: [{ start: 0, end: 8, face }] }, [{ startSeconds: 0, endSeconds: 8 }], [0, 0], { width: 1440, height: 2560 })[0]!.map(p => [p.startFrame, p.endFrame]);
   assert.deepEqual(at([{ from: 0, to: 0 }, { from: 1, to: 1 }, { from: 2, to: 2 }]), [[0, 30], [30, 60], [60, 120]]);
   assert.deepEqual(at([{ from: 0, to: 0 }]), [[0, 120]]);
 });
+test('an eased move keeps a level a punch would drop: its minimum is 1.05x', () => {
+  const shots = [{ start: 0, end: 80, face: { cx: 0.5, cy: 0.4, width: 0.1, height: 0.38 } }];
+  const run = (move: Punch['move'], scale: number) => punchSchedule({ ...plan, edit: { ...plan.edit!, punchIns: [{ from: 1, to: 1, move, scale, curve: 'ease-in-out' }] } }, { ...transcript, shots }, plan.segments, [0, 0], { width: 3840, height: 2160 })[0]!;
+  assert.deepEqual(run('punch', 1.25), [], 'the 40% face cap leaves 1.053x, under a punch\'s 1.1x');
+  assert.ok(Math.abs(run('push', 1.3)[0]!.level - 0.4 / 0.38) < 1e-9);
+  assert.deepEqual(run('pull', 1.3)[0]!.move, 'pull');
+});
+test('an eased zoom is a per-frame perspective that reaches the punch framing, and a pull ends on the full frame', () => {
+  const corners = (filter: string, frame: number) => [...filter.matchAll(/[xy]\d='([^']+)'/g)].map(([, e]) => new Function('n', 'clip', 'pow', 'iff', 'lt', `return ${e!.replace(/\bin\b/g, 'n').replace(/\bif\(/g, 'iff(')}`)(frame,
+    (v: number, a: number, b: number) => Math.min(b, Math.max(a, v)), Math.pow, (c: number, a: number, b: number) => c ? a : b, (a: number, b: number) => +(a < b)) as number);
+  const move = (kind: Punch['move']): Punch => ({ startFrame: 30, endFrame: 90, level: 1.25, move: kind, curve: 'ease-in-out' });
+  const push = zoomFilter(move('push'), 20, 1080, 1920, 500, 0.44, 700);
+  assert.match(push, /^perspective=x0='.*:interpolation=linear:eval=frame$/);
+  // The static punch at 1.25x: 864x1536 at x = 500 - 864 * 0.44, y = 700 - 0.4 * 1536.
+  const tight = [119.84, 85.6, 983.84, 85.6, 119.84, 1621.6, 983.84, 1621.6];
+  const near = (a: number[], b: number[]) => a.every((v, i) => Math.abs(v - b[i]!) < 1e-6);
+  assert.ok(near(corners(push, 39), tight), 'the last move frame is the punch framing');
+  assert.ok(corners(push, 0)[2]! - corners(push, 0)[0]! > 1000, 'it starts near the full frame');
+  assert.ok(near(corners(zoomFilter(move('quick'), 0, 1080, 1920, 500, 0.44, 700), 9), tight), 'a quick zoom lands in 10 frames');
+  assert.ok(near(corners(zoomFilter(move('pull'), 0, 1080, 1920, 500, 0.44, 700), 59), [0, 0, 1080, 0, 0, 1920, 1080, 1920]));
+});
 test('a split wins over a punch-in; a punch left under 1 s by a split is dropped', () => {
   const portrait = { width: 1440, height: 2560 }, run = (splits: Array<{ startFrame: number; endFrame: number }>) => punchSchedule(plan, transcript, plan.segments, [0, 0], portrait, splits)[0]!;
   assert.deepEqual(run([{ startFrame: 0, endFrame: 300 }]).map(p => p.startFrame).slice(0, 2), [360, 480], 'punches in the split are skipped, the rest still land after it');
-  assert.deepEqual(run([{ startFrame: 200, endFrame: 260 }])[1], { startFrame: 120, endFrame: 200, level: 1.20 }, 'a punch running into a split ends where it starts');
+  assert.deepEqual(run([{ startFrame: 200, endFrame: 260 }])[1], { startFrame: 120, endFrame: 200, level: 1.20, move: 'punch', curve: 'ease-out' }, 'a punch running into a split ends where it starts');
   assert.equal(run([{ startFrame: 140, endFrame: 200 }])[1]!.startFrame, 240, 'a punch left with 20 frames is dropped');
 });
 test('sentence timing and shot visibility override requested punches', () => {
   const words = Array.from({ length: 12 }, (_, i) => ({ text: i % 3 === 2 ? 'end.' : 'word', start: i, end: i + 1 }));
-  const selection: ShortVideoContent = { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }], edit: { cuts: [], phrases: [], punchIns: [{ from: 4, to: 4 }] } };
+  const selection: ShortVideoContent = { status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }], edit: { cuts: [], phrases: [], punchIns: [{ from: 4, to: 4, move: 'punch' as const, scale: 1.2, curve: 'ease-out' as const }] } };
   const run = (shots?: import('../../src/generation/service.js').Shot[]) => punchSchedule(selection, { text: '', words, ...(shots ? { shots } : {}) }, selection.segments, [0, 0], { width: 1440, height: 2560 })[0];
-  assert.deepEqual(run([{ start: 0, end: 12, face }]), [{ startFrame: 120, endFrame: 180, level: 1.20 }], 'Starts on the chosen phrase, holds to the sentence end');
+  assert.deepEqual(run([{ start: 0, end: 12, face }]), [{ startFrame: 120, endFrame: 180, level: 1.20, move: 'punch', curve: 'ease-out' }], 'Starts on the chosen phrase, holds to the sentence end');
   assert.deepEqual(run([{ start: 0, end: 12, face: null }]), []);
   assert.deepEqual(run(), [], 'Missing shots refuse punches');
   assert.deepEqual(run([]), []);
   assert.deepEqual(punchSchedule(selection, { text: '', words }, selection.segments, [0, 0], { width: 3840, height: 2160 }), [[]]);
-  assert.deepEqual(run([{ start: 0, end: 5.5, face }, { start: 5.5, end: 12, face }]), [{ startFrame: 120, endFrame: 165, level: 1.20 }], 'A punch never holds into the next shot');
+  assert.deepEqual(run([{ start: 0, end: 5.5, face }, { start: 5.5, end: 12, face }]), [{ startFrame: 120, endFrame: 165, level: 1.20, move: 'punch', curve: 'ease-out' }], 'A punch never holds into the next shot');
   words[2]!.text = 'end.'; words[5]!.text = 'word'; words[8]!.text = 'word'; words[11]!.end = 14;
-  assert.deepEqual(run([{ start: 0, end: 14, face }]), [{ startFrame: 120, endFrame: 360, level: 1.20 }], 'A long sentence holds to the clip end');
+  assert.deepEqual(run([{ start: 0, end: 14, face }]), [{ startFrame: 120, endFrame: 360, level: 1.20, move: 'punch', curve: 'ease-out' }], 'A long sentence holds to the clip end');
 });
 test('pinned YuNet model finds the fixture face and nothing on a blank frame', async () => {
   const { readFile } = await import('node:fs/promises');
@@ -197,7 +218,7 @@ test('visual ranges retain adjacent speaker shot boundaries', async () => {
 
 test('punch releases follow picture ends, rounded shot boundaries, and CJK sentences', () => {
   const segment = { startSeconds: 0, endSeconds: 6 };
-  const selection: ShortVideoContent = { status: 'ok', segments: [segment], edit: { cuts: [], phrases: [], punchIns: [{ from: 0, to: 0 }] } };
+  const selection: ShortVideoContent = { status: 'ok', segments: [segment], edit: { cuts: [], phrases: [], punchIns: [{ from: 0, to: 0, move: 'punch' as const, scale: 1.2, curve: 'ease-out' as const }] } };
   const run = (end: number, offsets = [0, 0], shotEnd = 12, punctuation = '.') => punchSchedule(selection,
     { text: '', words: [{ text: 'Payoff', start: 2, end: 3 }, { text: `end${punctuation}`, start: 3, end }, { text: 'Next.', start: 7, end: 8 }], shots: [{ start: 0, end: shotEnd, face }, { start: shotEnd, end: 20, face }] },
     [segment], offsets, { width: 1440, height: 2560 })[0]!;

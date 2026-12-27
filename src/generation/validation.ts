@@ -6,7 +6,7 @@ import twitterText from 'twitter-text';
 import { isRecord } from '../shared/id.js';
 import { workerEvent, type WorkerFields } from '../worker-health.js';
 import { GenerationError, type ShortVideoContent, type ShortVideoEdit, type ShortVideoSegment, type Shot, type LongFormContent, type SuggestedMoment, type Transcript, type XThreadContent } from './service.js';
-import { captionStyleNames, carouselLimits, cutReasons, carouselTextLimits, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, threadLimits, transcriptLimits } from './config.js';
+import { cameraMoves, captionStyleNames, carouselLimits, cutReasons, moveCurves, carouselTextLimits, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, threadLimits, transcriptLimits } from './config.js';
 import type { ValidationIssue, LengthViolation } from './diagnostics.js';
 import { isValidRange, shortVideoSettings, validateControlsWindow, type ControlsSnapshot, type ThreadControls } from './controls.js';
 
@@ -359,13 +359,18 @@ export function validateShortVideoEdit(value: unknown, transcript: Transcript, s
     return [{ from, to, layout }];
   });
   previous = -1;
+  type Move = ShortVideoEdit['punchIns'][number];
   const punchIns = list('punchIns', true).flatMap(item => {
-    if (!isRecord(item) || Object.keys(item).length !== 2 || !Number.isInteger(item.from) || !Number.isInteger(item.to)) throw fail('The punch-in is invalid.');
-    const from = item.from as number, to = item.to as number;
+    if (!isRecord(item)) throw fail('The punch-in is invalid.');
+    // Plans saved before the move menu hold only the range: a 1.2x punch.
+    const old = Object.keys(item).length === 2, { move, scale, curve } = old ? { move: 'punch', scale: 1.2, curve: 'ease-out' } : item;
+    if ((!old && Object.keys(item).length !== 5) || !Number.isInteger(item.from) || !Number.isInteger(item.to)
+      || !cameraMoves.includes(move as Move['move']) || !moveCurves.includes(curve as Move['curve']) || typeof scale !== 'number' || !Number.isFinite(scale)) throw fail('The punch-in is invalid.');
+    const from = item.from as number, to = item.to as number, [low, high] = move === 'punch' ? shortVideoLimits.punchScale : shortVideoLimits.zoomScale;
     // A misplaced punch-in is dropped so the cuts and captions it rode on survive.
     if (!placed(from, to, previous) || [...cutWords].some(index => index >= from && index <= to)) return [];
     previous = to;
-    return [{ from, to }];
+    return [{ from, to, move: move as Move['move'], scale: Math.min(high, Math.max(low, scale)), curve: curve as Move['curve'] }];
   });
   const duration = runs.reduce((total, [first, last]) => total + (transcript.words[last]!.end - transcript.words[first]!.start), 0);
   if (duration < shortVideoLimits.minSeconds - 1e-9) throw invalid('The kept clip is too short.', { reason: 'duration_limit', field: 'words', actual: duration, limit: shortVideoLimits.minSeconds });

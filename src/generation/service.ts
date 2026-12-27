@@ -1,6 +1,6 @@
 import { HttpError, isRecord, isStableId, markIdempotencyNotCommitted } from '../shared/id.js';
 import { builtinControls, type ControlsAvailability, controlsBodyLimit, controlChoices, parseGenerationControls, readGenerationDefaults, resolveGenerationControls, type ControlsContext, type ControlsSnapshot, type GenerationControls, type GenerationDefaultsService } from './controls.js';
-import { focusMaxCharacters, shortVideoLimits, type CaptionStyleName, type cutReasons } from './config.js';
+import { focusMaxCharacters, shortVideoLimits, type CaptionStyleName, type cameraMoves, type cutReasons, type moveCurves } from './config.js';
 import { parseBrandRequest, resolveGenerationBrand, type BrandRequest, type GenerationBrand, type GenerationBrandContext } from '../brand/generation.js';
 import { brandBodyLimit, type BrandProfile, type BrandService } from '../brand/service.js';
 import { traceWorkerAwait, workerTrace } from '../worker-trace.js';
@@ -24,7 +24,7 @@ export type ShortVideoEdit = {
   captionStyle?: CaptionStyleName;
   cuts: Array<{ from: number; to: number; reason: (typeof cutReasons)[number] }>;
   phrases: Array<{ from: number; to: number; keyword: number }>;
-  punchIns: Array<{ from: number; to: number }>;
+  punchIns: Array<{ from: number; to: number; move: (typeof cameraMoves)[number]; scale: number; curve: (typeof moveCurves)[number] }>;
   layouts?: Array<{ from: number; to: number; layout: 'single' | 'wide' }>;
 };
 export type ShortVideoContent = { status: 'ok' | 'insufficient_source'; segments: ShortVideoSegment[]; edit?: ShortVideoEdit };

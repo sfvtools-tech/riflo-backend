@@ -3,17 +3,18 @@ import { shortVideoLimits } from './config.js';
 import { faceCrop, isWide, type Face } from './face.js';
 import type { ShortVideoContent, Transcript } from './service.js';
 const fps = shortVideoLimits.framesPerSecond;
-export type Punch = { startFrame: number; endFrame: number; level: number };
+type Move = NonNullable<ShortVideoContent['edit']>['punchIns'][number];
+export type Punch = { startFrame: number; endFrame: number; level: number; move: Move['move']; curve: Move['curve'] };
 type SourceFraming = { width: number; height: number; face?: Face };
-function punchLevel(source: SourceFraming, face?: NonNullable<Transcript['shots']>[number]['face']) {
+function punchLevel(source: SourceFraming, face: NonNullable<Transcript['shots']>[number]['face'] | undefined, scale: number, min: number) {
   const framing = faceCrop(source.width, source.height, { ...(face ?? source.face ?? { cx: 0.5, cy: 0.4, width: 0, height: 0 }), found: true });
   // ponytail: calibration-knob: 0.45 face/crop width avoids cheek clipping (was 0.6 on pico boxes, which are 1.33x wider than YuNet's); tune with portrait samples.
   if (face && face.width * source.width / framing.width > 0.45) return 0;
   // ponytail: calibration-knob: at most 1.5x total upscale, so 1080p landscape (1.78x base crop) and 720p portrait get none;
-  // under 1.1x extra the punch is not visible.
+  // under the move's minimum (1.1x for a punch, 1.05x for an eased move) it is not visible.
   // On a wide source a punched face never fills more than 40% of the frame height.
-  const level = Math.min(shortVideoLimits.punchInScale, 1.5 / Math.max(1080 / framing.width, 1920 / framing.height), face && isWide(source.width, source.height) ? 0.4 / face.height : Infinity);
-  return level >= 1.1 ? level : 0;
+  const level = Math.min(scale, 1.5 / Math.max(1080 / framing.width, 1920 / framing.height), face && isWide(source.width, source.height) ? 0.4 / face.height : Infinity);
+  return level >= min ? level : 0;
 }
 export function punchSchedule(plan: ShortVideoContent, transcript: Transcript, segments: RenderSegment[], offsets: number[], crop: SourceFraming, splits: Array<{ startFrame: number; endFrame: number }> = []): Punch[][] {
   let base = 0;
@@ -24,7 +25,7 @@ export function punchSchedule(plan: ShortVideoContent, transcript: Transcript, s
       if (word.start < segment.startSeconds || end.end > segment.endSeconds) continue;
       const shot = transcript.shots?.find(s => s.face && word.start >= s.start && end.end <= s.end);
       if (!shot) continue;
-      const level = punchLevel(crop, shot.face);
+      const level = punchLevel(crop, shot.face, punch.scale, (punch.move === 'punch' ? shortVideoLimits.punchScale : shortVideoLimits.zoomScale)[0]);
       if (!level) continue;
       // Cut in on the range Claude chose; hold to the end of its sentence.
       let last = punch.to;
@@ -45,8 +46,21 @@ export function punchSchedule(plan: ShortVideoContent, transcript: Transcript, s
       // A move holds to its sentence end, so the next one cuts it short; one left with nothing is dropped.
       const previous = punches.at(-1);
       if (previous && previous.endFrame > startFrame) { previous.endFrame = startFrame; if (previous.endFrame <= previous.startFrame) punches.pop(); }
-      punches.push({ startFrame, endFrame, level });
+      punches.push({ startFrame, endFrame, level, move: punch.move, curve: punch.curve });
     }
     base += frames; return punches;
   });
+}
+
+const ease = { 'ease-in': (p: string) => `pow(${p},3)`, 'ease-out': (p: string) => `1-pow(1-${p},3)`, 'ease-in-out': (p: string) => `if(lt(${p},0.5),4*pow(${p},3),1-pow(2-2*${p},3)/2)` };
+/**
+ * One piece of an eased move as a per-frame perspective zoom on the width x height base crop; offset is the piece's first frame in the move.
+ * Push and quick ease in to the level (quick over quickZoomFrames, then hold), pull starts at it and eases out to 1. The eyes stay level as in a punch.
+ */
+export function zoomFilter({ move, curve, level, startFrame, endFrame }: Punch, offset: number, width: number, height: number, faceX: number, side: number, eyeY: number) {
+  const e = ease[curve](`clip((${offset}+in+1)/${move === 'quick' ? shortVideoLimits.quickZoomFrames : endFrame - startFrame},0,1)`);
+  const z = `(1+${(level - 1).toFixed(6)}*(${move === 'pull' ? `1-(${e})` : e}))`, w = `${width}/${z}`, h = `${height}/${z}`;
+  const x = `clip(${faceX.toFixed(3)}-${w}*${side},0,${width}-${w})`, y = `clip(${eyeY.toFixed(3)}-0.4*${h},0,${height}-${h})`;
+  const corners = [x, y, `${x}+${w}`, y, x, `${y}+${h}`, `${x}+${w}`, `${y}+${h}`];
+  return `perspective=${corners.map((c, i) => `${i % 2 ? 'y' : 'x'}${i >> 1}='${c}'`).join(':')}:interpolation=linear:eval=frame`;
 }
