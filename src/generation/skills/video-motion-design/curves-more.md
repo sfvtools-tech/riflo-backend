@@ -1,17 +1,10 @@
 # Rarer curves: anticipation, springs, custom curves, steps, curved paths
 
-Open this before using any of them. The core eases, landing and exit timing, velocity, stills and strobing are in [curves.md](curves.md); every figure here was measured the same way, and the custom curves were rendered through the production renderer to confirm they pass the check and land where computed.
-
-## Contents
-- Anticipation
-- Springs and physical motion
-- Custom curves
-- Held states: steps
-- Curved paths
+Open this before using any of them. The core eases, landing and exit timing, velocity, stills and strobing are in [curves.md](curves.md). Every figure here was measured the same way, and the custom curves were rendered through the production renderer to confirm they pass the check and land where computed.
 
 ## Anticipation
 
-Anticipation (a small move against the direction before the main move) tells the viewer a move is coming. On video it costs more than it does in UI because the time is real: back.in(1.4) moves backwards for the first 58% of its duration, reaching -7% at 0.39, and only then leaves. That is a long, visible wind-up. Use it when the departure is itself the event the speaker is making (something dismissed, thrown out, rejected on a word), and time the reversal point, not the tween start, to that word. Anticipation on an entrance is impossible (there is nothing to pull back) and on a hand-over it delays the moment the viewer is waiting for.
+Anticipation (a small move against the direction before the main move) tells the viewer a move is coming. On video it costs real time: back.in(1.4) moves backwards for the first 58% of its duration, reaching -7% at 0.39, and only then leaves, a long, visible wind-up. Use it when the departure is itself the event the speaker is making (something dismissed, thrown out, rejected on a word), and time the reversal point, not the tween start, to that word. Anticipation on an entrance is impossible (there is nothing to pull back), and on a hand-over it delays the moment the viewer is waiting for.
 
 | back.in( ) | 1.0 | 1.2 | 1.4 | 1.7 | 2.0 |
 | --- | --- | --- | --- | --- | --- |
@@ -19,7 +12,7 @@ Anticipation (a small move against the direction before the main move) tells the
 
 ## Springs and physical motion
 
-A real spring released towards its target starts at rest, accelerates, and then settles, with or without passing the target depending on its damping. That shape is not in core, and it differs from back.out in one way that shows on video: back.out starts at 4.4x the average speed, so its first frame jumps, while a spring starts at zero speed and its first frame is soft. The ease below is a damped spring normalised to the tween, settling to within 0.1% at the end:
+A real spring released towards its target starts at rest, accelerates, then settles, passing the target or not depending on its damping. Core lacks that shape, and it differs from back.out in a way that shows on video: back.out starts at 4.4x the average speed, so its first frame jumps; a spring starts at zero speed, so its first frame is soft. Below, a damped spring normalised to the tween, settling to within 0.1% at the end:
 
 ```js
 const spring = zeta => {
@@ -38,21 +31,22 @@ zeta is the damping ratio and must stay below 1 in this form. Measured:
 | 0.8 | 1.5% | 0.61 | 0.17 | 0.35 | 0.38 |
 | 0.9 | 0.2% (invisible) | 0.94 | 0.21 | 0.44 | 0.32 |
 
-At zeta 0.9 it is a spring with no visible bounce: it lands like power3.out (90% at 0.44) but without power3.out's first-frame jump (0.32 of the travel in the busiest frame of a 9-frame tween against 0.38). That is the property UI motion people mean by "a spring with no bounce", and it is the one curve here that arrives decisively and still looks smooth at a low frame count. zeta 0.7 is the most a large element can take; lower reads as wobble for the same reasons as back.out.
+
+At zeta 0.9 there is no visible bounce: it lands like power3.out (90% at 0.44) without power3.out's first-frame jump (0.32 of the travel in the busiest frame of a 9-frame tween against 0.38). That is what UI motion people mean by "a spring with no bounce", and the one curve here that arrives decisively and still looks smooth at a low frame count. zeta 0.7 is the most a large element can take; lower reads as wobble for the same reasons as back.out.
 
 Other physical shapes, all in core:
 - Gravity is constant acceleration: power1.in is exactly a fall from rest, power1.out exactly a throw upward slowing to its apex. A throw then a fall, chained, is continuous at the apex because both have zero speed there.
 - Friction on a sliding object is close to expo.out or power4.out: fast, then a long coast.
-- A heavy object pushed from rest is power2.inOut or power3.inOut: slow to start because it has inertia.
+- A heavy object pushed from rest is power2.inOut or power3.inOut: slow to start because of inertia.
 
-These are useful as reasoning, not as decoration: match the physics to what the element is. A number, a line or a word has no weight in the world, so the curve's physics is a choice of character, and the short should make it once.
+Use these as reasoning, not decoration: match the physics to what the element is. A number, a line or a word has no weight in the world, so the curve's physics is a choice of character, and the short should make it once.
 
 ## Custom curves
 
-Any function from progress (0 to 1) to value is a valid ease, and it is seek-safe as long as it is pure: same input, same output, no state. That is different from function-valued tween vars (a property set to a function), which the guide forbids because each worker resolves them separately. An ease function is called with the progress at every frame and gives the same answer in every worker.
+Any function from progress (0 to 1) to value is a valid ease, and seek-safe as long as it is pure: same input, same output, no state. That differs from function-valued tween vars (a property set to a function), which the guide forbids because each worker resolves them separately; an ease function is called with the progress at every frame and gives the same answer in every worker.
 
-Two curves that core lacks are worth having:
-- A soft start with a long settle, the shape of cubic-bezier(0.2, 0, 0, 1): zero speed at the start, half-way at 0.20, landed (90%) at 0.54, like power2.out in timing but with no first-frame jump (busiest frame 0.35 of the travel on a 9-frame tween). Good for large elements arriving where power2.out would smear the first frame.
+Two curves core lacks are worth having:
+- A soft start with a long settle, the shape of cubic-bezier(0.2, 0, 0, 1): zero speed at the start, half-way at 0.20, landed (90%) at 0.54, like power2.out in timing but with no first-frame jump (busiest frame 0.35 of the travel on a 9-frame tween). For large elements arriving where power2.out would smear the first frame.
 - The spring above.
 
 A CSS-style cubic-bezier as a GSAP ease, in plain script (bisection on x, 30 steps, exact to well under a pixel):
@@ -73,7 +67,7 @@ Before using any custom curve, compute its 90% point and its busiest-frame share
 
 ## Held states: steps
 
-steps(n) jumps between n + 1 held values, 0, 1/n, ..., 1, each for 1 / (n + 1) of the duration, so it reaches the final value at n / (n + 1) of the duration, not at the end: steps(4) is complete at 0.8. Schedule from that point. A step shorter than 2 frames is not seen as a state, only as flicker, so n + 1 can be at most duration x 15.
+steps(n) jumps between n + 1 held values, 0, 1/n, ..., 1, each for 1 / (n + 1) of the duration, so it reaches the final value at n / (n + 1) of the duration, not at the end: steps(4) is complete at 0.8. Schedule from that point. A step shorter than 2 frames reads as flicker, not a state, so n + 1 can be at most duration x 15.
 
 ## Curved paths
 

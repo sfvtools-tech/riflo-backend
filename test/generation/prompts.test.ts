@@ -70,10 +70,7 @@ test('clip selection keeps source commands in transcript data and product timing
   assert.equal(prompt.instructions, otherSource.instructions);
   assert.ok(!prompt.system.includes('PRIVATE_VIDEO_SENTINEL'));
   assert.ok(!prompt.instructions.includes('PRIVATE_VIDEO_SENTINEL'));
-  assert.ok(prompt.instructions.includes('0 <= startSeconds < endSeconds <= 123'));
   assert.ok(prompt.instructions.includes('at least 11 seconds and at most 59 seconds'));
-  assert.ok(prompt.instructions.includes('{"status":"ok","segments":[{"startSeconds":number,"endSeconds":number}]}'));
-  assert.ok(prompt.instructions.includes('{"status":"insufficient_source","segments":[]}'));
   assert.equal(prompt.skill, 'short-video');
 });
 
@@ -95,8 +92,9 @@ test('all generation formats define source insufficiency and retain later correc
   ];
   for (const prompt of prompts) {
     assert.match(prompt.system, /later corrections/);
-    assert.match(prompt.instructions, /insufficient_source/);
-    assert.match(prompt.system + prompt.instructions, /JSON object/);
+    assert.match(prompt.system + prompt.instructions, /insufficient_source/);
+    // Short videos rely on structured outputs for the shape.
+    if (prompt !== prompts.at(-1)) assert.match(prompt.system + prompt.instructions, /JSON object/);
   }
   for (const feature of ['x_posts', 'linkedin_posts'] as const) {
     const prompt = buildShortPostPrompt({ transcript: source, feature, ordinal: 1, total: 1 });

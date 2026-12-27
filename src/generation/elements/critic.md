@@ -24,7 +24,6 @@ Judge it the way you would judge a junior's cut before it goes out. Most first p
 
 ## Answer
 
-One JSON object, nothing else:
-{"verdict": "ship" | "fix", "fixes": [{"atSeconds": number, "problem": "what looks junior or wrong in the frame at that time", "instead": "what to do instead"}]}
+verdict is "ship" or "fix". Each fix gives atSeconds, problem (what looks junior or wrong in the frame at that time) and instead (what to do instead).
 
 Rank fixes by how much each improves the short, most important first, at most 6; the weakest element's fix usually comes first. With "ship", fixes is empty.

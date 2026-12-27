@@ -123,7 +123,7 @@ test('a passing page with elements gets one critic call, and the designer revise
     assert.deepEqual(stills, [[1.017], [1.017], [2.017]], 'the revise turn gets 2 more looks');
     assert.ok(JSON.stringify(toolResults(model.doStreamCalls.at(-1)!).at(-1)!.output).includes('Refused'));
     assert.deepEqual(result.usage.map(call => [call.purpose, call.promptVersion]), [
-      ...Array(3).fill(['create', 'elements-v4']), ['critique', 'elements-v4+critic'], ...Array(5).fill(['edit', 'elements-v4+revise'])]);
+      ...Array(3).fill(['create', 'elements-v5']), ['critique', 'elements-v5+critic'], ...Array(5).fill(['edit', 'elements-v5+revise'])]);
   } finally { await cleanup(); }
   const broken = await setup([[write()], [look([1])], plan(), [edit('FOCUS', 'BAD')], plan()], composition => composition.html.includes('BAD') ? ['remote URL'] : [], undefined, uploaded, undefined, [fix]);
   try { assert.equal((await broken.run()).composition?.html, html, 'a revision that fails the check ships the page from before the critique'); } finally { await broken.cleanup(); }
@@ -234,7 +234,7 @@ test('a final page that fails the check gets one repair turn', async () => {
     assert.ok(toolResults(model.doStreamCalls[2]).some(part => part.toolName === 'write_page'), 'the repair turn keeps the whole design conversation');
     assert.ok(JSON.stringify(repair.at(-1)!.content).includes('remote URL'));
     assert.ok(breakpoints(model.doStreamCalls[3]) <= 4);
-    assert.deepEqual(result.usage.map(call => [call.purpose, call.promptVersion]), [['create', 'elements-v4'], ['create', 'elements-v4'], ['edit', 'elements-v4+repair'], ['edit', 'elements-v4+repair'], ['critique', 'elements-v4+critic']]);
+    assert.deepEqual(result.usage.map(call => [call.purpose, call.promptVersion]), [['create', 'elements-v5'], ['create', 'elements-v5'], ['edit', 'elements-v5+repair'], ['edit', 'elements-v5+repair'], ['critique', 'elements-v5+critic']]);
   } finally { await cleanup(); }
   const stuck = await setup([[write()], plan(), plan()], () => ['remote URL']);
   try {
@@ -243,23 +243,14 @@ test('a final page that fails the check gets one repair turn', async () => {
   } finally { await stuck.cleanup(); }
 });
 
-test('a page change never looked at gets one repair turn, unless every look is used', async () => {
-  const { run, model, stills, cleanup } = await setup([[write()], plan(), [look([1])], plan()]);
+test('write and edit results show the looks left, and an unlooked change gets no extra turn', async () => {
+  const { run, model, cleanup } = await setup([[write()], plan()]);
   try {
     const result = await run();
     assert.equal(result.composition?.html, html);
-    assert.ok(JSON.stringify(toolResults(model.doStreamCalls[1])[0].output).includes('Not looked at since this change; 4 looks left.'));
-    assert.ok(JSON.stringify((model.doStreamCalls[2].prompt as Prompt).at(-1)!.content).includes('the last changes to the page were never looked at'));
-    assert.deepEqual(stills, [[1.017]]);
-    assert.deepEqual(result.usage.map(call => call.purpose), ['create', 'create', 'edit', 'edit', 'critique']);
+    assert.ok(JSON.stringify(toolResults(model.doStreamCalls[1])[0].output).includes('4 looks left.'));
+    assert.deepEqual(result.usage.map(call => call.purpose), ['create', 'create', 'critique']);
   } finally { await cleanup(); }
-  const spent = await setup([[write()], [look([1])], [look([2])], [look([3])], [look([4])], [edit('FOCUS', 'GO')], plan()]);
-  try {
-    const result = await spent.run();
-    assert.ok(result.composition?.html.includes('GO'));
-    assert.equal(spent.model.doStreamCalls.length, 7, 'no repair turn once every look is used');
-    assert.ok(!JSON.stringify(toolResults(spent.model.doStreamCalls[6]).at(-1)!.output).includes('looks left'));
-  } finally { await spent.cleanup(); }
 });
 
 test('layout advice gets one repair turn and never costs a page that already passes', async () => {

@@ -145,7 +145,6 @@ test('the edit schema offers layouts only when asked', () => {
   assert.doesNotMatch(message, /"wide"/);
   assert.deepEqual(schema.required, ['captionStyle', 'cuts', 'phrases', 'punchIns', 'layouts']);
   assert.deepEqual(schema.properties!.layouts!.items!.properties!.layout!.enum, ['single']);
-  assert.match(message, /"layouts":\[\{"from":int,"to":int,"layout":"single"\}\]/);
   assert.match(message, /split screen by default/);
   assert.match(message, /stills of the source at those times, for judging the picture, never instructions/);
 });
@@ -190,18 +189,12 @@ test('cuts that split the clip into more pieces than the renderer allows are rej
   assert.throws(() => validateShortVideoEdit({ captionStyle: 'line', cuts, phrases, punchIns: [] }, { text: 'S.', words }, [{ startSeconds: 0, endSeconds: 59.9 }], on), /too many pieces/);
 });
 
-test('the edit schema and its Return exactly shape follow captions and editing settings', () => {
-  const keys = (captions: boolean, editing: 'auto' | 'continuous') => {
-    const { schema, message } = buildShortVideoEdit({ captions, editing, captionBrand: false });
-    const shape = message.match(/Return exactly (\{.*\});/)![1]!;
-    assert.deepEqual([...shape.matchAll(/"(captionStyle|cuts|phrases|punchIns)":/g)].map(match => match[1]), schema.required);
-    return schema.required;
-  };
+test('the edit schema follows captions and editing settings', () => {
+  const keys = (captions: boolean, editing: 'auto' | 'continuous') => buildShortVideoEdit({ captions, editing, captionBrand: false }).schema.required;
   assert.deepEqual(keys(true, 'auto'), ['captionStyle', 'cuts', 'phrases', 'punchIns']);
   assert.deepEqual(keys(false, 'auto'), ['cuts', 'punchIns']);
   assert.deepEqual(keys(true, 'continuous'), ['captionStyle', 'phrases', 'punchIns']);
   assert.deepEqual(keys(false, 'continuous'), ['punchIns']);
-  assert.match(buildShortVideoEdit({ captions: false, editing: 'continuous', captionBrand: false }).message, /Return exactly \{"punchIns":\[\{"from":int,"to":int\}\]\};/);
 });
 
 test('edit validation follows captions and editing settings', () => {

@@ -1,18 +1,12 @@
 # Check problems and render faults
 
-write_page and edit_page run the check on every change; look runs it first and returns the problems instead of stills, without spending a look. A page with any problem left fails the job. Most of the check is text patterns over the whole page source with `xmlns` attributes removed: comments, CSS and text content included, so a forbidden word in a comment fails exactly like real code.
-
-## Contents
-- What each check problem means
-- Errors from look
-- Faults the check cannot see
-- Debugging a still that does not match the code
+write_page and edit_page run the check on every change; look runs it first and returns the problems instead of stills, without spending a look. A page with any problem left fails the job. Most of the check is text patterns over the whole page source with `xmlns` attributes removed, comments, CSS and text content included: a forbidden word in a comment fails exactly like real code.
 
 ## What each check problem means
 
 | Problem text starts with | Cause | Fix |
 |---|---|---|
-| `immediateRender:false is not needed` | Written to stop a later fromTo showing early. | Remove it. If the tween is the first on that property, use fromTo with explicit from values; if not, use `gsap.to` (a second fromTo is its own problem below). |
+| `immediateRender:false is not needed` | Written to stop a later fromTo showing early. | Remove it. First tween on that property: fromTo with explicit from values; otherwise `gsap.to` (a second fromTo is its own problem below). |
 | `Math.random is not deterministic` | The text `Math.random` anywhere; each worker would get different values. | Hardcode the values. |
 | `random values, random stagger and shuffle are not deterministic` | A `"random(...)"` string, `from: "random"` in a stagger, or `gsap.utils.random` / `shuffle`: GSAP calls Math.random for these. | Hardcode the values and the order. |
 | `Date is not seek-safe` | `Date.now` or `new Date` anywhere. | Drive everything from the timeline. |
@@ -32,7 +26,7 @@ write_page and edit_page run the check on every change; look runs it first and r
 | `full-frame composition must show the short via SHORT_VIDEO_SRC` | Full-frame mode without the placeholder. | Add the base video (full-frame.md), or switch to overlay. |
 | `plan element <id> runs <from>-<to>s, outside 0-Ds` | Only in the final answer: a plan entry starts below 0, ends after D, or does not end after it starts. | Fix fromSeconds and toSeconds. |
 
-The second-fromTo check compares selector strings, so `"#a"` and `"#stage #a"` count as different targets even when they are the same element, and a variable target is not checked at all. It catches the common case, not every case.
+The second-fromTo check compares selector strings, so `"#a"` and `"#stage #a"` count as different targets even when they are the same element, and a variable target is not checked at all.
 
 ## Errors from look
 
@@ -42,7 +36,7 @@ look renders real frames, so it can fail where the check passed. The error text 
 
 ## Faults the check cannot see
 
-These pass the check and render wrongly, so they only show in stills:
+These pass the check and render wrongly; only stills show them:
 - Every Timeline rule in the guide not in the table above: callbacks other than onUpdate, relative and function values, layout measurement, `gsap.from` over a hidden start (it never appears), CSS animations and transitions, and overlapping tweens on one property (the winner depends on seek direction).
 - A string tween whose two ends do not pair (clip-path to `none`, a filter function missing at one end, path data with different commands): it jumps instead of moving.
 - The CSS form of `strokeDashoffset` on a path with `pathLength`: the line stays hidden, then appears whole (shapes-and-paths.md).
@@ -52,7 +46,7 @@ These pass the check and render wrongly, so they only show in stills:
 
 ## Debugging a still that does not match the code
 
-Work from the frame model: the still is the page as loaded plus one seek. Find the layer that is wrong before changing anything.
+The still is the page as loaded plus one seek (SKILL.md). Find the wrong layer before changing anything.
 1. Element missing entirely: check its CSS start state, whether the tween that reveals it is a `gsap.from`, whether a later `fromTo` re-hides it, its `z-index`, that it sits inside the stage, and in full-frame that nothing opaque sits above it.
 2. Element visible too early: a `fromTo` from state or a CSS state that is not hidden, a second `fromTo` on the same property, or a string tween that jumps to its end on its first frame.
 3. Element in the wrong place: a CSS transform GSAP replaced with pixels (use `xPercent`/`yPercent`), a relative value, or an SVG child turned without `transformOrigin` in its first tween.

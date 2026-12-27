@@ -38,7 +38,7 @@ test('all video targets are soft and continuous instructions require one segment
     assert.match(prompt.instructions, new RegExp(`about ${duration} seconds`));
     assert.match(prompt.instructions, /soft target, not an exact duration or a minimum/);
     assert.match(prompt.instructions, /at least 10 seconds and at most 90 seconds/);
-    assert.match(prompt.instructions, /exactly one segment object/);
+    assert.match(prompt.instructions, /exactly one continuous excerpt/);
     assert.match(prompt.system, /exactly one continuous segment/);
   }
   const auto = buildShortVideoPrompt({ sentences: [[0, 10, 'Start first.']], actualDurationSeconds: 70, settings: { duration: 'auto', editing: 'auto' } });

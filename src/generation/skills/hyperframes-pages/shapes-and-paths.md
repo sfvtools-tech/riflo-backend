@@ -1,14 +1,6 @@
 # Shapes, lines and paths
 
-How to draw marks that render as planned: inline SVG, strokes that draw on, plain HTML lines and bars, and paths that change shape. Mask and clip mechanics are in masks-and-clipping.md.
-
-## Contents
-- SVG in the page
-- Drawing a stroke on
-- Lines and bars as HTML
-- Changing a shape
-- Transforms on SVG elements
-- Marks on text
+Inline SVG, strokes that draw on, HTML lines and bars, and paths that change shape. Mask and clip mechanics are in masks-and-clipping.md.
 
 ## SVG in the page
 
@@ -19,7 +11,7 @@ How to draw marks that render as planned: inline SVG, strokes that draw on, plai
 
 ## Drawing a stroke on
 
-Checked in this renderer, in stills at the start, middle and after the end:
+Checked here, in stills at the start, middle and after the end:
 - On the path: `pathLength="1" stroke-dasharray="1 1" stroke-dashoffset="1"` in the markup.
 - On the timeline: `tl.to("#path", { attr: { "stroke-dashoffset": 0 }, duration, ease }, time)`. The path draws from its start point to its end.
 - The CSS form (`strokeDashoffset: 0`) on a path with `pathLength` does not draw: the line stays hidden for the whole tween and appears whole at its end. Use the attr form.
@@ -31,13 +23,13 @@ Checked in this renderer, in stills at the start, middle and after the end:
 
 ## Lines and bars as HTML
 
-A straight line or bar is simpler as a div with a background:
+A straight line or bar is simpler as a div with a background.
 - Grow it with `scaleX` (or `scaleY`) from 0 with `transformOrigin` at its start edge. A line growing from its start edge is a draw, not an object appearing from nothing.
 - Do not scale a div that has a radius or border: scaling stretches both. Reveal it with a clip-path wipe instead (masks-and-clipping.md), which keeps the corners true.
 
 ## Changing a shape
 
-Core GSAP tweens the `d` attribute as a string, number by number (checked): `tl.to("#p", { attr: { d: "M20 200 L 200 20 L 400 180" } })`. That only morphs when both paths have the same commands in the same order with the same count of numbers; otherwise the shape jumps at the end. Write both states yourself with matching structure, absolute commands only (`M L C Q`, not `m l c q`, since relative commands accumulate and a small change moves every later point), and the same number of points: add points to the simpler shape where it needs to bend.
+Core GSAP tweens the `d` attribute number by number (checked): `tl.to("#p", { attr: { d: "M20 200 L 200 20 L 400 180" } })`. That only morphs when both paths have the same commands in the same order with the same count of numbers; otherwise the shape jumps at the end. Write both states yourself with matching structure, absolute commands only (`M L C Q`, not `m l c q`, since relative commands accumulate and a small change moves every later point), and the same number of points: add points to the simpler shape where it needs to bend.
 - `points` on a polygon or polyline tweens the same way.
 - A circle's `r`, a rect's `width`, `height`, `rx`, and any `x`, `y` tween as attributes.
 - For a shape that moves along a curve, there is no MotionPath plugin: tween `x` and `y` as two tweens with the same start and duration but different eases (x on sine.out with y on sine.in travels a quarter-arc that leaves horizontally and arrives vertically), or use `keyframes` for a path of points.

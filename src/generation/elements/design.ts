@@ -12,7 +12,7 @@ import type { VideoElements } from '../video.js';
 import { createElementsRenderer } from './render.js';
 import type { Composition, ElementsInput, ElementsRenderer, ElementsResult } from './types.js';
 
-export const elementsPromptVersion = 'elements-v4';
+export const elementsPromptVersion = 'elements-v5';
 // Same on every call so the cache holds; raise after the eval if quality needs it.
 const graphicsEffort = 'low';
 // Thinking counts against this; at 16000 the design call hit the cap on 2 of 5 spike shorts.
@@ -126,8 +126,6 @@ export async function designElements(input: ElementsInput, deps: {
   let page: Page | undefined;
   let looks = 0;
   let lookLimit = maxLooks;
-  // True after a page change no look has shown yet.
-  let unlooked = false;
   let container: string | undefined;
   const uploaded = deps.skills ?? uploadedSkills;
   // Breakpoints: the guide, the short's data, the previous step's last message and this step's last message.
@@ -136,14 +134,13 @@ export async function designElements(input: ElementsInput, deps: {
   const anthropicOptions = { structuredOutputMode: 'outputFormat', fallbacks: 'default', ...(knownModel ? { thinking: knownModel.thinking, effort: graphicsEffort } : {}) } as const;
   const pageProblems = (current: Page) => deps.renderer.check({ ...current, plan: { elements: [], skipped: '' } }, input);
   const report = (problems: string[]) => {
-    unlooked = true;
     const status = problems.length ? tagged('renderer_problems', problems) : 'no problems';
-    return looks < lookLimit ? `${status}\nNot looked at since this change; ${lookLimit - looks} looks left.` : status;
+    return `${status}\n${lookLimit - looks} looks left.`;
   };
 
   const tools = {
     write_page: tool({
-      description: 'Sets the whole page. Returns the renderer check problems, or "no problems".',
+      description: 'Sets the whole page: mode "overlay" or "full-frame", and the complete html. Runs the renderer check and returns every problem with its fix, or "no problems". Use edit_page for changes smaller than the page.',
       inputSchema: jsonSchema<Page>(object({ mode: { type: 'string', enum: ['overlay', 'full-frame'] }, html: text })),
       execute: async (next: Page) => {
         // The schema is advisory: an unknown mode would skip the full-frame check and then render as full-frame.
@@ -154,7 +151,7 @@ export async function designElements(input: ElementsInput, deps: {
       },
     }),
     edit_page: tool({
-      description: 'Find/replace edits on the current page, applied in order; each find must occur exactly once. Returns the check problems, or the error and no edit applied.',
+      description: 'Find/replace edits on the current page, applied in order; each find must occur exactly once in the page as edited so far and is replaced by its replace. Returns the check problems, or which edit failed and why, with no edit applied.',
       inputSchema: jsonSchema<{ edits: Edit[] }>(object({ edits: { type: 'array', items: object({ find: text, replace: text }) } })),
       execute: async ({ edits }: { edits: Edit[] }) => {
         if (!page) return 'There is no page yet; call write_page first.';
@@ -165,7 +162,7 @@ export async function designElements(input: ElementsInput, deps: {
       },
     }),
     look: tool({
-      description: `PNG stills (540 px wide) of the current page over the short at the given times in seconds, each showing the frame its time falls in (labelled with that frame's midpoint), up to ${maxLookTimes} times per call and ${maxLooks} calls in all. A page that fails the check returns its problems instead.`,
+      description: `PNG stills at half scale (540 px wide, so 40 px text shows as 20 px) of the current page over the short at the given times in seconds, each showing the frame its time falls in (labelled with that frame's midpoint), up to ${maxLookTimes} times per call, within the look budget. A page that fails the check returns its problems instead.`,
       inputSchema: jsonSchema<{ times: number[] }>(object({ times: { type: 'array', items: seconds } })),
       execute: async ({ times }: { times: number[] }): Promise<LookOutput> => {
         if (!page) return { text: 'There is no page yet; call write_page first.' };
@@ -178,7 +175,6 @@ export async function designElements(input: ElementsInput, deps: {
         if (!valid.length) return { text: `No valid times; use times from 0 to ${input.durationSeconds} s.` };
         looks++;
         const paths = await deps.renderer.stills({ ...shown, plan: { elements: [], skipped: '' } }, input, valid);
-        unlooked = false;
         return { text: `Look ${looks} of ${lookLimit}.`, stills: await Promise.all(paths.map(async (path, index) => ({ time: valid[index], data: (await readFile(path)).toString('base64') }))) };
       },
       toModelOutput: ({ output }: { output: LookOutput }) => output.stills
@@ -278,7 +274,7 @@ export async function designElements(input: ElementsInput, deps: {
     const content: UserContent = [
       { type: 'text', text: `${tagged('words', words)}\nwords are [text, start, end] in seconds; the short is ${round2(input.durationSeconds)} s.\n${tagged('plan', composition.plan)}\nFrames of the finished short follow: entrance strips and stills, in time order.` },
       ...(await Promise.all(images.map(image => readFile(image.path)))).flatMap((data, index): Part[] => [{ type: 'text', text: images[index].label }, { type: 'file', data, mediaType: 'image/png' }]),
-      { type: 'text', text: 'Critique it. Answer with the JSON object only.' },
+      { type: 'text', text: 'Critique it.' },
     ];
     const startedAt = now();
     let streamError: unknown;
@@ -324,7 +320,7 @@ export async function designElements(input: ElementsInput, deps: {
     const first: ModelMessage = { role: 'user', content: [
       { type: 'text', text: `${tagged('short', short)}\nwords are [text, start, end] in seconds on the short's clock. shots are on the same clock; face is the speaker's face box in output pixels, null when no face was detected in that shot (never a guess); face2, when present, is the second person's face in a split-screen shot, or in a wide-layout shot the same speaker in the whole-frame card above the close-up (face). captionPages are the burned-in caption pages, null when captions are off; a page's box, when present, replaces captionBox while it shows. Font metrics are fractions of the font size; descender is a positive fraction below the baseline. Stills of the short follow.` },
       ...stills.flatMap(({ time, image }): Part[] => [{ type: 'text', text: `Short at ${time} s` }, { type: 'file', data: image, mediaType: 'image/jpeg' }]),
-      { type: 'text', text: `Design the graphics for this short with the tools, then return the plan. The page that ships is the current page. Look budget: ${maxLooks} look calls of up to ${maxLookTimes} times each.`, providerOptions: ephemeralCache },
+      { type: 'text', text: `Design the graphics for this short with the tools, then return the plan. The page that ships is the current page. Budget: ${maxSteps} steps, ${maxLooks} look calls of up to ${maxLookTimes} times each.`, providerOptions: ephemeralCache },
     ] };
 
     const designed = await run(system, [first], maxSteps, 'create', elementsPromptVersion);
@@ -336,11 +332,10 @@ export async function designElements(input: ElementsInput, deps: {
     // A page that already passes its checks only gets advice; if the repair for advice fails, that page ships.
     const shippable = problems.length ? null : { page: page!, plan: plan! };
     if (shippable) {
-      if (unlooked && looks < maxLooks) problems.push('the last changes to the page were never looked at: look at the moments they changed and fix what you see');
       problems.push(...await deps.renderer.measure({ ...shippable.page, plan: shippable.plan }, input).catch(() => { input.signal.throwIfAborted(); return []; }));
     }
     if (problems.length) {
-      const repair: ModelMessage = { role: 'user', content: `${tagged('renderer_problems', problems)}\n${shippable ? 'Fix what is real' : 'The current page and plan cannot ship. Fix them'} with the tools, then return the plan again.` };
+      const repair: ModelMessage = { role: 'user', content: `${tagged('renderer_problems', problems)}\n${shippable ? 'Fix what is real' : 'The current page and plan cannot ship. Fix them'} with the tools, then return the plan again. Budget: ${repairSteps} steps.` };
       try {
         const repaired = await run(system, [...history, repair], repairSteps, 'edit', `${elementsPromptVersion}+repair`);
         plan = repaired.plan;
