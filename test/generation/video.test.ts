@@ -291,7 +291,7 @@ test('punch-ins and eased zooms preserve every video frame and stay within one f
       edit: { cuts: [], phrases: [], punchIns: (['punch', 'push', 'pull'] as const).map((move, i) => ({ from: 2 * i + 1, to: 2 * i + 1, move, scale: 1.2, curve: 'ease-in-out' as const })) } },
       { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 50_000_000 }, uid: 'alice', id: 'punch', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1, batch: { controls: { formats: { short_videos: { captions: false } } } } } as GenerationClaim,
       { text: words.map(word => word.text).join(' '), words, shots: [{ start: 0, end: 6, face: { cx: 0.45, cy: 0.4, width: 0.3, height: 0.2 } }, { start: 6, end: 8, face: null }, { start: 8, end: 12, face: { cx: 0.55, cy: 0.4, width: 0.3, height: 0.2 } }] }, new AbortController().signal);
-    assert.equal(events.filter(event => event.type === 'zoom_in').length, 3, 'All three moves must actually render.');
+    assert.deepEqual(events.map(event => event.type), ['zoom_in', 'zoom_out', 'zoom_out', 'zoom_in'], 'All three moves render; only visible jumps are events (a push starts gradually, a pull ends wide).');
     const { stdout } = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-show_entries', 'stream=codec_type,duration,nb_frames', '-of', 'json', output]);
     const { streams } = JSON.parse(stdout) as { streams: Array<{ codec_type: string; duration: string; nb_frames: string }> };
     const video = streams.find(stream => stream.codec_type === 'video')!;

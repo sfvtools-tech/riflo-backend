@@ -43,9 +43,9 @@ export function punchSchedule(plan: ShortVideoContent, transcript: Transcript, s
       if (next && next.startFrame <= global) continue;
       if (next && next.startFrame - base < endFrame) { if (next.startFrame - global < fps) continue; endFrame = next.startFrame - base; }
       if (endFrame <= startFrame) continue;
-      // A move holds to its sentence end, so the next one cuts it short; one left with nothing is dropped.
+      // A move holds to its sentence end, so the next one cuts it short; one left under 1 s is dropped.
       const previous = punches.at(-1);
-      if (previous && previous.endFrame > startFrame) { previous.endFrame = startFrame; if (previous.endFrame <= previous.startFrame) punches.pop(); }
+      if (previous && previous.endFrame > startFrame) { previous.endFrame = startFrame; if (previous.endFrame - previous.startFrame < fps) punches.pop(); }
       punches.push({ startFrame, endFrame, level, move: punch.move, curve: punch.curve });
     }
     base += frames; return punches;

@@ -741,9 +741,10 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         const audioSegments = renderSegments.map((segment, index) => {
           if (index > 0) cuts.push({ frame: pictureFrame, segmentIndex: index, zoom: 1, change: 'cut' });
           for (const stretch of stretches[index]!) {
-            if (stretch.startFrame > 0 || !stretches[index - 1]?.some(p => p.endFrame === videoFrames[index - 1]))
+            // Only visible jumps count: a push starts gradually and a pull ends on the normal frame.
+            if (stretch.move !== 'push' && (stretch.startFrame > 0 || !stretches[index - 1]?.some(p => p.endFrame === videoFrames[index - 1])))
               visualEvents.push({ type: 'zoom_in', frame: pictureFrame + stretch.startFrame, segmentIndex: index });
-            if (stretch.endFrame < videoFrames[index]! || !stretches[index + 1]?.some(p => p.startFrame === 0))
+            if (stretch.move !== 'pull' && (stretch.endFrame < videoFrames[index]! || !stretches[index + 1]?.some(p => p.startFrame === 0)))
               visualEvents.push({ type: 'zoom_out', frame: pictureFrame + stretch.endFrame, segmentIndex: index });
           }
           pictureFrame += videoFrames[index]!;

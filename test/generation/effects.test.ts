@@ -24,12 +24,14 @@ test('punches are static, not counted or spaced, and capped at 1.5x total upscal
   assert.deepEqual(punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 720, height: 1280 }), [[]], '720p portrait is already 1.5x up');
   assert.ok(Math.abs(punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 810, height: 1440 })[0]![0]!.level - 1.125) < 1e-9, '1.5x total over a 1.33x base');
 });
-test('close punches all land; one holding past the next is cut short there', () => {
-  const words = Array.from({ length: 8 }, (_, i) => ({ text: i === 3 ? 'end.' : 'word', start: i, end: i + 1 }));
+test('close punches all land; one holding past the next is cut short there, or dropped under 1 s', () => {
+  let words = Array.from({ length: 8 }, (_, i) => ({ text: i === 3 ? 'end.' : 'word', start: i, end: i + 1 }));
   const at = (punchIns: Array<{ from: number; to: number }>) => punchSchedule({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 8 }], edit: { cuts: [], phrases: [], punchIns: punchIns.map(p => ({ ...p, move: 'punch' as const, scale: 1.2, curve: 'ease-out' as const })) } },
     { text: '', words, shots: [{ start: 0, end: 8, face }] }, [{ startSeconds: 0, endSeconds: 8 }], [0, 0], { width: 1440, height: 2560 })[0]!.map(p => [p.startFrame, p.endFrame]);
   assert.deepEqual(at([{ from: 0, to: 0 }, { from: 1, to: 1 }, { from: 2, to: 2 }]), [[0, 30], [30, 60], [60, 120]]);
   assert.deepEqual(at([{ from: 0, to: 0 }]), [[0, 120]]);
+  words = words.map(w => ({ ...w, start: w.start / 2, end: w.end / 2 }));
+  assert.deepEqual(at([{ from: 0, to: 0 }, { from: 1, to: 1 }, { from: 3, to: 3 }]), [[15, 45], [45, 60]], 'a half-second move is dropped, not flashed');
 });
 test('an eased move keeps a level a punch would drop: its minimum is 1.05x', () => {
   const shots = [{ start: 0, end: 80, face: { cx: 0.5, cy: 0.4, width: 0.1, height: 0.38 } }];
