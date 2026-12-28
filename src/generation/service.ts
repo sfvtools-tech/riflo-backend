@@ -272,8 +272,7 @@ function publicBatch(batch: GenerationBatch): PublicGenerationBatch {
     slots: batch.slots.map(({ id, feature, status, errorCode, charge, maxCredits, deliveredCredits, deliveredPosts }) => ({ id, feature, status, errorCode: status === 'failed' ? errorCode ?? null : null, ...(charge ? { credits: maxCredits !== undefined && status === 'failed' ? 0 : deliveredCredits ?? charge.credits } : {}), ...(maxCredits !== undefined ? { maxCredits } : {}), ...(deliveredPosts !== undefined ? { deliveredPosts } : {}) })),
     errorCode: batchError(batch),
     ...(batch.brand ? { brand: { status: batch.brand.status, ...(batch.brand.writingStatus ? { writingStatus: batch.brand.writingStatus } : {}), ...(batch.brand.visualStatus ? { visualStatus: batch.brand.visualStatus } : {}) } } : {}),
-    // Batches saved before null kept short_videos.duration "auto"; it means the same as null.
-    ...(batch.controls ? { controls: (batch.controls.formats?.short_videos?.duration as unknown) === 'auto' ? { ...batch.controls, formats: { ...batch.controls.formats, short_videos: { ...batch.controls.formats.short_videos, duration: null } } } : batch.controls } : {}),
+    ...(batch.controls ? { controls: batch.controls } : {}),
   };
 }
 function publicOutput(output: GeneratedOutput, projectId: string) {
