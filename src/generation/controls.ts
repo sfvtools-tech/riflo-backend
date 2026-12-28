@@ -19,9 +19,11 @@ export const controlChoices = {
 } as const;
 export type FormatControls = {
   [Feature in keyof typeof controlChoices]: {
-    [Key in keyof typeof controlChoices[Feature]]?: typeof controlChoices[Feature][Key] extends readonly (infer Choice)[] ? Choice : never;
+    [Key in keyof typeof controlChoices[Feature]]?: (typeof controlChoices[Feature][Key] extends readonly (infer Choice)[] ? Choice : never) | (Key extends 'duration' ? null : never);
   };
 };
+// null means Riflo picks the clip length. Saved defaults from before null kept "auto".
+const nullable = (feature: string, key: string) => feature === 'short_videos' && key === 'duration';
 export type GenerationDefaults = Partial<FormatControls>;
 export type GenerationControls = { focus?: string; sourceWindow?: { startSeconds: number; endSeconds: number }; formats?: GenerationDefaults };
 export type ControlsSnapshot = GenerationControls & {
@@ -39,7 +41,7 @@ export const builtinControls: GenerationDefaults = {
   x_posts: { length: 'auto', mode: 'single' }, linkedin_posts: { length: 'auto' },
   blogs: { length: 'auto' }, newsletters: { length: 'auto' },
   carousels: { density: 'auto', theme: 'auto' },
-  short_videos: { duration: 'auto', editing: 'auto', captions: true },
+  short_videos: { duration: null, editing: 'auto', captions: true },
 };
 export function shortVideoSettings(controls?: ControlsSnapshot) {
   const video = controls?.formats.short_videos;
@@ -95,7 +97,11 @@ function parseFormats(value: unknown, { lenient, requireCompleteThread, dropped 
     const fields: Record<string, unknown> = {};
     for (const key of Object.keys(choices)) {
       if (!Object.hasOwn(supplied, key)) continue;
-      if (!choices[key]!.includes(supplied[key])) {
+      if (lenient && nullable(feature, key) && supplied[key] === 'auto') {
+        fields[key] = null;
+        continue;
+      }
+      if (!choices[key]!.includes(supplied[key]) && !(nullable(feature, key) && supplied[key] === null)) {
         if (!lenient) invalid();
         dropped?.push(`${feature}.${key}`);
         continue;

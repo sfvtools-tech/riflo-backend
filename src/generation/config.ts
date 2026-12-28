@@ -137,7 +137,7 @@ export const shortVideoLimits = {
   maxSegments: 3,
   tightenGapSeconds: 0.5,
   maxRenderSegments: 24,
-  durationChoices: ['auto', ...videoDurations] as const,
+  durationChoices: videoDurations,
   width: 1080,
   height: 1920,
   framesPerSecond: videoFps,

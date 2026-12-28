@@ -6,7 +6,7 @@ import { createHandler } from '../../src/http/app.js';
 import { featureIds, quotaKeys } from '../../src/access/policy.js';
 import { createGenerationService, type GenerationBatch, type GenerationStore } from '../../src/generation/service.js';
 import { generationRequestFingerprint } from '../../src/generation/firestore.js';
-import { createGenerationDefaultsService, parseGenerationControls, parseGenerationDefaults, readGenerationDefaults, resolveGenerationControls, validateControlsWindow, type GenerationDefaults } from '../../src/generation/controls.js';
+import { builtinControls, controlChoices, createGenerationDefaultsService, parseGenerationControls, parseGenerationDefaults, readGenerationDefaults, resolveGenerationControls, validateControlsWindow, type GenerationDefaults } from '../../src/generation/controls.js';
 
 const selection = { x_posts: 1, linkedin_posts: 0 };
 test('controls reject unknown shapes, unselected parameters and invalid windows before work', () => {
@@ -19,7 +19,7 @@ test('controls reject unknown shapes, unselected parameters and invalid windows 
   validateControlsWindow(writing, 1);
   assert.throws(() => validateControlsWindow(writing, 0.5), /original video/);
   assert.throws(() => validateControlsWindow(writing, null), /original video/);
-  for (const input of [{ focus: 'private' }, { sourceWindow: {} }, { uid: 'other' }, { short_videos: { duration: 20 } }, { x_posts: { mode: 'thread' } }, { x_posts: { mode: 'thread', maxPosts: 5 } }]) assert.throws(() => parseGenerationDefaults(input));
+  for (const input of [{ focus: 'private' }, { sourceWindow: {} }, { uid: 'other' }, { short_videos: { duration: 20 } }, { short_videos: { duration: 'auto' } }, { x_posts: { mode: 'thread' } }, { x_posts: { mode: 'thread', maxPosts: 5 } }]) assert.throws(() => parseGenerationDefaults(input));
   assert.deepEqual(parseGenerationDefaults({ x_posts: { mode: 'single', maxPosts: 5, numbering: 'include' } }), { x_posts: { mode: 'single', maxPosts: 5, numbering: 'include' } });
   const singleResolved = resolveGenerationControls({}, selection, { status: 'resolved', defaults: { x_posts: { mode: 'single', maxPosts: 5, numbering: 'include' } } });
   assert.deepEqual(singleResolved.formats.x_posts, { length: 'auto', mode: 'single' });
@@ -223,6 +223,13 @@ test('new video captions default On (true) while saved and explicit choices keep
   }
   const retired = createGenerationDefaultsService({ read: async () => ({ short_videos: { captions: 'clean', duration: 30 }, retired_format: { length: 'short' } }), save: async () => {} });
   assert.deepEqual(await retired.get('alice'), { short_videos: { duration: 30 } });
+  // Auto is null now: explicit null is accepted and a saved "auto" from before the migration reads as null.
+  assert.deepEqual(controlChoices.short_videos.duration, [15, 30, 45, 60, 90]);
+  assert.equal(builtinControls.short_videos!.duration, null);
+  assert.deepEqual(parseGenerationDefaults({ short_videos: { duration: null } }), { short_videos: { duration: null } });
+  assert.deepEqual(parseGenerationControls({ formats: { short_videos: { duration: null } } }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }).formats, { short_videos: { duration: null } });
+  const unmigrated = createGenerationDefaultsService({ read: async () => ({ short_videos: { duration: 'auto' } }), save: async () => {} });
+  assert.deepEqual(await unmigrated.get('alice'), { short_videos: { duration: null } });
   assert.ok(warnings.mock.calls.some(call => String(call.arguments[1]).includes('generation_defaults.stored_fields_dropped')));
   assert.throws(() => parseGenerationDefaults({ short_videos: { captions: 'clean' } }), { code: 'invalid_generation_controls' });
 });
