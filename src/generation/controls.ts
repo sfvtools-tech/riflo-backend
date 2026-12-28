@@ -97,10 +97,6 @@ function parseFormats(value: unknown, { lenient, requireCompleteThread, dropped 
     const fields: Record<string, unknown> = {};
     for (const key of Object.keys(choices)) {
       if (!Object.hasOwn(supplied, key)) continue;
-      if (lenient && nullable(feature, key) && supplied[key] === 'auto') {
-        fields[key] = null;
-        continue;
-      }
       if (!choices[key]!.includes(supplied[key]) && !(nullable(feature, key) && supplied[key] === null)) {
         if (!lenient) invalid();
         dropped?.push(`${feature}.${key}`);
