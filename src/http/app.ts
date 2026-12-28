@@ -39,7 +39,7 @@ export type Dependencies = {
   projects?: ProjectService;
   generation?: GenerationService;
   generationConfigured?: boolean;
-  readOutputAsset?: (path: string, signal?: AbortSignal, maxBytes?: number) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }>;
+  readOutputAsset?: (path: string, signal?: AbortSignal, maxBytes?: number, slotWaitMilliseconds?: number) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }>;
   implementedFeatures?: readonly FeatureId[];
   sourceAvailability?: SourceAccess['availability'];
   sourceValidation?: SourceAccess['validate'];
@@ -85,6 +85,8 @@ const methods: Record<string, string[]> = {
   '/v1/usage': ['GET'],
 };
 const thumbnailMaxBytes = 256 * 1024;
+// A library page asks for many posters at once, so a thumbnail briefly waits for a busy storage read slot; downloads fail fast.
+const thumbnailSlotWaitMilliseconds = 2000;
 const assetExtensions: Record<string, string> = { 'video/mp4': 'mp4', 'image/png': 'png', 'image/jpeg': 'jpg' };
 const idempotencyKey = (request: IncomingMessage) => typeof request.headers['idempotency-key'] === 'string' ? request.headers['idempotency-key'] : '';
 const observationBusy = (status: number) => new HttpError(status, 'observation_busy', 'Progress observation is busy. Try again shortly.', { retryAfterSeconds: 5 });
@@ -376,7 +378,9 @@ export function createHandler(dependencies: Dependencies): RequestListener {
           const onAbort = () => { void cancelReader(); };
           validationSignal.addEventListener('abort', onAbort, { once: true });
           try {
-            const file = await dependencies.readOutputAsset(asset.storagePath, validationSignal, thumbnailMatch ? thumbnailMaxBytes : undefined);
+            const file = await (thumbnailMatch
+              ? dependencies.readOutputAsset(asset.storagePath, validationSignal, thumbnailMaxBytes, thumbnailSlotWaitMilliseconds)
+              : dependencies.readOutputAsset(asset.storagePath, validationSignal));
             reader = file.body.getReader();
             if (validationSignal.aborted) { await abortBeforeHeaders(); return; }
             first = await reader.read();

@@ -533,9 +533,10 @@ test('the owner reads a ready project thumbnail; others and projects without one
   const gate = new Promise<void>(resolve => { open = resolve; });
   const server = createServer(createHandler({
     verifyToken: async token => ({ uid: token }), loadGrant: async () => grant, now: () => new Date(now), projects: fixture.service,
-    readOutputAsset: async (path, _signal, maxBytes) => {
+    readOutputAsset: async (path, _signal, maxBytes, slotWaitMilliseconds) => {
       reads.push(path);
       assert.equal(maxBytes, 256 * 1024);
+      assert.equal(slotWaitMilliseconds, 2000);
       // Each read stays open until the gate, so three at once would pass the per-account download limit of 2.
       return { body: new ReadableStream({ start: controller => controller.enqueue(new TextEncoder().encode('jpeg-')), pull: async controller => { await gate; controller.enqueue(new TextEncoder().encode('bytes')); controller.close(); } }), contentType: 'image/jpeg' };
     },

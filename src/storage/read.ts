@@ -6,6 +6,7 @@ import { createStorageThread, decodeWorkerFailure, storageAborted, storageFailur
 export const maxConcurrentStorageReads = 8;
 export const maxStorageReadBytes = 6 * 1024 ** 3;
 const readers = new Set<() => Promise<void>>();
+const slotWaiters = new Set<() => void>();
 export type StorageReadOptions = { maxBytes?: number; milliseconds?: number; signal?: AbortSignal };
 
 /** A read owns its SDK/auth worker, so cancellation cannot leave pre-header I/O alive. */
@@ -31,7 +32,7 @@ export class StorageReadWorker {
       if (error && !('code' in error)) error = decodeWorkerFailure(error.message, true) ?? error;
       clearTimeout(timer); signal?.removeEventListener('abort', abort);
       // A completed close is proof that even pre-header SDK/auth sockets are gone.
-      void terminate().then(() => { readers.delete(dispose); destroy(error, done); });
+      void terminate().then(() => { readers.delete(dispose); for (const wake of slotWaiters) wake(); destroy(error, done); });
     };
     const abort = () => output.destroy(storageAborted());
     const timer = setTimeout(() => output.destroy(storageFailure('storage_read_timeout')), milliseconds);
@@ -51,6 +52,17 @@ export class StorageReadWorker {
 
 export function readStorageFile(bucket: StorageBucket, path: string, options?: StorageReadOptions): Readable {
   return new StorageReadWorker(storageReadContext(bucket)).read(path, options);
+}
+
+/** Resolves once a read slot frees, the time runs out or the signal aborts, whichever is first; the caller's next read decides. */
+export function waitForStorageReadSlot(milliseconds: number, signal?: AbortSignal): Promise<void> {
+  if (readers.size < maxConcurrentStorageReads || signal?.aborted || milliseconds <= 0) return Promise.resolve();
+  return new Promise(resolve => {
+    const done = () => { clearTimeout(timer); slotWaiters.delete(done); signal?.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, milliseconds);
+    slotWaiters.add(done);
+    signal?.addEventListener('abort', done, { once: true });
+  });
 }
 
 export async function disposeStorageReads() { await Promise.all([...readers].map(dispose => dispose())); }
