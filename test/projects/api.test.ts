@@ -533,9 +533,8 @@ test('the owner reads a ready project thumbnail; others and projects without one
   const gate = new Promise<void>(resolve => { open = resolve; });
   const server = createServer(createHandler({
     verifyToken: async token => ({ uid: token }), loadGrant: async () => grant, now: () => new Date(now), projects: fixture.service,
-    readOutputAsset: async (path, _signal, maxBytes, slotWaitMilliseconds, milliseconds) => {
+    readOutputAsset: async (path, _signal, slotWaitMilliseconds, milliseconds) => {
       reads.push(path);
-      assert.equal(maxBytes, 256 * 1024);
       assert.equal(slotWaitMilliseconds, 2000);
       assert.equal(milliseconds, 10_000);
       // Each read stays open until the gate, so four at once pass the download limit of 2 and a fifth hits the thumbnail cap of 4.

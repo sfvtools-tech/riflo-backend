@@ -12,7 +12,6 @@ import { driveCallbackPath } from '../sources/drive/config.js';
 import type { DriveService } from '../sources/drive/service.js';
 import type { DriveFileService } from '../sources/drive/files.js';
 import { OperationSupersededError, type ProjectService } from '../projects/service.js';
-import { thumbnailMaxBytes } from '../projects/source.js';
 import { applyGenerationConfiguration, generationBodyLimit, type GenerationService } from '../generation/service.js';
 import { parseYouTubeLink, type SourceAccess } from '../sources/source.js';
 import { acknowledgeOperation, streamOperation, type Operation, type OperationObserver } from "./operations.js";
@@ -40,7 +39,7 @@ export type Dependencies = {
   projects?: ProjectService;
   generation?: GenerationService;
   generationConfigured?: boolean;
-  readOutputAsset?: (path: string, signal?: AbortSignal, maxBytes?: number, slotWaitMilliseconds?: number, milliseconds?: number) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }>;
+  readOutputAsset?: (path: string, signal?: AbortSignal, slotWaitMilliseconds?: number, milliseconds?: number) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }>;
   implementedFeatures?: readonly FeatureId[];
   sourceAvailability?: SourceAccess['availability'];
   sourceValidation?: SourceAccess['validate'];
@@ -383,7 +382,7 @@ export function createHandler(dependencies: Dependencies): RequestListener {
           validationSignal.addEventListener('abort', onAbort, { once: true });
           try {
             const file = await (thumbnailMatch
-              ? dependencies.readOutputAsset(asset.storagePath, validationSignal, thumbnailMaxBytes, thumbnailSlotWaitMilliseconds, thumbnailReadMilliseconds)
+              ? dependencies.readOutputAsset(asset.storagePath, validationSignal, thumbnailSlotWaitMilliseconds, thumbnailReadMilliseconds)
               : dependencies.readOutputAsset(asset.storagePath, validationSignal));
             reader = file.body.getReader();
             if (validationSignal.aborted) { await abortBeforeHeaders(); return; }

@@ -9,6 +9,7 @@ import { acceptedSourceLimits, sourceBoundsError, type SourceLimits } from '../a
 import { HttpError } from '../shared/id.js';
 import type { SourceDownload, SourceAccess } from '../sources/source.js';
 import type { JobClaim, ImportResult, ImportProgress } from './service.js';
+import { thumbnailMaxBytes } from '../generation/assets.js';
 import { traceWorkerAwait, workerTrace } from '../worker-trace.js';
 import { safeWorkerCode, workerEvent } from '../worker-health.js';
 import { abandonedScratchMaxAgeMilliseconds, cleanupScratchDirectory, isRetryableHttpStatus, scratchPrefix, SourceImportError } from '../shared/scratch.js';
@@ -30,7 +31,6 @@ export const sourcePath = (uid: string, id: string, attempt: number, extension: 
 /** The attempt's poster frame for project cards; it lives and is deleted with the source copy. */
 export const thumbnailPath = (uid: string, id: string, attempt: number) => `accounts/${uid}/projects/${id}/source/attempt-${attempt}.jpg`;
 /** The thumbnail route serves at most this much, so a bigger poster is never stored. */
-export const thumbnailMaxBytes = 256 * 1024;
 export const sourceAttemptPaths = (uid: string, id: string, attempt: number) => [sourcePath(uid, id, attempt), ...Object.keys(sourceFormats).map(extension => sourcePath(uid, id, attempt, extension as SourceExtension))];
 
 // Conservative in-process reservation; other processes still require filesystem headroom.
