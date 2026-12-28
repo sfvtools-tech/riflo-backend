@@ -4,16 +4,16 @@ import { faceCrop, isWide, type Face } from './face.js';
 import type { ShortVideoContent, Transcript } from './service.js';
 const fps = shortVideoLimits.framesPerSecond;
 type Move = NonNullable<ShortVideoContent['edit']>['punchIns'][number];
-export type Punch = { startFrame: number; endFrame: number; level: number; move: Move['move']; curve: Move['curve'] };
+// from: the zoom a push or quick zoom starts at when it follows a move with no gap (1, the normal frame, otherwise).
+export type Punch = { startFrame: number; endFrame: number; level: number; move: Move['move']; curve: Move['curve']; from?: number };
 type SourceFraming = { width: number; height: number; face?: Face };
 function punchLevel(source: SourceFraming, face: NonNullable<Transcript['shots']>[number]['face'] | undefined, scale: number, min: number) {
   const framing = faceCrop(source.width, source.height, { ...(face ?? source.face ?? { cx: 0.5, cy: 0.4, width: 0, height: 0 }), found: true });
   // ponytail: calibration-knob: 0.45 face/crop width avoids cheek clipping (was 0.6 on pico boxes, which are 1.33x wider than YuNet's); tune with portrait samples.
   if (face && face.width * source.width / framing.width > 0.45) return 0;
-  // ponytail: calibration-knob: at most 1.5x total upscale, so 1080p landscape (1.78x base crop) and 720p portrait get none;
-  // under the move's minimum (1.1x for a punch, 1.05x for an eased move) it is not visible.
-  // On a wide source a punched face never fills more than 40% of the frame height.
-  const level = Math.min(scale, 1.5 / Math.max(1080 / framing.width, 1920 / framing.height), face && isWide(source.width, source.height) ? 0.4 / face.height : Infinity);
+  // A move is framing, not quality: its scale goes on top of the base crop on any source.
+  // On a wide source a punched face never fills more than 40% of the frame height; under the move's minimum (1.1x for a punch, 1.05x for an eased move) it is not visible.
+  const level = Math.min(scale, face && isWide(source.width, source.height) ? 0.4 / face.height : Infinity);
   return level >= min ? level : 0;
 }
 export function punchSchedule(plan: ShortVideoContent, transcript: Transcript, segments: RenderSegment[], offsets: number[], crop: SourceFraming, splits: Array<{ startFrame: number; endFrame: number }> = []): Punch[][] {
@@ -46,7 +46,10 @@ export function punchSchedule(plan: ShortVideoContent, transcript: Transcript, s
       // A move holds to its sentence end, so the next one cuts it short; one left under 1 s is dropped.
       const previous = punches.at(-1);
       if (previous && previous.endFrame > startFrame) { previous.endFrame = startFrame; if (previous.endFrame - previous.startFrame < fps) punches.pop(); }
-      punches.push({ startFrame, endFrame, level, move: punch.move, curve: punch.curve });
+      // A push or quick zoom right after a move in the same shot starts from that move's zoom instead of snapping back to the normal frame.
+      const shotStart = Math.round((shot.start - segment.startSeconds) * fps) - offsets[index]!;
+      const before = punches.at(-1), from = before?.endFrame === startFrame && before.startFrame >= shotStart && before.move !== 'pull' && (punch.move === 'push' || punch.move === 'quick') ? before.level : undefined;
+      punches.push({ startFrame, endFrame, level, move: punch.move, curve: punch.curve, ...(from ? { from } : {}) });
     }
     base += frames; return punches;
   });
@@ -55,11 +58,12 @@ export function punchSchedule(plan: ShortVideoContent, transcript: Transcript, s
 const ease = { 'ease-in': (p: string) => `pow(${p},3)`, 'ease-out': (p: string) => `1-pow(1-${p},3)`, 'ease-in-out': (p: string) => `if(lt(${p},0.5),4*pow(${p},3),1-pow(2-2*${p},3)/2)` };
 /**
  * One piece of an eased move as a per-frame perspective zoom on the width x height base crop; offset is the piece's first frame in the move.
- * Push and quick ease in to the level (quick over quickZoomFrames, then hold), pull starts at it and eases out to 1. The eyes stay level as in a punch.
+ * Push and quick ease from `from` to the level (quick over quickZoomFrames, then hold), pull starts at it and eases out to 1. The eyes stay level as in a punch.
  */
-export function zoomFilter({ move, curve, level, startFrame, endFrame }: Punch, offset: number, width: number, height: number, faceX: number, side: number, eyeY: number) {
+export function zoomFilter({ move, curve, level, startFrame, endFrame, from = 1 }: Punch, offset: number, width: number, height: number, faceX: number, side: number, eyeY: number) {
   const e = ease[curve](`clip((${offset}+in+1)/${move === 'quick' ? shortVideoLimits.quickZoomFrames : endFrame - startFrame},0,1)`);
-  const z = `(1+${(level - 1).toFixed(6)}*(${move === 'pull' ? `1-(${e})` : e}))`, w = `${width}/${z}`, h = `${height}/${z}`;
+  const [a, b] = move === 'pull' ? [level, 1] : [from, level];
+  const z = `(${a.toFixed(6)}+${(b - a).toFixed(6)}*(${e}))`, w = `${width}/${z}`, h = `${height}/${z}`;
   const x = `clip(${faceX.toFixed(3)}-${w}*${side},0,${width}-${w})`, y = `clip(${eyeY.toFixed(3)}-0.4*${h},0,${height}-${h})`;
   const corners = [x, y, `${x}+${w}`, y, x, `${y}+${h}`, `${x}+${w}`, `${y}+${h}`];
   return `perspective=${corners.map((c, i) => `${i % 2 ? 'y' : 'x'}${i >> 1}='${c}'`).join(':')}:interpolation=linear:eval=frame`;

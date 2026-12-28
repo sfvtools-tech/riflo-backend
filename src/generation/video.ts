@@ -691,7 +691,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
           const anchor = shots ? (near?.face ? { ...near.face, found: true } : fallbackFace) : framing.face;
           const localCrop = faceCrop(framing.width, framing.height, anchor);
           const face = { ...anchor, cx: (anchor.cx * framing.width - localCrop.x) / localCrop.width };
-          const move = stretches[index]!.find(p => range.start >= p.startFrame && range.start < p.endFrame), level = move?.level ?? 1;
+          const move = stretches[index]!.find(p => range.start >= p.startFrame && range.start < p.endFrame), level = move ? Math.max(move.level, move.from ?? 1) : 1;
           let filter = `[part${id}]trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS,crop=${localCrop.width}:${localCrop.height}:${localCrop.x}:0`;
           const tightWidth = localCrop.width / level, tightHeight = localCrop.height / level;
           let x = 0, y = 0;
@@ -741,10 +741,10 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         const audioSegments = renderSegments.map((segment, index) => {
           if (index > 0) cuts.push({ frame: pictureFrame, segmentIndex: index, zoom: 1, change: 'cut' });
           for (const stretch of stretches[index]!) {
-            // Only visible jumps count: a push starts gradually and a pull ends on the normal frame.
+            // Only visible jumps count: a push starts gradually, a pull ends on the normal frame and a move followed by one starting from its zoom never zooms out.
             if (stretch.move !== 'push' && (stretch.startFrame > 0 || !stretches[index - 1]?.some(p => p.endFrame === videoFrames[index - 1])))
               visualEvents.push({ type: 'zoom_in', frame: pictureFrame + stretch.startFrame, segmentIndex: index });
-            if (stretch.move !== 'pull' && (stretch.endFrame < videoFrames[index]! || !stretches[index + 1]?.some(p => p.startFrame === 0)))
+            if (stretch.move !== 'pull' && !stretches[index]!.some(p => p.from && p.startFrame === stretch.endFrame) && (stretch.endFrame < videoFrames[index]! || !stretches[index + 1]?.some(p => p.startFrame === 0)))
               visualEvents.push({ type: 'zoom_out', frame: pictureFrame + stretch.endFrame, segmentIndex: index });
           }
           pictureFrame += videoFrames[index]!;

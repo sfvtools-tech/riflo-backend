@@ -39,6 +39,7 @@ A punch-in scales the picture about a point, usually towards the face: the face 
 - It is a natural beat to land on: a graphic landing on the punch-in adds to the emphasis; one landing a few frames after it competes with it.
 - The face takes more of the frame after a punch-in, so free space shrinks. A graphic that spans it must fit the punched-in shot, or change with the cut.
 - A graphic scaling up as the picture scales up doubles the push and looks like the whole frame lurched. If something on top moves on a punch-in, a different property or direction keeps the two apart.
+- A push or a pull is gradual, not a jolt: the picture eases from one zoom to the other over the line, so it is not a beat to land on the way a punch is.
 
 ## Caption page turns
 

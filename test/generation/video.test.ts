@@ -276,7 +276,6 @@ test('punch-ins and eased zooms preserve every video frame and stay within one f
   const source = join(directory, 'source.mp4');
   const output = join(directory, 'output.mp4');
   try {
-    // Full-resolution source so the quality cap allows the punch-in.
     await execute(process.env.FFMPEG_PATH!, ['-v', 'error', '-loop', '1', '-framerate', '30', '-i', new URL('./fixtures/speaker.png', import.meta.url).pathname,
       '-f', 'lavfi', '-i', 'sine=frequency=440:duration=12', '-vf', 'scale=1440:2560', '-t', '12', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-shortest', source]);
     let events: { type: string }[] = [];

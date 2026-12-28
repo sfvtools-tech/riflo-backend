@@ -14,15 +14,13 @@ test('face crop always fills portrait, clamps both edges, leaves vertical source
   assert.equal(right.x + right.width, 1920);
   assert.deepEqual(faceCrop(1080, 1920, { ...fallbackFace, found: true }), { width: 1080, height: 1920, x: 0, y: 0 });
 });
-test('punches are static, not counted or spaced, and capped at 1.5x total upscale', () => {
+test('punches are static, not counted or spaced, and land on any source resolution', () => {
   const punches = punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 1440, height: 2560 })[0]!;
   assert.equal(punches.length, 20, 'every requested punch lands, the first one at frame 0');
-  assert.equal(punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 1080, height: 1920 })[0]!.length, 20);
   assert.deepEqual(punches.slice(0, 2), [{ startFrame: 0, endFrame: 117, level: 1.20, move: 'punch', curve: 'ease-out' }, { startFrame: 120, endFrame: 237, level: 1.20, move: 'punch', curve: 'ease-out' }]);
   const wide = { ...transcript, shots: [{ start: 0, end: 80, face: { ...face, width: 0.1 } }] };
-  assert.deepEqual(punchSchedule(plan, wide, plan.segments, [0, 0], { width: 1920, height: 1080 }), [[]], '1080p landscape is already 1.78x up in its portrait crop');
-  assert.deepEqual(punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 720, height: 1280 }), [[]], '720p portrait is already 1.5x up');
-  assert.ok(Math.abs(punchSchedule(plan, transcript, plan.segments, [0, 0], { width: 810, height: 1440 })[0]![0]!.level - 1.125) < 1e-9, '1.5x total over a 1.33x base');
+  for (const [source, shots] of [[{ width: 1920, height: 1080 }, wide], [{ width: 1280, height: 720 }, wide], [{ width: 720, height: 1280 }, transcript]] as const)
+    assert.equal(punchSchedule(plan, shots, plan.segments, [0, 0], source)[0]![0]!.level, 1.2, `${source.width}x${source.height} keeps the requested scale on top of its base crop`);
 });
 test('close punches all land; one holding past the next is cut short there, or dropped under 1 s', () => {
   let words = Array.from({ length: 8 }, (_, i) => ({ text: i === 3 ? 'end.' : 'word', start: i, end: i + 1 }));
@@ -32,6 +30,18 @@ test('close punches all land; one holding past the next is cut short there, or d
   assert.deepEqual(at([{ from: 0, to: 0 }]), [[0, 120]]);
   words = words.map(w => ({ ...w, start: w.start / 2, end: w.end / 2 }));
   assert.deepEqual(at([{ from: 0, to: 0 }, { from: 1, to: 1 }, { from: 3, to: 3 }]), [[15, 45], [45, 60]], 'a half-second move is dropped, not flashed');
+});
+test('a push or quick zoom right after a move starts from its zoom; after a pull, or as a punch or pull, it does not', () => {
+  const words = Array.from({ length: 8 }, (_, i) => ({ text: 'word', start: i, end: i + 1 }));
+  const at = (moves: Array<[Punch['move'], number]>) => punchSchedule({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 8 }], edit: { cuts: [], phrases: [], punchIns: moves.map(([move, from], i) => ({ from, to: from, move, scale: [1.1, 1.2, 1.3, 1.4][i]!, curve: 'ease-in-out' as const })) } },
+    { text: '', words, shots: [{ start: 0, end: 8, face }] }, [{ startSeconds: 0, endSeconds: 8 }], [0, 0], { width: 1080, height: 1920 })[0]!.map(p => p.from);
+  assert.deepEqual(at([['punch', 0], ['push', 2], ['quick', 4], ['pull', 6]]), [undefined, 1.1, 1.2, undefined]);
+  assert.deepEqual(at([['pull', 0], ['push', 2], ['punch', 4]]), [undefined, undefined, undefined]);
+  const shots = [{ start: 0, end: 2, face }, { start: 2, end: 8, face }];
+  assert.deepEqual(punchSchedule({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 8 }], edit: { cuts: [], phrases: [], punchIns: [{ from: 0, to: 0, move: 'punch', scale: 1.2, curve: 'ease-out' }, { from: 2, to: 2, move: 'push', scale: 1.2, curve: 'ease-out' }] } },
+    { text: '', words, shots }, [{ startSeconds: 0, endSeconds: 8 }], [0, 0], { width: 1080, height: 1920 })[0]!.map(p => p.from), [undefined, undefined], 'a camera change resets the zoom');
+  const push: Punch = { startFrame: 0, endFrame: 60, level: 1.2, move: 'push', curve: 'ease-in-out', from: 1.25 };
+  assert.match(zoomFilter(push, 0, 1080, 1920, 540, 0.44, 700), /\(1\.250000\+-0\.050000\*\(/, 'it eases from 1.25 to 1.2');
 });
 test('an eased move keeps a level a punch would drop: its minimum is 1.05x', () => {
   const shots = [{ start: 0, end: 80, face: { cx: 0.5, cy: 0.4, width: 0.1, height: 0.38 } }];

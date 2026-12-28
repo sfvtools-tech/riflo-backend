@@ -43,7 +43,6 @@ A full-frame takeover that hides the speaker has nothing moving under it, so a f
 - Quick zoom: about 10 frames to about 1.3, out-eased, then hold or cut.
 - Punch: a hard set to about 1.1-1.25 on the word, no tween.
 - Pull-out: fast, then settles (power2.out).
-- Reframe to the part being named, on its word.
 
 A push starts on its stressed word. An ease-in only runs into a cut, to hide it at peak speed. Vary push and pull; never the same move twice in a row. With layers, the near layer moves more than the far one, same direction. The camera stops where the exit begins.
 
