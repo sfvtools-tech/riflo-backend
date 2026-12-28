@@ -895,8 +895,11 @@ export function createGenerationStore(
               const policy = kind === 'generation' ? value.snapshotRetention : value.retention;
               const retention = await readRetentionContext(db, uid, access, [policy], transaction);
               const state = resolveRetention({ kind: kind === 'transcripts' ? 'transcript' : 'output', retention: policy }, now, retention);
+              // A quarantined output is hidden and never cleaned up, so it leaves draftCount here, once.
+              const counted = kind === 'outputs' && project && project.status !== 'deleted' && typeof project.draftCount === 'number' && value.retentionCleanupError !== 'retention_facts_unavailable';
               if (project && project.status !== 'deleted' && !state.valid) {
                 transaction.update(candidate.ref, { [candidateField]: null, retentionCleanupError: 'retention_facts_unavailable' });
+                if (counted) transaction.update(projectRef(uid, projectId), { draftCount: FieldValue.increment(-1) });
                 workerEvent('cleanup.quarantined', { projectId, code: 'retention_facts_unavailable' }, 'error');
                 return;
               }
@@ -908,7 +911,7 @@ export function createGenerationStore(
                 transaction.update(candidate.ref, { brand: FieldValue.delete(), controls: FieldValue.delete(), slots: ((value.slots ?? []) as Slot[]).map(({ plan: _plan, ...slot }) => slot), snapshotCleanupAt: null });
               } else {
                 transaction.delete(candidate.ref);
-                if (kind === 'outputs' && project && project.status !== 'deleted' && typeof project.draftCount === 'number') transaction.update(projectRef(uid, projectId), { draftCount: FieldValue.increment(-1) });
+                if (counted) transaction.update(projectRef(uid, projectId), { draftCount: FieldValue.increment(-1) });
                 if (kind === 'outputs') {
                   if (value.assets !== undefined && !Array.isArray(value.assets)) throw new Error('Invalid output assets.');
                   queueStorageCleanup(transaction, db.collection('assetCleanup').doc(sha256Hex(candidate.ref.path)), (value.assets ?? []).map((asset: OutputAsset) => asset.storagePath), now);

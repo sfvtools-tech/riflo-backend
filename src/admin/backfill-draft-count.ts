@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { FieldPath, getFirestore, type Firestore, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
 
-/** One-time: projects get draftCount, the number of their saved outputs, as the app's counter would have kept it. */
+/** One-time: projects get draftCount, the number of their saved outputs, as the app's counter would have kept it. Quarantined outputs are hidden, so they are not counted. */
 export async function backfillDraftCount(db: Firestore, apply: boolean) {
   let scanned = 0, missing = 0, wrong = 0, updated = 0;
   let cursor: QueryDocumentSnapshot | undefined;
@@ -21,7 +21,9 @@ export async function backfillDraftCount(db: Firestore, apply: boolean) {
       const found = await db.runTransaction(async transaction => {
         const project = (await transaction.get(doc.ref)).data();
         if (!project || project.status === 'deleted') return null;
-        const count = (await transaction.get(doc.ref.collection('outputs').count())).data().count;
+        const outputs = doc.ref.collection('outputs');
+        const [all, quarantined] = await Promise.all([transaction.get(outputs.count()), transaction.get(outputs.where('retentionCleanupError', '==', 'retention_facts_unavailable').count())]);
+        const count = all.data().count - quarantined.data().count;
         if (project.draftCount === count) return null;
         if (apply) transaction.update(doc.ref, { draftCount: count });
         return typeof project.draftCount === 'number' ? 'wrong' : 'missing';

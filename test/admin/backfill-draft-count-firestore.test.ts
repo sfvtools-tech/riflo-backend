@@ -21,6 +21,7 @@ test('the draft count backfill only counts in a dry run, then writes each projec
     await seed('empty', {}, 0);
     await seed('counted', { draftCount: 2 }, 2);
     await seed('drifted', { draftCount: 5 }, 1);
+    await project('drifted').collection('outputs').doc('quarantined').set({ text: 'Hidden.', retentionCleanupError: 'retention_facts_unavailable' });
     await seed('deleted', { status: 'deleted' }, 1);
     await db.collection('other').doc('x').collection('projects').doc('y').set({ status: 'source_ready' });
     const dry = await backfillDraftCount(db, false);
