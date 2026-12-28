@@ -4,6 +4,7 @@ import type { Allocation } from '../access/funding.js';
 import type { RequestIdentity } from '../access/trial-abuse.js';
 import { isRetentionPolicy, type RetentionOrigin, type RetentionPolicy } from '../access/retention.js';
 import { operationalLimits } from '../access/policy.js';
+import { workerEvent } from '../worker-health.js';
 import { createId, HttpError, isStableId, markIdempotencyNotCommitted } from '../shared/id.js';
 import { originalSourceUrl, parseSourceInput, type SourceInput, type SourceDetails } from '../sources/source.js';
 
@@ -123,7 +124,7 @@ export function publicProject(project: Project, now = Date.now(), allowance?: { 
     createdAt: new Date(project.createdAt).toISOString(),
     sourceExpiresAt: project.sourceExpiresAt === null ? null : new Date(project.sourceExpiresAt).toISOString(),
     errorCode: project.status === 'failed' ? project.errorCode : null,
-    ...(typeof project.draftCount === 'number' ? { draftCount: Math.max(0, project.draftCount) } : {}),
+    ...(typeof project.draftCount === 'number' ? { draftCount: countedDrafts(project) } : {}),
     // Each import attempt writes a new poster, so the attempt in the URL keeps the long browser cache from showing an old one.
     thumbnailPath: hasThumbnail(project, now) ? `/v1/projects/${project.id}/thumbnail?v=${project.attempts}` : null,
     sourceRestore: {
@@ -230,3 +231,9 @@ export function createProjectService({ store, validateSource, startTrial, before
   };
 }
 export type ProjectService = ReturnType<typeof createProjectService>;
+
+// A negative count can only come from a counting bug: log it, and show 0.
+function countedDrafts(project: { id: string; draftCount?: number }) {
+  if (project.draftCount! < 0) workerEvent('projects.draft_count_negative', { projectId: project.id }, 'warn');
+  return Math.max(0, project.draftCount!);
+}
