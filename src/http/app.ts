@@ -225,7 +225,8 @@ export function createHandler(dependencies: Dependencies): RequestListener {
         await dependencies.drive.complete(state, binding, { code, error });
         return send(response, 200, { data: { connected: true } });
       }
-      if (url.search) return fail(400, 'invalid_request', 'Query parameters are not supported.');
+      // A thumbnail URL carries its import attempt (?v=) only to change when the poster does; the server ignores the value.
+      if (url.search && !(thumbnailMatch && /^\?v=\d{1,9}$/.test(url.search))) return fail(400, 'invalid_request', 'Query parameters are not supported.');
       if (url.pathname === '/health') return send(response, 200, { data: { status: 'ok' } });
       if (fontMatch) {
         const family = brandFontBySlug(fontMatch[1]!);

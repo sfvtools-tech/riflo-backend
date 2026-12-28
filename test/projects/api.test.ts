@@ -549,9 +549,12 @@ test('the owner reads a ready project thumbnail; others and projects without one
     assert.equal((await get(path)).status, 404);
     project.status = 'source_ready';
     project.thumbnailStoragePath = `accounts/alice/projects/${project.id}/source/attempt-1.jpg`;
-    assert.equal((await (await get(`/v1/projects/${project.id}`)).json()).data.thumbnailPath, path);
-    assert.equal((await (await get('/v1/projects')).json()).data[0].thumbnailPath, path);
-    const responses = await Promise.all([get(path), get(path), get(path)]);
+    const versioned = `${path}?v=${project.attempts}`;
+    assert.equal((await (await get(`/v1/projects/${project.id}`)).json()).data.thumbnailPath, versioned);
+    assert.equal((await (await get('/v1/projects')).json()).data[0].thumbnailPath, versioned);
+    project.attempts++;
+    assert.equal((await (await get(`/v1/projects/${project.id}`)).json()).data.thumbnailPath, `${path}?v=${project.attempts}`, 'a new attempt changes the URL');
+    const responses = await Promise.all([get(versioned), get(path), get(path)]);
     open();
     for (const response of responses) {
       assert.equal(response.status, 200);
@@ -560,6 +563,7 @@ test('the owner reads a ready project thumbnail; others and projects without one
       assert.equal(await response.text(), 'jpeg-bytes');
     }
     assert.deepEqual(reads, Array(3).fill(project.thumbnailStoragePath));
+    assert.equal((await get(`${path}?v=1&x=2`)).status, 400);
     assert.equal((await get(path, 'bob')).status, 404);
     project.sourceExpiresAt = now;
     assert.equal((await get(path)).status, 404);

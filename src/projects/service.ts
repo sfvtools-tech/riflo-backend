@@ -124,7 +124,8 @@ export function publicProject(project: Project, now = Date.now(), allowance?: { 
     sourceExpiresAt: project.sourceExpiresAt === null ? null : new Date(project.sourceExpiresAt).toISOString(),
     errorCode: project.status === 'failed' ? project.errorCode : null,
     ...(typeof project.draftCount === 'number' ? { draftCount: Math.max(0, project.draftCount) } : {}),
-    thumbnailPath: hasThumbnail(project, now) ? `/v1/projects/${project.id}/thumbnail` : null,
+    // Each import attempt writes a new poster, so the attempt in the URL keeps the long browser cache from showing an old one.
+    thumbnailPath: hasThumbnail(project, now) ? `/v1/projects/${project.id}/thumbnail?v=${project.attempts}` : null,
     sourceRestore: {
       available: canRestore && !coolingDown && !lacksAllowance,
       reason: !canRestore ? 'source_restore_not_available'
