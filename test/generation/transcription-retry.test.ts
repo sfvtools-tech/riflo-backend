@@ -1,4 +1,3 @@
-// ci: serial. Deliberately races Firestore transactions; under parallel load the emulator closes a waiting transaction (INVALID_ARGUMENT, not retried) where real Firestore returns a retryable ABORTED.
 import { sourceDeadline } from '../helpers/retention.js';
 import { seedManualGrant } from '../helpers/access.js';
 import assert from 'node:assert/strict';
