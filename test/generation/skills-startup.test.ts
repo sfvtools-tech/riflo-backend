@@ -14,6 +14,12 @@ test('pinned skills pass when every version is readable', async () => {
   assert.deepEqual(urls, ['https://api.anthropic.com/v1/skills/skill_a/versions/1', 'https://api.anthropic.com/v1/skills/skill_b/versions/2']);
 });
 
+test('pinned skills are checked at the same time, not one after another', async () => {
+  let open = 0, most = 0;
+  await verifyPinnedSkills('key', skills, async url => { most = Math.max(most, ++open); await new Promise(resolve => setTimeout(resolve, 20)); open--; return Response.json({ name: String(url).includes('skill_a') ? 'blog' : 'x-post' }); });
+  assert.equal(most, 2);
+});
+
 test('a missing pinned version fails startup naming the skill', async () => {
   await assert.rejects(
     verifyPinnedSkills('key', skills, async url => String(url).includes('skill_b') ? new Response('{}', { status: 404 }) : Response.json({ name: 'blog' })),

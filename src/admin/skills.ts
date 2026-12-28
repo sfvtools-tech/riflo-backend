@@ -72,14 +72,15 @@ export async function uploadSkills(names: string[], apiKey: string) {
 // (Claude mounts it at /skills/<name>). Definite failures stop startup; an unreachable API (429, 5xx, timeout) only warns,
 // because a broken pin still shows up on the first Messages call.
 export async function verifyPinnedSkills(apiKey: string, skills = uploadedSkills, fetchImpl: typeof fetch = fetch, warn: (message: string) => void = console.warn) {
-  for (const [name, pinned] of Object.entries(skills)) {
+  // Checked at the same time: one at a time added about 5 s to every worker start.
+  await Promise.all(Object.entries(skills).map(async ([name, pinned]) => {
     const label = `Pinned skill "${name}" (${pinned.id} version ${pinned.version})`;
     let read;
-    try { read = await readPinned(pinned, apiKey, fetchImpl); } catch (error) { warn(`${label} could not be checked: ${error instanceof Error ? error.message : error}`); continue; }
+    try { read = await readPinned(pinned, apiKey, fetchImpl); } catch (error) { warn(`${label} could not be checked: ${error instanceof Error ? error.message : error}`); return; }
     if (missingStatuses.has(read.status)) throw new Error(`${label} is not readable with ANTHROPIC_API_KEY (HTTP ${read.status}). Re-run npm run skills:upload or fix the key's workspace.`);
-    if (read.status >= 400) { warn(`${label} could not be checked (HTTP ${read.status}).`); continue; }
+    if (read.status >= 400) { warn(`${label} could not be checked (HTTP ${read.status}).`); return; }
     if (read.name !== name) throw new Error(`${label} is named "${read.name}", not "${name}". Run npm run skills:upload.`);
-  }
+  }));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
