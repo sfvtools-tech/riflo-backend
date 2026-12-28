@@ -899,13 +899,14 @@ test('without a user focus the same call writes a short draft label; with one, n
       const schema = JSON.parse(String(options!.body)).output_config.format.schema;
       assert.equal(schema.required.includes('focus'), !focus);
       assert.equal(JSON.stringify(JSON.parse(String(options!.body)).messages).includes('only extra key allowed'), !focus);
-      return anthropicResponse({ status: 'ok', text: 'A useful post grounded in the source.', ...(focus ? {} : { focus: '  Why  pricing\nfails ' }) });
+      return anthropicResponse({ status: 'ok', text: 'A useful post grounded in the source.', ...(focus ? {} : { focus: `  Why  pricing\nfails${' again'.repeat(15)} ` }) });
     } });
     const selection = { x_posts: 1, linkedin_posts: 0 };
     const controls = focus ? resolveGenerationControls({ focus }, selection, { status: 'resolved', defaults: {} }) : undefined;
     const result = await providers.generate({ text: 'Pricing fails when it is hidden.', words: [] }, { id: 'x_posts-1', feature: 'x_posts', ordinal: 1, attempts: 1, status: 'pending', errorCode: null }, selection, signal(), markRequest, { deadline: Date.now() + 180_000, controls });
     assert.equal(result.value, 'A useful post grounded in the source.');
-    assert.equal(result.focus, focus ? undefined : 'Why pricing fails');
+    // A label over 80 characters is cut at a word, not dropped.
+    assert.equal(result.focus, focus ? undefined : `Why pricing fails${' again'.repeat(10)}`);
     assert.equal(calls, 1);
   }
 });

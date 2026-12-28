@@ -12,7 +12,7 @@ import { readWithTimeout, type BrandProfile } from '../brand/service.js';
 import { safeWorkerCode, workerEvent } from '../worker-health.js';
 import { GenerationError, unknownUsage, type EditFrames, type GenerationProviders, type GenerationUsage, type GenerationValue, type RateSnapshot, type Shot } from './service.js';
 import { anthropicDefaults, carouselLimits, draftFocusMaxCharacters, carouselTextLimits, knownAnthropicModels, longFormFields, longFormLimits, shortPostLimits, shortVideoLimits, suggestedMomentLimits, type GenerationConfig } from './config.js';
-import { shortVideoSettings, threadControls } from './controls.js';
+import { focusLabel, shortVideoSettings, threadControls } from './controls.js';
 import { eligibleTranscript, findAvoidedPhrase, shortVideoWordRanges, validateShortVideoEdit, shortVideoBoundaries, prepareProviderShortVideoSelection, validateCarousel, validateLongForm, validateShortPost, validateSuggestedMoments, validateXThread, validateTranscript } from './validation.js';
 import { safeValidationIssue } from './diagnostics.js';
 import { buildShortPostPrompt, buildXThreadPrompt, shortPostPromptVersion, xThreadPromptVersion } from './prompts/short-posts.js';
@@ -47,13 +47,6 @@ const skillRetryMessage = (skills: readonly SkillName[], candidate: unknown) => 
 // Claude may write text before its code-execution call, and the SDK joins every text block before parsing, so only the last block (the JSON) is parsed.
 // Returns the `unparsed` marker instead of throwing (the SDK's output getter throws on null), so the caller still sees the stop reason (pause_turn) and the response content.
 export const unparsed: Record<string, unknown> = Object.freeze({});
-/** The model's draft label, kept only when it is a usable single line. */
-export function draftFocus(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const text = value.replace(/\s+/g, ' ').trim();
-  return text && text.length <= draftFocusMaxCharacters ? text : undefined;
-}
-
 export function lastTextObject(schema: ReturnType<typeof jsonSchema<Record<string, unknown>>>) {
   const base = Output.object({ schema });
   return { ...base, async parseCompleteOutput(options: { text: string }, context: Parameters<typeof base.parseCompleteOutput>[1]) {
@@ -682,7 +675,7 @@ export function createGenerationProviders({ config, audio, readBrand, request = 
             sourceFailure = result.output.status === 'unsupported_focus' || result.output.status === 'source_window_conflict' ? result.output.status : null;
             const { focus: rawFocus, ...answer } = result.output;
             const output = sourceFailure ? { ...answer, status: 'insufficient_source' } : answer;
-            const focus = draftFocus(rawFocus);
+            const focus = typeof rawFocus === 'string' ? focusLabel(rawFocus) || undefined : undefined;
             let value: GenerationValue;
             switch (feature) {
               case 'x_posts': value = threadSettings ? validateXThread(output, threadSettings).content : validateShortPost(output, 'x_posts'); break;
