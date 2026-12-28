@@ -449,8 +449,11 @@ test('successful outputs preserve the import charge and partial results after an
       assert.equal(await store.saveOutput(claim!, result('Duplicate output.'), now + 6 + slot * 2), false);
       assert.equal((await intake.usage(uid, now + 8) as any).consumed.sourceSeconds, 60);
       assert.equal((await intake.get(uid, id))!.draftCount, slot + 1);
-      // A project saved before the counter existed counts its outputs on the next save.
-      if (slot === 0) await db.collection('accounts').doc(uid).collection('projects').doc(id).update({ draftCount: FieldValue.delete() });
+      // A project saved before the counter existed counts its outputs on the next save; a quarantined one is hidden, so it does not count.
+      if (slot === 0) {
+        await db.collection('accounts').doc(uid).collection('projects').doc(id).update({ draftCount: FieldValue.delete() });
+        await db.collection('accounts').doc(uid).collection('projects').doc(id).collection('outputs').doc('quarantined').set({ id: 'quarantined', retentionCleanupError: 'retention_facts_unavailable' });
+      }
     }
     const failed = await store.claim('worker-a', now + 10, 1000);
     assert.ok(failed);

@@ -793,8 +793,9 @@ export function createGenerationStore(
         const sameFeature = outputRefs(project.uid, project.id).where('feature', '==', feature);
         const previous = await transaction.get(contentFingerprint !== null ? sameFeature.where('contentFingerprint', '==', contentFingerprint) : sameFeature);
         const priorRetention = await readRetentionContext(db, project.uid, plan, previous.docs.map(doc => (doc.data() as GeneratedOutput).retention), transaction);
-        // Projects from before the stored counter count their saved outputs once, here.
-        const draftCount = typeof project.draftCount === 'number' ? project.draftCount : (await transaction.get(outputRefs(project.uid, project.id).count())).data().count;
+        // Projects from before the stored counter count their saved outputs once, here; quarantined outputs are hidden, so they do not count.
+        const draftCount = typeof project.draftCount === 'number' ? project.draftCount : (await transaction.get(outputRefs(project.uid, project.id).count())).data().count
+          - (await transaction.get(outputRefs(project.uid, project.id).where('retentionCleanupError', '==', 'retention_facts_unavailable').count())).data().count;
         const canonical = canonicalOutput(feature, content);
         const duplicate = previous.docs.some(document => {
           const saved = document.data() as GeneratedOutput;
