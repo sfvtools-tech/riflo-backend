@@ -1,4 +1,4 @@
-import { threadControls, validateControlsWindow, type GenerationControls } from './controls.js';
+import { focusLabel, threadControls, validateControlsWindow, type GenerationControls } from './controls.js';
 import type { BrandRequest } from '../brand/generation.js';
 import { traceWorkerAwait } from '../worker-trace.js';
 import { readValidationIssue, type ValidationIssue } from './diagnostics.js';
@@ -823,7 +823,7 @@ export function createGenerationStore(
         slot.status = 'ready'; slot.errorCode = null;
         batch.updatedAt = now;
         // The user's own focus names the draft; otherwise the label the model wrote with it.
-        const focus = batch.controls?.focus ?? result.focus;
+        const focus = batch.controls?.focus ? focusLabel(batch.controls.focus) : result.focus;
         transaction.set(outputRefs(project.uid, project.id).doc(slot.id), { id: slot.id, feature: slot.feature, text, ...(focus ? { focus } : {}), ...(contentFingerprint ? { contentFingerprint } : {}), ...(thread ? { data: thread.content, deliveredPosts: delivered, credits: delivered, requestedMaxPosts: threadSettings!.maxPosts } : {}), ...(longForm ? { data: longForm.content } : {}), ...(carousel ? { data: carousel.content, assets: result.assets } : {}), ...(video ? { data: video.content, assets: result.assets } : {}), createdAt: now, expiresAt: policy.promisedUntil, cleanupAt: policy.promisedUntil, retention: policy, model: result.model, promptVersion: result.promptVersion ?? null });
         recordEvent(transaction, claim, now, 'succeeded', result, null);
         advanceBatch(transaction, jobRef, job, batch, { ...project, reservedSourceSeconds: 0 }, usage, processing, now);

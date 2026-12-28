@@ -3,7 +3,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import { readWithTimeout, safeDroppedFields } from '../brand/service.js';
 import { HttpError, isRecord } from '../shared/id.js';
 import { safeWorkerCode, workerEvent } from '../worker-health.js';
-import { focusMaxCharacters, shortVideoLimits, threadLimits } from './config.js';
+import { draftFocusMaxCharacters, focusMaxCharacters, shortVideoLimits, threadLimits } from './config.js';
 import type { GenerationFeature, Selection } from './service.js';
 
 export const controlsBodyLimit = 12_000;
@@ -230,4 +230,13 @@ export function createGenerationDefaultsStore(db: Firestore) {
     read: async (uid: string) => (await ref(uid).get()).data() ?? null,
     save: async (uid: string, defaults: GenerationDefaults) => { await ref(uid).set(defaults); },
   };
+}
+
+/** The user's own focus as a draft label: one line, at most 80 characters, cut at the last word that fits. */
+export function focusLabel(value: string): string {
+  const text = value.replace(/\s+/g, ' ').trim();
+  if (text.length <= draftFocusMaxCharacters) return text;
+  const space = text.lastIndexOf(' ', draftFocusMaxCharacters);
+  // One word longer than the limit is cut mid-word, never mid-character.
+  return space > 0 ? text.slice(0, space) : text.slice(0, draftFocusMaxCharacters).replace(/[\uD800-\uDBFF]$/, '');
 }

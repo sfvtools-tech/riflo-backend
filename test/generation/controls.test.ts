@@ -6,7 +6,7 @@ import { createHandler } from '../../src/http/app.js';
 import { featureIds, quotaKeys } from '../../src/access/policy.js';
 import { createGenerationService, type GenerationBatch, type GenerationStore } from '../../src/generation/service.js';
 import { generationRequestFingerprint } from '../../src/generation/firestore.js';
-import { builtinControls, controlChoices, createGenerationDefaultsService, parseGenerationControls, parseGenerationDefaults, readGenerationDefaults, resolveGenerationControls, validateControlsWindow, type GenerationDefaults } from '../../src/generation/controls.js';
+import { builtinControls, focusLabel, controlChoices, createGenerationDefaultsService, parseGenerationControls, parseGenerationDefaults, readGenerationDefaults, resolveGenerationControls, validateControlsWindow, type GenerationDefaults } from '../../src/generation/controls.js';
 
 const selection = { x_posts: 1, linkedin_posts: 0 };
 test('controls reject unknown shapes, unselected parameters and invalid windows before work', () => {
@@ -232,4 +232,10 @@ test('new video captions default On (true) while saved and explicit choices keep
   assert.deepEqual(await unmigrated.get('alice'), { short_videos: { duration: null } });
   assert.ok(warnings.mock.calls.some(call => String(call.arguments[1]).includes('generation_defaults.stored_fields_dropped')));
   assert.throws(() => parseGenerationDefaults({ short_videos: { captions: 'clean' } }), { code: 'invalid_generation_controls' });
+});
+
+test('a user focus becomes a one-line draft label of at most 80 characters, cut at a word', () => {
+  assert.equal(focusLabel('  Why pricing\n\tfails  '), 'Why pricing fails');
+  assert.equal(focusLabel(`${'word '.repeat(15)}end and more`), `${'word '.repeat(15)}end`);
+  assert.equal(focusLabel('x'.repeat(79) + '😀'), 'x'.repeat(79));
 });

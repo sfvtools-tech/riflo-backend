@@ -121,6 +121,8 @@ export const lightCarouselLimits = { titleCharacters: 60, titleWords: 9, bodyCha
 export const carouselTextLimits = (density?: 'auto' | 'standard' | 'light') => density === 'light' ? lightCarouselLimits : carouselLimits;
 
 export const focusMaxCharacters = 500;
+/** Draft labels in the draft list, whether the model wrote them or they come from the user's focus. */
+export const draftFocusMaxCharacters = 80;
 const videoFps = 30;
 const videoDurations = [15, 30, 45, 60, 90] as const;
 // Caption styles Claude may pick for a short video. Add a name here, its spec in captions.ts

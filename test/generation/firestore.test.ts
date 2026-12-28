@@ -444,7 +444,7 @@ test('successful outputs preserve the import charge and partial results after an
       const claim = await store.claim('worker-a', now + 5 + slot * 2, 1000);
       assert.equal(claim!.stage, 'generate');
       // The first draft keeps the model's label; a user focus on the batch names the second instead.
-      if (slot === 1) await db.collection('accounts').doc(uid).collection('projects').doc(id).collection('generation').doc('batch').update({ controls: { version: 1, status: 'resolved', focus: 'User focus words', formats: {}, origins: {} } });
+      if (slot === 1) await db.collection('accounts').doc(uid).collection('projects').doc(id).collection('generation').doc('batch').update({ controls: { version: 1, status: 'resolved', focus: 'User focus words\nabout pricing, churn and the three numbers every founder should check before raising', formats: {}, origins: {} } });
       assert.equal(await store.saveOutput(claim!, { ...result(`Useful post ${slot + 1}.`), focus: 'Model label' }, now + 6 + slot * 2), true);
       assert.equal(await store.saveOutput(claim!, result('Duplicate output.'), now + 6 + slot * 2), false);
       assert.equal((await intake.usage(uid, now + 8) as any).consumed.sourceSeconds, 60);
@@ -458,7 +458,7 @@ test('successful outputs preserve the import charge and partial results after an
     assert.equal((await store.batch(uid, id))!.status, 'partial');
     const outputs = await store.outputs(uid, id, now + 12);
     assert.equal(outputs.length, 2);
-    assert.deepEqual(outputs.map(output => output.focus), ['Model label', 'User focus words']);
+    assert.deepEqual(outputs.map(output => output.focus), ['Model label', 'User focus words about pricing, churn and the three numbers every founder should']);
     assert.equal(await store.output('another-account', id, outputs[0]!.id, now + 12), null);
     const usage = await intake.usage(uid, now + 12) as any;
     assert.equal(usage.consumed.sourceSeconds, 60);
