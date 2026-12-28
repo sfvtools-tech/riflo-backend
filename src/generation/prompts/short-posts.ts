@@ -3,8 +3,8 @@ import { cutListInstructions } from './craft.js';
 import { shortPostLimits } from '../config.js';
 import type { FormatControls } from '../controls.js';
 
-export const shortPostPromptVersion = 'short-posts-v9';
-export const xThreadPromptVersion = 'x-thread-v7';
+export const shortPostPromptVersion = 'short-posts-v10';
+export const xThreadPromptVersion = 'x-thread-v8';
 
 const writingPolicy = (unit: 'post' | 'thread') => `Use the transcript's main language. Write for a stranger who has never heard of the author. The ${unit} stands on its own; do not mention the video it came from.
 ${cutListInstructions}

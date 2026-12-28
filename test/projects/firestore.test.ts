@@ -9,7 +9,7 @@ import { featureIds, quotaKeys } from '../../src/access/policy.js';
 import { createGenerationStore } from '../../src/generation/firestore.js';
 import { createProjectStore } from '../../src/projects/firestore.js';
 import { createIntakeWorker } from '../../src/projects/worker.js';
-import { SourceImportError, sourcePath } from '../../src/projects/source.js';
+import { SourceImportError, sourcePath, thumbnailPath } from '../../src/projects/source.js';
 import { createProjectService } from '../../src/projects/service.js';
 import { parseSourceInput } from '../../src/sources/source.js';
 import { emulatorProject } from '../helpers/emulator.js';
@@ -52,7 +52,7 @@ test('upload checkpoint survives intake retry and settles its original path exac
   await withStore(async ({ store, uid, create, db }) => {
     const project = await create();
     const first = (await store.claim('receipt-worker', now, 60_000))!;
-    const result = { bytes: 9, durationSeconds: 42, storagePath: sourcePath(uid, project.id, first.attempt, 'mp4'), sourceSha256: 'a'.repeat(64), mimeType: 'video/mp4' };
+    const result = { bytes: 9, durationSeconds: 42, storagePath: sourcePath(uid, project.id, first.attempt, 'mp4'), sourceSha256: 'a'.repeat(64), mimeType: 'video/mp4', thumbnailStoragePath: thumbnailPath(uid, project.id, first.attempt) };
     assert.equal(await store.checkpointSource!(first, result, now + 1), true);
     let usage = await store.usage(uid, now + 2);
     assert.equal(usage.consumed.sourceSeconds, 0);
@@ -68,6 +68,8 @@ test('upload checkpoint survives intake retry and settles its original path exac
     assert.equal(usage.reserved.sourceSeconds, 0);
     const cleanup = await db.collection('assetCleanup').doc(`${project.id}-source-unused-2`).get();
     assert.ok(!JSON.stringify(cleanup.data()).includes(result.storagePath));
+    assert.ok(!JSON.stringify(cleanup.data()).includes(result.thumbnailStoragePath));
+    assert.equal((await store.get(uid, project.id))!.thumbnailStoragePath, result.thumbnailStoragePath);
     assert.equal((await store.get(uid, project.id))?.importUpload, undefined);
   });
 });
@@ -242,7 +244,8 @@ test('retention cleanup preserves consumed source allowance and completed deleti
     const claim = await store.claim('worker', now, 1000);
     assert.ok(claim);
     const path = sourcePath(uid, project.id, 1);
-    await store.complete(claim, { bytes: 9, durationSeconds: 60, storagePath: path }, now + 1);
+    await store.complete(claim, { bytes: 9, durationSeconds: 60, storagePath: path, thumbnailStoragePath: thumbnailPath(uid, project.id, 1) }, now + 1);
+    assert.equal((await store.get(uid, project.id))!.thumbnailStoragePath, thumbnailPath(uid, project.id, 1));
     const removed: string[] = [];
     const worker = createIntakeWorker({ store, now: () => now + 61 * 86_400_000, importSource: async () => { throw Error('must not import'); }, deleteSource: async (path) => { removed.push(path); } });
     await worker.cleanup();
@@ -250,6 +253,8 @@ test('retention cleanup preserves consumed source allowance and completed deleti
     for (let pass = 0; pass < 3; pass++) await assets.cleanup(now + 61 * 86_400_000);
     assert.ok(removed.includes(path));
     assert.ok(removed.includes(sourcePath(uid, project.id, 1, 'mp4')));
+    assert.ok(removed.includes(thumbnailPath(uid, project.id, 1)));
+    assert.equal((await store.get(uid, project.id))!.thumbnailStoragePath, undefined);
     assert.ok(removed.every(path => path.includes('/source/attempt-1.')));
     const removals = [...removed];
     assert.equal((await store.get(uid, project.id))!.status, 'source_expired');

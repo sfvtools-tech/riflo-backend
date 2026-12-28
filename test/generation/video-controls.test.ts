@@ -41,7 +41,7 @@ test('all video targets are soft and continuous instructions require one segment
     assert.match(prompt.instructions, /exactly one continuous excerpt/);
     assert.match(prompt.system, /exactly one continuous segment/);
   }
-  const auto = buildShortVideoPrompt({ sentences: [[0, 10, 'Start first.']], actualDurationSeconds: 70, settings: { duration: 'auto', editing: 'auto' } });
+  const auto = buildShortVideoPrompt({ sentences: [[0, 10, 'Start first.']], actualDurationSeconds: 70, settings: { duration: null, editing: 'auto' } });
   assert.match(auto.instructions, /one to 3 excerpts/);
   assert.doesNotMatch(auto.instructions, /Prefer about/);
 });

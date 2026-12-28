@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -8,7 +8,8 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getStorage } from 'firebase-admin/storage';
-import { createSourceStorage } from '../../src/projects/adapters.js';
+import { createPosterFrame, createSourceStorage } from '../../src/projects/adapters.js';
+import { runMediaTool } from '../../src/shared/media-tool.js';
 import { createDriveSourceAccess } from '../../src/sources/drive/adapter.js';
 import { createDriveCodec } from '../../src/sources/drive/tokens.js';
 import { driveScope } from '../../src/sources/drive/service.js';
@@ -171,5 +172,26 @@ test('Drive progress totals require valid unencoded response byte lengths', asyn
     const download = await fixture.access.download('alice', { source: 'drive', fileId: 'video-id' }, new AbortController().signal);
     assert.equal(download.totalBytes, expected);
     await download.cleanup();
+  }
+});
+
+test('the poster frame is a small JPEG taken from the video', { skip: !process.env.FFMPEG_PATH }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'riflo-poster-test-'));
+  try {
+    const video = join(directory, 'video.mp4'), poster = join(directory, 'poster.jpg');
+    // Red for the first 1.5 s, then blue: 10% of 20 s (2 s) lands on blue, 1 s in would be red.
+    await runMediaTool(process.env.FFMPEG_PATH!, ['-v', 'error', '-f', 'lavfi', '-i', "color=c=black:s=1280x720:d=20:r=10,format=rgb24,geq=r='if(lt(T,1.5),255,0)':g=0:b='if(lt(T,1.5),0,255)'", '-pix_fmt', 'yuv420p', video]);
+    await createPosterFrame(process.env.FFMPEG_PATH!)(video, poster, 20, new AbortController().signal);
+    const bytes = await readFile(poster);
+    assert.deepEqual([...bytes.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+    assert.ok(bytes.length < 200_000);
+    const { stdout: size } = await runMediaTool(process.env.FFPROBE_PATH ?? 'ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width', '-of', 'csv=p=0', poster]);
+    assert.equal(size.trim(), '640');
+    const pixel = join(directory, 'pixel.rgb');
+    await runMediaTool(process.env.FFMPEG_PATH!, ['-v', 'error', '-i', poster, '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', pixel]);
+    const [red, , blue] = await readFile(pixel);
+    assert.ok(blue! > 200 && red! < 50, `expected a blue frame, got red ${red} blue ${blue}`);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });

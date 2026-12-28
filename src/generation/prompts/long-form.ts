@@ -3,7 +3,7 @@ import { cutListInstructions } from './craft.js';
 import type { Length } from '../controls.js';
 import { longFormLimits } from '../config.js';
 
-export const longFormPromptVersion = 'long-form-v12';
+export const longFormPromptVersion = 'long-form-v13';
 
 const system = `You turn a supplied video transcript into a draft grounded in that transcript.
 

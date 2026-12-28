@@ -4,7 +4,7 @@ import { access, readFile, mkdtemp, mkdir, writeFile, utimes, rm } from 'node:fs
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
-import { abandonedScratchMaxAgeMilliseconds, cleanupAbandonedSources, createSourceImporter, isRetryableHttpStatus } from '../../src/projects/source.js';
+import { abandonedScratchMaxAgeMilliseconds, cleanupAbandonedSources, createSourceImporter, isRetryableHttpStatus, thumbnailPath } from '../../src/projects/source.js';
 import type { JobClaim } from '../../src/projects/service.js';
 
 const now = Date.parse('2026-10-18T12:00:00Z');
@@ -539,4 +539,19 @@ test('intake worker cleanup stops before querying or between candidates when abo
   await worker.cleanup(controller.signal);
   assert.equal(listed, 1);
   assert.deepEqual(removed, ['first']);
+});
+
+test('a poster frame is stored beside the source and a failed or oversized poster keeps the import', async () => {
+  for (const broken of [false, true, 'oversized'] as const) {
+    const uploaded: Array<{ path: string; mimeType: string; content: string }> = [];
+    const importer = createSourceImporter({
+      files: { download: async () => ({ body: new Response('video').body!, finished: Promise.resolve(), cleanup: async () => {} }) },
+      prepare: async local => ({ path: local, extension: 'mp4', durationSeconds: 10 }),
+      poster: async (_video, output) => { if (broken === true) throw new Error('no frame'); await writeFile(output, broken ? 'x'.repeat(256 * 1024 + 1) : 'jpeg'); },
+      storage: { upload: async (local, path, _signal, mimeType) => { uploaded.push({ path, mimeType, content: await readFile(local, 'utf8') }); }, remove: async () => {} },
+    });
+    const result = await importer(claim(), new AbortController().signal);
+    assert.equal(result.thumbnailStoragePath, broken ? undefined : thumbnailPath('alice', 'project-id', 1));
+    assert.deepEqual(uploaded.slice(1), broken ? [] : [{ path: 'accounts/alice/projects/project-id/source/attempt-1.jpg', mimeType: 'image/jpeg', content: 'jpeg' }]);
+  }
 });

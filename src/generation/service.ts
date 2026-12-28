@@ -58,7 +58,7 @@ export type GenerationUsage = {
 export const unknownUsage = (): GenerationUsage => ({ inputTokens: null, outputTokens: null, nonCachedInputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, seconds: null });
 export type RateSnapshot = { model: string; inputMicrosPerMillion: number | null; outputMicrosPerMillion: number | null; cacheReadMicrosPerMillion: number | null; cacheWriteMicrosPerMillion: number | null; transcriptionMicrosPerMinute: number | null };
 export type ProviderRequest = { lengthCorrection?: { usage: GenerationUsage };  provider: string; model: string; rates: RateSnapshot | null; promptVersion?: string | null };
-export type AttemptResult<T> = { value: T; usage: GenerationUsage; provider: string; model: string; promptVersion: string | null; rates: RateSnapshot | null; assets?: OutputAsset[] };
+export type AttemptResult<T> = { value: T; focus?: string; usage: GenerationUsage; provider: string; model: string; promptVersion: string | null; rates: RateSnapshot | null; assets?: OutputAsset[] };
 export type SavedPlan = Omit<AttemptResult<GenerationValue>, 'assets'>;
 export type Slot = { plan?: SavedPlan; preDispatchReleases?: number; lengthCorrectionStarted?: boolean;  deliveredCredits?: number; deliveredPosts?: number; maxCredits?: number; charge?: CreditCharge; id: string; feature: GenerationFeature; ordinal: number; status: 'pending' | 'ready' | 'failed'; attempts: number; errorCode: string | null };
 export type TranscriptionStage = 'preparing_audio' | 'transcribing';
@@ -91,7 +91,7 @@ type PublicGenerationBatch = {
   brand?: Pick<GenerationBrand, 'status' | 'writingStatus' | 'visualStatus'>;
   controls?: ControlsSnapshot;
 };
-export type GeneratedOutput = { credits?: number; deliveredPosts?: number; requestedMaxPosts?: number; id: string; feature: GenerationFeature; text: string; createdAt: number; expiresAt: number; contentFingerprint?: string; retention?: RetentionPolicy; retentionMode?: 'fixed' | 'while_paid'; model: string; promptVersion: string | null; data?: XThreadContent | LongFormContent | CarouselContent | ShortVideoContent | LegacyShortVideoContent; assets?: OutputAsset[] };
+export type GeneratedOutput = { focus?: string; credits?: number; deliveredPosts?: number; requestedMaxPosts?: number; id: string; feature: GenerationFeature; text: string; createdAt: number; expiresAt: number; contentFingerprint?: string; retention?: RetentionPolicy; retentionMode?: 'fixed' | 'while_paid'; model: string; promptVersion: string | null; data?: XThreadContent | LongFormContent | CarouselContent | ShortVideoContent | LegacyShortVideoContent; assets?: OutputAsset[] };
 type ImportOwner = { workerId: string; attempt: number; operationId: string };
 export type GenerationClaim = { importOwner?: ImportOwner; project: Project; batch: GenerationBatch; workerId: string; claimId: string; stage: 'transcribe' | 'generate'; slot: Slot | null; attempt: number; startedAt: number; leaseUntil: number; transcriptExpiresAt?: number | null };
 export type GenerationProviders = {
@@ -272,7 +272,8 @@ function publicBatch(batch: GenerationBatch): PublicGenerationBatch {
     slots: batch.slots.map(({ id, feature, status, errorCode, charge, maxCredits, deliveredCredits, deliveredPosts }) => ({ id, feature, status, errorCode: status === 'failed' ? errorCode ?? null : null, ...(charge ? { credits: maxCredits !== undefined && status === 'failed' ? 0 : deliveredCredits ?? charge.credits } : {}), ...(maxCredits !== undefined ? { maxCredits } : {}), ...(deliveredPosts !== undefined ? { deliveredPosts } : {}) })),
     errorCode: batchError(batch),
     ...(batch.brand ? { brand: { status: batch.brand.status, ...(batch.brand.writingStatus ? { writingStatus: batch.brand.writingStatus } : {}), ...(batch.brand.visualStatus ? { visualStatus: batch.brand.visualStatus } : {}) } } : {}),
-    ...(batch.controls ? { controls: batch.controls } : {}),
+    // Batches saved before null kept short_videos.duration "auto"; it means the same as null.
+    ...(batch.controls ? { controls: (batch.controls.formats?.short_videos?.duration as unknown) === 'auto' ? { ...batch.controls, formats: { ...batch.controls.formats, short_videos: { ...batch.controls.formats.short_videos, duration: null } } } : batch.controls } : {}),
   };
 }
 function publicOutput(output: GeneratedOutput, projectId: string) {
@@ -281,6 +282,7 @@ function publicOutput(output: GeneratedOutput, projectId: string) {
     feature: output.feature,
     ...(output.deliveredPosts !== undefined ? { deliveredPosts: output.deliveredPosts, credits: output.credits, requestedMaxPosts: output.requestedMaxPosts } : {}),
     text: output.text,
+    ...(output.focus ? { focus: output.focus } : {}),
     createdAt: new Date(output.createdAt).toISOString(),
     expiresAt: new Date(output.expiresAt).toISOString(),
     ...(output.retentionMode ? { retentionMode: output.retentionMode } : {}),

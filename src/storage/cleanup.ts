@@ -9,7 +9,7 @@ type Owner = { uid: string; projectId: string };
 // Add-only historical set: decoupled from mutable sourceFormats so older stored sources remain cleanable.
 const cleanupSourceExtensions = new Set([
   'video', 'mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi', 'ts', 'mpeg', 'mpg', 'ogv', 'flv', 'asf', 'wmv', '3gp', '3g2',
-  'm4a', 'mp3', 'wav', 'aac', 'ogg', 'flac',
+  'm4a', 'mp3', 'wav', 'aac', 'ogg', 'flac', 'jpg',
 ]);
 const cleanupPathPattern = /^accounts\/([^/]+)\/projects\/([^/]+)\/(?:source\/attempt-[1-9]\d*\.([^/]+)|outputs\/([^/]+)\/attempt-[1-9]\d*\/(?:slide-[1-9]\d*\.png|clip\.mp4))$/;
 

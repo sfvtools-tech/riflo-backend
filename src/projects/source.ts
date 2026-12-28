@@ -9,7 +9,9 @@ import { acceptedSourceLimits, sourceBoundsError, type SourceLimits } from '../a
 import { HttpError } from '../shared/id.js';
 import type { SourceDownload, SourceAccess } from '../sources/source.js';
 import type { JobClaim, ImportResult, ImportProgress } from './service.js';
+import { thumbnailMaxBytes } from '../generation/assets.js';
 import { traceWorkerAwait, workerTrace } from '../worker-trace.js';
+import { safeWorkerCode, workerEvent } from '../worker-health.js';
 import { abandonedScratchMaxAgeMilliseconds, cleanupScratchDirectory, isRetryableHttpStatus, scratchPrefix, SourceImportError } from '../shared/scratch.js';
 
 export { abandonedScratchMaxAgeMilliseconds, cleanupScratchDirectory, isRetryableHttpStatus, scratchPrefix, SourceImportError };
@@ -26,6 +28,9 @@ export const sourceFormats = {
 export type SourceExtension = keyof typeof sourceFormats;
 export type PreparedSource = { path: string; durationSeconds: number; extension: SourceExtension };
 export const sourcePath = (uid: string, id: string, attempt: number, extension: SourceExtension | 'video' = 'video') => `accounts/${uid}/projects/${id}/source/attempt-${attempt}.${extension}`;
+/** The attempt's poster frame for project cards; it lives and is deleted with the source copy. */
+export const thumbnailPath = (uid: string, id: string, attempt: number) => `accounts/${uid}/projects/${id}/source/attempt-${attempt}.jpg`;
+/** The thumbnail route serves at most this much, so a bigger poster is never stored. */
 export const sourceAttemptPaths = (uid: string, id: string, attempt: number) => [sourcePath(uid, id, attempt), ...Object.keys(sourceFormats).map(extension => sourcePath(uid, id, attempt, extension as SourceExtension))];
 
 // Conservative in-process reservation; other processes still require filesystem headroom.
@@ -75,10 +80,11 @@ async function awaitSourceCompletion(download: SourceDownload, signal: AbortSign
   }
 }
 
-export function createSourceImporter({ files, storage, prepare, transcribe, checkpoint }: {
+export function createSourceImporter({ files, storage, prepare, poster, transcribe, checkpoint }: {
   files: Pick<SourceAccess, 'download'>;
   storage: SourceStorage;
   prepare: (path: string, signal: AbortSignal, limits?: SourceLimits) => Promise<PreparedSource>;
+  poster?: (videoPath: string, outputPath: string, durationSeconds: number, signal: AbortSignal) => Promise<void>;
   transcribe?: (claim: JobClaim, result: ImportResult, signal: AbortSignal, localSource?: string) => Promise<void>;
   checkpoint?: (claim: JobClaim, result: ImportResult) => Promise<void>;
 }) {
@@ -144,9 +150,21 @@ export function createSourceImporter({ files, storage, prepare, transcribe, chec
       destination = sourcePath(claim.project.uid, claim.project.id, claim.attempt, extension);
       uploadStarted = true;
       report('upload', 0, bytes);
-      const result = { bytes, durationSeconds, storagePath: destination, mimeType: sourceFormats[extension], sourceSha256 };
+      const result: ImportResult = { bytes, durationSeconds, storagePath: destination, mimeType: sourceFormats[extension], sourceSha256 };
       await traceWorkerAwait('source.upload', () => storage.upload(prepared.path, destination!, AbortSignal.any([stageSignal, AbortSignal.timeout(180_000)]), sourceFormats[extension], transferred => report('upload', transferred, transferred <= bytes ? bytes : null)), trace, false, 190_000);
       uploadSucceeded = true;
+      if (poster) {
+        // A missing poster only means the project card shows its fallback, so it never fails the import.
+        const local = join(scratch.directory, 'poster.jpg'), remote = thumbnailPath(claim.project.uid, claim.project.id, claim.attempt);
+        try {
+          await poster(prepared.path, local, durationSeconds, stageSignal);
+          if ((await stat(local)).size > thumbnailMaxBytes) throw Object.assign(new Error('The poster frame is too large.'), { code: 'poster_too_large' });
+          await storage.upload(local, remote, AbortSignal.any([stageSignal, AbortSignal.timeout(60_000)]), 'image/jpeg');
+          result.thumbnailStoragePath = remote;
+        } catch (error) {
+          workerEvent('intake.thumbnail_failed', { ...trace, code: safeWorkerCode(error) }, 'warn');
+        }
+      }
       await checkpoint?.(claim, result);
       if (transcribe) {
         report('transcribe', 0, null);

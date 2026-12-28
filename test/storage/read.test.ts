@@ -204,6 +204,17 @@ test('actual asset HTTP client disconnect terminates a held SDK read before head
 });
 
 
+test('output .jpg reads (project thumbnails) are capped at 256 KB', { timeout: 6000 }, async context => {
+  const f = await fixture(context, 'valid', (request, response) => { request.resume(); response.end(); });
+  const limits: (number | undefined)[] = [];
+  context.mock.method(StorageReadWorker.prototype, 'read', (_path: string, options?: { maxBytes?: number }) => { limits.push(options?.maxBytes); return Readable.from([]); });
+  try {
+    await createOutputStorage(f.app, f.bucket.name).read('poster.jpg');
+    assert.deepEqual(limits, [256 * 1024]);
+  } finally { await f.close(); }
+});
+
+
 test('immediate cancellation during worker bootstrap completes without a late SDK request', { timeout: 6000 }, async context => {
   let requests = 0;
   const f = await fixture(context, 'valid', (request, response) => { requests++; request.resume(); response.end('unexpected'); });
@@ -252,8 +263,21 @@ test('read concurrency is finite, rejects without starting a worker, and release
       const response = await fetch(`http://127.0.0.1:${(api.address() as AddressInfo).port}/v1/projects/project/outputs/output/assets/asset/download`, { headers: { Authorization: 'Bearer fixture' } });
       assert.equal(response.status, 503); assert.equal((await response.json() as any).error.code, 'service_unavailable'); assert.equal(f.total(), maxConcurrentStorageReads);
     } finally { api.closeAllConnections(); await new Promise<void>(resolve => api.close(() => resolve())); }
+    // A slot wait gives up at its deadline or on abort, and leaves no abort listener behind.
+    await assert.rejects(storage.read('short.jpg', undefined, 50), { code: 'storage_read_busy' });
+    const controller = new AbortController();
+    let listeners = 0;
+    const add = controller.signal.addEventListener.bind(controller.signal), remove = controller.signal.removeEventListener.bind(controller.signal);
+    controller.signal.addEventListener = ((...args: Parameters<typeof add>) => { listeners++; add(...args); }) as typeof add;
+    controller.signal.removeEventListener = ((...args: Parameters<typeof remove>) => { listeners--; remove(...args); }) as typeof remove;
+    const aborted = assert.rejects(storage.read('aborted.jpg', controller.signal, 60_000), { name: 'AbortError' });
+    await delay(20); assert.equal(listeners, 1); controller.abort(); await aborted; assert.equal(listeners, 0);
+    assert.equal(f.total(), maxConcurrentStorageReads);
+    // A waiting read takes the next freed slot.
+    const slotWait = storage.read('waited.jpg', undefined, 60_000);
+    await delay(20);
     const closed = once(streams[0]!, 'close'); streams[0]!.destroy(); await closed;
-    const replacement = readStorageFile(f.bucket, 'replacement'); replacement.on('error', () => undefined); streams.push(replacement);
+    const waited = await slotWait; void waited.body.cancel();
     assert.equal(f.total(), maxConcurrentStorageReads + 1);
     await disposeStorageReads(); assert.equal(f.active(), 0); assert.ok(streams.every(stream => stream.closed));
   } finally { await f.close(); }

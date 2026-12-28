@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import { cleanupFailure, cleanupOwner, cleanupRetry, queueStorageCleanup, runStorageCleanup as runUnverifiedCleanup, storageCleanupLimits } from '../../src/storage/cleanup.js';
-import { sourceAttemptPaths } from '../../src/projects/source.js';
+import { sourceAttemptPaths, thumbnailPath } from '../../src/projects/source.js';
 
 const runStorageCleanup = (db: Firestore, storage: { remove(path: string): Promise<void> }, now: number) => runUnverifiedCleanup(db, storage, now, async () => true);
 
@@ -40,6 +40,7 @@ function fixture(initial: Record<string, Record<string, unknown>>) {
 
 test('cleanup validates every supported source extension and rejects cross-owner or malformed paths', () => {
   assert.deepEqual(cleanupOwner(sourceAttemptPaths('alice', 'project', 1)), { uid: 'alice', projectId: 'project' });
+  assert.deepEqual(cleanupOwner([thumbnailPath('alice', 'project', 1)]), { uid: 'alice', projectId: 'project' });
   assert.deepEqual(cleanupOwner(['accounts/alice/projects/project/outputs/slot/attempt-1/slide-5.png']), { uid: 'alice', projectId: 'project' });
   assert.deepEqual(cleanupOwner(['accounts/alice/projects/project/outputs/slot/attempt-1/slide-10.png']), { uid: 'alice', projectId: 'project' });
   assert.deepEqual(cleanupOwner(['accounts/alice/projects/project/outputs/slot/attempt-1/slide-11.png']), { uid: 'alice', projectId: 'project' });

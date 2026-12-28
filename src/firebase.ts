@@ -17,7 +17,7 @@ import { createProjectService, matchesImportReceipt } from './projects/service.j
 import { createProjectStore } from './projects/firestore.js';
 import { createIntakeWorker } from './projects/worker.js';
 import { createSourceImporter, SourceImportError } from './projects/source.js';
-import { createSourceStorage, createSourcePreparer } from './projects/adapters.js';
+import { createPosterFrame, createSourceStorage, createSourcePreparer } from './projects/adapters.js';
 import { createDriveSourceAccess } from './sources/drive/adapter.js';
 import { createGenerationStore } from './generation/firestore.js';
 import { createGenerationService, generationFeatures, GenerationError } from './generation/service.js';
@@ -164,7 +164,7 @@ export function createFirebaseDependencies(projectId: string, driveConfig?: Driv
     generationConfigured,
     get generation() { return firebase().generation; },
     ...(storageBucket ? {
-      readOutputAsset: (path: string, signal?: AbortSignal) => firebase().outputStorage!.read(path, signal),
+      readOutputAsset: (path: string, signal?: AbortSignal, slotWaitMilliseconds?: number, milliseconds?: number) => firebase().outputStorage!.read(path, signal, slotWaitMilliseconds, milliseconds),
     } : {}),
     get projects() { return firebase().projects; },
     ...(driveConfig ? {
@@ -211,7 +211,7 @@ export function createFirebaseIntakeWorker(projectId: string, driveConfig: Drive
     store,
     now,
     importSource: createSourceImporter({
-      files, storage, prepare: createSourcePreparer(probePath, ffmpegPath),
+      files, storage, prepare: createSourcePreparer(probePath, ffmpegPath), ...(ffmpegPath ? { poster: createPosterFrame(ffmpegPath) } : {}),
       async transcribe(claim, result, signal, localSource) {
         if (!claim.project.preparation || claim.project.importIntent === 'source_restore') return;
         const generationClaim = await generationStore.claimImport!(claim, result, now());

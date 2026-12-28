@@ -4,7 +4,7 @@ import type { VideoSentenceRow } from '../short-video-source.js';
 import type { FormatControls } from '../controls.js';
 import { untrustedTranscriptInstructions } from './source-fidelity.js';
 
-export const shortVideoPromptVersion = 'short-video-v21';
+export const shortVideoPromptVersion = 'short-video-v22';
 
 const system = `You select one standalone clip from the original video using its supplied timestamped transcript.
 
@@ -40,7 +40,7 @@ export function buildShortVideoPrompt({
   const continuous = settings?.editing === 'continuous';
   const count = continuous ? 'exactly one continuous excerpt' : `one to ${shortVideoLimits.maxSegments} excerpts`;
   const editing = continuous ? 'Do not join separate excerpts or split the clip into multiple segments.' : 'Use more than one excerpt only to drop sentences that add nothing to the same standalone idea.';
-  const target = settings?.duration && settings.duration !== 'auto'
+  const target = typeof settings?.duration === 'number'
     ? ` Prefer about ${settings.duration} seconds of complete, supported speech. This is a soft target, not an exact duration or a minimum. A shorter or longer complete explanation is valid within the hard ${minSeconds}-${maxSeconds}-second bounds. Never pad, force extra cuts, truncate a thought, or exceed the hard maximum to hit the preference.` : '';
   return {
     skill: 'short-video' as const,

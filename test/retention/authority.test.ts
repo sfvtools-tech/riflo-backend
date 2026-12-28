@@ -134,7 +134,7 @@ for (const failure of ['missing', 'malformed', 'missing promotion'] as const) te
   await lifecycle.startTrial(uid, start);
   const project = db.collection('accounts').doc(uid).collection('projects').doc('promoted-trial');
   const sourcePath = `accounts/${uid}/projects/${project.id}/source/video.mp4`;
-  await project.set({ id: project.id, uid, status: 'source_ready', attempts: 0, period: 'trial-period', reservedSourceSeconds: 0, deadline: start + day,
+  await project.set({ id: project.id, uid, status: 'source_ready', attempts: 0, period: 'trial-period', reservedSourceSeconds: 0, deadline: start + day, draftCount: 1,
     storagePath: sourcePath, importedAt: start, sourceExpiresAt: start + 14 * day, sourceCleanupAt: start + 14 * day,
     sourceRetention: { version: 1, kind: 'trial', startsAt: start, promisedUntil: start + 14 * day } });
   const output = project.collection('outputs').doc('trial-output');
@@ -148,6 +148,10 @@ for (const failure of ['missing', 'malformed', 'missing promotion'] as const) te
   else await access.update({ 'retention.trialPromotion': FieldValue.delete() });
   now = start + 31 * day;
   await createGenerationStore(db).cleanup(now);
+  assert.equal((await project.get()).get('draftCount'), 0, 'a quarantined output is hidden, so it leaves the count');
+  await output.update({ cleanupAt: now });
+  await createGenerationStore(db).cleanup(now);
+  assert.equal((await project.get()).get('draftCount'), 0, 'a second quarantine does not count it again');
   await createProjectStore(db).remove(uid, project.id, now, true);
   const savedOutput = (await output.get()).data()!;
   assert.equal(savedOutput.text, 'Saved content');

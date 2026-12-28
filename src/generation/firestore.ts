@@ -1,4 +1,4 @@
-import { threadControls, validateControlsWindow, type GenerationControls } from './controls.js';
+import { focusLabel, threadControls, validateControlsWindow, type GenerationControls } from './controls.js';
 import type { BrandRequest } from '../brand/generation.js';
 import { traceWorkerAwait } from '../worker-trace.js';
 import { readValidationIssue, type ValidationIssue } from './diagnostics.js';
@@ -644,7 +644,7 @@ export function createGenerationStore(
         const resources = await claimResources(transaction, claim, now);
         const slot = resources.batch?.slots.find(entry => entry.id === claim.slot?.id);
         if (!validClaim(job, claim, now) || !resources.available || !slot) return false;
-        slot.plan = { value: plan.value, usage: plan.usage, provider: plan.provider, model: plan.model, rates: plan.rates, promptVersion: plan.promptVersion };
+        slot.plan = { value: plan.value, ...(plan.focus ? { focus: plan.focus } : {}), usage: plan.usage, provider: plan.provider, model: plan.model, rates: plan.rates, promptVersion: plan.promptVersion };
         transaction.set(batchRef(claim.project.uid, claim.project.id), { slots: resources.batch!.slots }, { merge: true });
         // The paid plan stays billed to this attempt even if its worker never reports back.
         transaction.set(eventRef(claim), { units: plan.usage, cost: estimateCost(plan.usage, plan.rates, claim.stage) }, { merge: true });
@@ -793,6 +793,9 @@ export function createGenerationStore(
         const sameFeature = outputRefs(project.uid, project.id).where('feature', '==', feature);
         const previous = await transaction.get(contentFingerprint !== null ? sameFeature.where('contentFingerprint', '==', contentFingerprint) : sameFeature);
         const priorRetention = await readRetentionContext(db, project.uid, plan, previous.docs.map(doc => (doc.data() as GeneratedOutput).retention), transaction);
+        // Projects from before the stored counter count their saved outputs once, here; quarantined outputs are hidden, so they do not count.
+        const draftCount = typeof project.draftCount === 'number' ? project.draftCount : (await transaction.get(outputRefs(project.uid, project.id).count())).data().count
+          - (await transaction.get(outputRefs(project.uid, project.id).where('retentionCleanupError', '==', 'retention_facts_unavailable').count())).data().count;
         const canonical = canonicalOutput(feature, content);
         const duplicate = previous.docs.some(document => {
           const saved = document.data() as GeneratedOutput;
@@ -816,10 +819,13 @@ export function createGenerationStore(
           settleFunding(usage, sourceOwners(project), 'sourceSeconds');
           transaction.update(projectRef(project.uid, project.id), { reservedSourceSeconds: 0, sourceAllowanceConsumed: true });
         }
+        transaction.update(projectRef(project.uid, project.id), { draftCount: draftCount + 1 });
         const policy = retentionPolicy('output', batch.retentionOrigin, retention);
         slot.status = 'ready'; slot.errorCode = null;
         batch.updatedAt = now;
-        transaction.set(outputRefs(project.uid, project.id).doc(slot.id), { id: slot.id, feature: slot.feature, text, ...(contentFingerprint ? { contentFingerprint } : {}), ...(thread ? { data: thread.content, deliveredPosts: delivered, credits: delivered, requestedMaxPosts: threadSettings!.maxPosts } : {}), ...(longForm ? { data: longForm.content } : {}), ...(carousel ? { data: carousel.content, assets: result.assets } : {}), ...(video ? { data: video.content, assets: result.assets } : {}), createdAt: now, expiresAt: policy.promisedUntil, cleanupAt: policy.promisedUntil, retention: policy, model: result.model, promptVersion: result.promptVersion ?? null });
+        // The user's own focus names the draft; otherwise the label the model wrote with it.
+        const focus = batch.controls?.focus ? focusLabel(batch.controls.focus) : result.focus;
+        transaction.set(outputRefs(project.uid, project.id).doc(slot.id), { id: slot.id, feature: slot.feature, text, ...(focus ? { focus } : {}), ...(contentFingerprint ? { contentFingerprint } : {}), ...(thread ? { data: thread.content, deliveredPosts: delivered, credits: delivered, requestedMaxPosts: threadSettings!.maxPosts } : {}), ...(longForm ? { data: longForm.content } : {}), ...(carousel ? { data: carousel.content, assets: result.assets } : {}), ...(video ? { data: video.content, assets: result.assets } : {}), createdAt: now, expiresAt: policy.promisedUntil, cleanupAt: policy.promisedUntil, retention: policy, model: result.model, promptVersion: result.promptVersion ?? null });
         recordEvent(transaction, claim, now, 'succeeded', result, null);
         advanceBatch(transaction, jobRef, job, batch, { ...project, reservedSourceSeconds: 0 }, usage, processing, now);
         return true;
@@ -890,8 +896,11 @@ export function createGenerationStore(
               const policy = kind === 'generation' ? value.snapshotRetention : value.retention;
               const retention = await readRetentionContext(db, uid, access, [policy], transaction);
               const state = resolveRetention({ kind: kind === 'transcripts' ? 'transcript' : 'output', retention: policy }, now, retention);
+              // A quarantined output is hidden and never cleaned up, so it leaves draftCount here, once.
+              const counted = kind === 'outputs' && project && project.status !== 'deleted' && typeof project.draftCount === 'number' && value.retentionCleanupError !== 'retention_facts_unavailable';
               if (project && project.status !== 'deleted' && !state.valid) {
                 transaction.update(candidate.ref, { [candidateField]: null, retentionCleanupError: 'retention_facts_unavailable' });
+                if (counted) transaction.update(projectRef(uid, projectId), { draftCount: FieldValue.increment(-1) });
                 workerEvent('cleanup.quarantined', { projectId, code: 'retention_facts_unavailable' }, 'error');
                 return;
               }
@@ -903,6 +912,7 @@ export function createGenerationStore(
                 transaction.update(candidate.ref, { brand: FieldValue.delete(), controls: FieldValue.delete(), slots: ((value.slots ?? []) as Slot[]).map(({ plan: _plan, ...slot }) => slot), snapshotCleanupAt: null });
               } else {
                 transaction.delete(candidate.ref);
+                if (counted) transaction.update(projectRef(uid, projectId), { draftCount: FieldValue.increment(-1) });
                 if (kind === 'outputs') {
                   if (value.assets !== undefined && !Array.isArray(value.assets)) throw new Error('Invalid output assets.');
                   queueStorageCleanup(transaction, db.collection('assetCleanup').doc(sha256Hex(candidate.ref.path)), (value.assets ?? []).map((asset: OutputAsset) => asset.storagePath), now);
@@ -952,7 +962,7 @@ export function createGenerationStore(
           const outputs = await Promise.all(outputIds.map(id => transaction.get(outputRefs(owner.uid, owner.projectId).doc(id))));
           if (outputs.some(doc => { const assets = doc.exists ? doc.data()!.assets : undefined; return Array.isArray(assets) && assets.some((asset: OutputAsset) => paths.includes(asset.storagePath)); })) return false;
           if (project && project.status !== 'deleted') {
-            if (project.storagePath && paths.includes(project.storagePath) && project.status === 'source_ready') return false;
+            if (project.status === 'source_ready' && [project.storagePath, project.thumbnailStoragePath].some(path => path && paths.includes(path))) return false;
             if (['queued', 'importing'].includes(project.status) && project.importUpload && project.importUpload.operationId === project.importOperationId && paths.includes(project.importUpload.storagePath)) return false;
             if (project.status === 'importing' && paths.some(path => path.includes(`/source/attempt-${project.attempts}.`))) return false;
           }

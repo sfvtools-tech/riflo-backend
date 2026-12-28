@@ -4,6 +4,7 @@ import type { Allocation } from '../access/funding.js';
 import type { RequestIdentity } from '../access/trial-abuse.js';
 import { isRetentionPolicy, type RetentionOrigin, type RetentionPolicy } from '../access/retention.js';
 import { operationalLimits } from '../access/policy.js';
+import { workerEvent } from '../worker-health.js';
 import { createId, HttpError, isStableId, markIdempotencyNotCommitted } from '../shared/id.js';
 import { originalSourceUrl, parseSourceInput, type SourceInput, type SourceDetails } from '../sources/source.js';
 
@@ -38,6 +39,9 @@ export type Project = {
   sourceFunding?: Allocation[];
   accounting?: CreditAccounting;
   importOperationId?: string;
+  /** Saved outputs; absent on projects whose outputs predate the counter. */
+  draftCount?: number;
+  thumbnailStoragePath?: string;
   id: string; uid: string; status: 'queued' | 'importing' | 'source_ready' | 'source_expired' | 'failed' | 'deleted';
   input: SourceInput; source: SourceDetails; createdAt: number; updatedAt: number;
   deadline: number; sourceExpiresAt: number | null; storagePath: string | null;
@@ -46,7 +50,7 @@ export type Project = {
   sourceAllowanceConsumed?: boolean; attempts: number; errorCode: string | null; period: string; reservedSourceSeconds: number;
 };
 export type SourceCleanup = { uid: string; id: string; storagePath: string | null; attempts: number; sourceExpiresAt: number | null };
-export type ImportResult = { sourceSha256?: string; bytes: number; durationSeconds: number; storagePath: string; mimeType?: string };
+export type ImportResult = { sourceSha256?: string; bytes: number; durationSeconds: number; storagePath: string; mimeType?: string; thumbnailStoragePath?: string };
 export type JobClaim = { project: Project; workerId: string; attempt: number; leaseUntil: number; startedAt: number };
 export type ProjectStore = {
   preflight?: (uid: string, now: number) => Promise<void>;
@@ -100,6 +104,9 @@ export function assertIdempotencyKey(key: string) {
 
 const isRetryableImport = (project: Project) => project.status === 'failed' && project.importIntent !== 'source_restore';
 
+/** A poster is shown only while the source copy it was taken from is still kept. */
+export const hasThumbnail = (project: Project, now: number) => Boolean(project.status === 'source_ready' && project.storagePath && project.thumbnailStoragePath && (project.sourceExpiresAt === null || project.sourceExpiresAt > now));
+
 export function publicProject(project: Project, now = Date.now(), allowance?: { requiredSeconds: number; remainingSeconds: number }) {
   const retryAt = retryAvailableAt(project);
   const coolingDown = retryAt !== null && retryAt > now;
@@ -117,6 +124,9 @@ export function publicProject(project: Project, now = Date.now(), allowance?: { 
     createdAt: new Date(project.createdAt).toISOString(),
     sourceExpiresAt: project.sourceExpiresAt === null ? null : new Date(project.sourceExpiresAt).toISOString(),
     errorCode: project.status === 'failed' ? project.errorCode : null,
+    ...(typeof project.draftCount === 'number' ? { draftCount: countedDrafts(project) } : {}),
+    // Each import attempt writes a new poster, so the attempt in the URL keeps the long browser cache from showing an old one.
+    thumbnailPath: hasThumbnail(project, now) ? `/v1/projects/${project.id}/thumbnail?v=${project.attempts}` : null,
     sourceRestore: {
       available: canRestore && !coolingDown && !lacksAllowance,
       reason: !canRestore ? 'source_restore_not_available'
@@ -206,6 +216,11 @@ export function createProjectService({ store, validateSource, startTrial, before
       }
       return publicProject(project, at, { requiredSeconds: requiredSourceSeconds(project.source, usage.sourceLimits ?? legacySourceLimits), remainingSeconds: usage.remaining.sourceSeconds! });
     },
+    async thumbnail(uid: string, id: string) {
+      const project = await store.get(uid, id);
+      if (!project || !hasThumbnail(project, now())) throw new ProjectError(404, 'thumbnail_not_found', 'This project has no thumbnail.');
+      return { id: project.id, storagePath: project.thumbnailStoragePath!, contentType: 'image/jpeg' as const };
+    },
     async list(uid: string) { const at = now(); return (await store.list(uid)).map(project => publicProject(project, at)); },
     async usage(uid: string) { const { sourceLimits: _internalLimits, ...usage } = await store.usage(uid, now()); return usage; },
     async remove(uid: string, id: string) {
@@ -216,3 +231,9 @@ export function createProjectService({ store, validateSource, startTrial, before
   };
 }
 export type ProjectService = ReturnType<typeof createProjectService>;
+
+// A negative count can only come from a counting bug: log it, and show 0.
+function countedDrafts(project: { id: string; draftCount?: number }) {
+  if (project.draftCount! < 0) workerEvent('projects.draft_count_negative', { projectId: project.id }, 'warn');
+  return Math.max(0, project.draftCount!);
+}

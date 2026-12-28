@@ -159,7 +159,7 @@ test('Anthropic receives source as tagged data and code execution is the only to
     assert.deepEqual(body.tools.map((tool: any) => tool.name), ['code_execution']);
     assert.deepEqual(body.tool_choice, { type: 'auto' });
     assert.equal(body.output_config.format.type, 'json_schema');
-    assert.deepEqual(body.output_config.format.schema.required, ['status', 'text']);
+    assert.deepEqual(body.output_config.format.schema.required, ['status', 'text', 'focus']);
     assert.equal(body.output_config.format.schema.additionalProperties, false);
     assert.equal(body.max_tokens, config.maxOutputTokens);
     return anthropicResponse('A useful post grounded in the source.');
@@ -258,7 +258,7 @@ test('the SDK sends the correct long-form schema and preserves usage for insuffi
     const providers = createGenerationProviders({ config, audio: async () => { throw Error('must not prepare audio'); }, request: async (_input, options) => {
       const body = JSON.parse(String(options!.body));
       const schema = body.output_config.format.schema;
-      assert.deepEqual([...schema.required].sort(), Object.keys(format.content).sort());
+      assert.deepEqual([...schema.required].sort(), [...Object.keys(format.content), 'focus'].sort());
       assert.equal(schema.additionalProperties, false);
       assert.deepEqual(schema.properties.status.enum, ['ok', 'insufficient_source']);
       assert.equal(schema.properties.bodyMarkdown.maxLength, undefined);
@@ -287,7 +287,7 @@ test('the SDK requests plain slide objects and retains usage when a carousel sou
   const providers = createGenerationProviders({ config, audio: async () => { throw Error('must not prepare audio'); }, request: async (_input, options) => {
     const body = JSON.parse(String(options!.body));
     const schema = body.output_config.format.schema;
-    assert.deepEqual([...schema.required].sort(), ['slides', 'status']);
+    assert.deepEqual([...schema.required].sort(), ['focus', 'slides', 'status']);
     assert.equal(schema.additionalProperties, false);
     assert.deepEqual([...schema.properties.slides.items.required].sort(), ['body', 'title']);
     assert.equal(schema.properties.slides.items.additionalProperties, false);
@@ -331,7 +331,7 @@ test('the SDK requests timestamped selections then edits and retains usage for r
       return anthropicResponse(editAnswer);
     }
     selectionBody = body;
-    assert.deepEqual([...schema.required].sort(), ['segments', 'status']);
+    assert.deepEqual([...schema.required].sort(), ['focus', 'segments', 'status']);
     assert.equal(schema.additionalProperties, false);
     assert.equal(schema.properties.segments.type, 'array');
     assert.equal(schema.properties.segments.items.additionalProperties, false);
@@ -401,7 +401,7 @@ test('both short-post formats use explicit source status and retain usage for in
     const providers = createGenerationProviders({ config, audio: async () => { throw Error('must not prepare audio'); }, request: async (_input, options) => {
       const body = JSON.parse(String(options!.body));
       const schema = body.output_config.format.schema;
-      assert.deepEqual(schema.required, ['status', 'text']);
+      assert.deepEqual(schema.required, ['status', 'text', 'focus']);
       assert.deepEqual(schema.properties.status.enum, ['ok', 'insufficient_source']);
       return anthropicResponse(answer);
     } });
@@ -888,5 +888,25 @@ test('selection tags only off-camera spans of at least 1.5 seconds and adds noth
     if (shots?.[0]?.end === 1.5) assert.deepEqual(JSON.parse(context!), { offCameraSeconds: [[0, 1.5]] });
     else assert.equal(context, undefined);
     assert.ok(!JSON.stringify(body.system).includes('offCameraSeconds'));
+  }
+});
+
+test('without a user focus the same call writes a short draft label; with one, no label is asked for', async () => {
+  for (const focus of [undefined, 'pricing mistakes']) {
+    let calls = 0;
+    const providers = createGenerationProviders({ config, audio: async () => { throw Error('must not prepare audio'); }, request: async (_input, options) => {
+      calls++;
+      const schema = JSON.parse(String(options!.body)).output_config.format.schema;
+      assert.equal(schema.required.includes('focus'), !focus);
+      assert.equal(JSON.stringify(JSON.parse(String(options!.body)).messages).includes('only extra key allowed'), !focus);
+      return anthropicResponse({ status: 'ok', text: 'A useful post grounded in the source.', ...(focus ? {} : { focus: `  Why  pricing\nfails${' again'.repeat(15)} ` }) });
+    } });
+    const selection = { x_posts: 1, linkedin_posts: 0 };
+    const controls = focus ? resolveGenerationControls({ focus }, selection, { status: 'resolved', defaults: {} }) : undefined;
+    const result = await providers.generate({ text: 'Pricing fails when it is hidden.', words: [] }, { id: 'x_posts-1', feature: 'x_posts', ordinal: 1, attempts: 1, status: 'pending', errorCode: null }, selection, signal(), markRequest, { deadline: Date.now() + 180_000, controls });
+    assert.equal(result.value, 'A useful post grounded in the source.');
+    // A label over 80 characters is cut at a word, not dropped.
+    assert.equal(result.focus, focus ? undefined : `Why pricing fails${' again'.repeat(10)}`);
+    assert.equal(calls, 1);
   }
 });

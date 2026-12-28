@@ -3,7 +3,7 @@ import { liveTranscript, sourceExpiry, sourceAvailable, resolveRetention, type S
 import { generationJobId, generationEventId, isActiveBatch, type GenerationBatch } from '../generation/service.js';
 import { slotAssetPaths } from '../generation/asset-paths.js';
 import { queueStorageCleanup } from '../storage/cleanup.js';
-import { sourceAttemptPaths } from './source.js';
+import { sourceAttemptPaths, thumbnailPath } from './source.js';
 import { boundedBackoff, createId, fingerprint, isSha256Hex, sha256Hex } from '../shared/id.js';
 import { workerEvent } from '../worker-health.js';
 import { FieldValue, type Firestore, type Transaction, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
@@ -383,7 +383,7 @@ export function createProjectStore(db: Firestore, options: { trialEnabled?: bool
             // Source expiry preserves the delivered attempt, but not abandoned files.
             paths.push(...slotAssetPaths(uid, id, slot, sourceOnly && slot.status === 'ready' ? slot.attempts - 1 : slot.attempts));
           }
-          const sourcePaths = [project.storagePath, ...Array.from({ length: project.attempts }, (_, index) => sourceAttemptPaths(uid, id, index + 1)).flat()].filter((path): path is string => path !== null);
+          const sourcePaths = [project.storagePath, ...Array.from({ length: project.attempts }, (_, index) => [...sourceAttemptPaths(uid, id, index + 1), thumbnailPath(uid, id, index + 1)]).flat()].filter((path): path is string => path !== null);
           queueStorageCleanup(transaction, db.collection('assetCleanup').doc(`${id}-${sourceOnly ? `expired-${project.attempts}` : 'deleted'}`), [...paths, ...sourcePaths], now, Math.max(project.deadline, generation?.deadline ?? 0));
         }
         if (!sourceOnly) transaction.delete(ref.collection('transcripts').doc('shared'));
@@ -402,7 +402,7 @@ export function createProjectStore(db: Firestore, options: { trialEnabled?: bool
             status, ...(!sourceOnly ? { deletedAt: now } : {}), importProgress: FieldValue.delete(),
             ...(cancelTranscription ? { transcriptionStage: FieldValue.delete(), ...(project.preparation === 'transcribing' || (project.preparation === 'pending' && generation?.intent === 'import_transcription') ? { preparation: 'failed' as const } : {}) } : {}),
             ...(sourceOnly && project.status === 'failed' ? {} : { updatedAt: now }),
-            reservedSourceSeconds: preserveSourceReservation ? project.reservedSourceSeconds : 0, storagePath: null, sourceCleanupAt: null, sourceExpiresAt: project.sourceExpiresAt ?? now,
+            reservedSourceSeconds: preserveSourceReservation ? project.reservedSourceSeconds : 0, storagePath: null, thumbnailStoragePath: FieldValue.delete(), sourceCleanupAt: null, sourceExpiresAt: project.sourceExpiresAt ?? now,
             ...(project.sourceRetention ? { sourceRetention: { ...project.sourceRetention, deletedAt: now } } : {}),
           });
           transaction.delete(jobs.doc(id));
@@ -518,6 +518,7 @@ export function createProjectStore(db: Firestore, options: { trialEnabled?: bool
         assertSourceBounds(result, acceptedSourceLimits(project), true);
         const restoredReceipt = matchesImportReceipt(project.importUpload, project.importOperationId, result);
         if (!sourceAttemptPaths(project.uid, project.id, claim.attempt).includes(result.storagePath) && !restoredReceipt) throw new ProjectError(422, 'invalid_video', 'The source receipt is not owned by this import.');
+        const thumbnail = Array.from({ length: project.attempts }, (_, index) => thumbnailPath(project.uid, project.id, index + 1)).find(path => path === result.thumbnailStoragePath);
         const ledgers = await readLedgers(transaction, db, project.uid, projectPeriods(project), true);
         const grant = (await transaction.get(grantRef(project.uid))).data();
         const runtime = readRuntime((await transaction.get(runtimeRef(project.uid))).data());
@@ -551,11 +552,11 @@ export function createProjectStore(db: Firestore, options: { trialEnabled?: bool
         transaction.update(projectRef, {
           sourceSha256: result.sourceSha256 ?? FieldValue.delete(),
           importedAt: now, sourceRetention, sourceCleanupAt: sourceExpiresAt,
-          status: 'source_ready', importIntent: FieldValue.delete(), importProgress: FieldValue.delete(), importUpload: FieldValue.delete(), transcriptionStage: FieldValue.delete(), sourceCleanupError: FieldValue.delete(), ...(project.preparation && project.importIntent !== 'source_restore' ? { preparation: promote ? 'ready' : pendingTranscript ? 'transcribing' : 'failed' } : {}), storagePath: result.storagePath, reservedSourceSeconds: 0, sourceAllowanceConsumed: true, updatedAt: now,
+          status: 'source_ready', importIntent: FieldValue.delete(), importProgress: FieldValue.delete(), importUpload: FieldValue.delete(), transcriptionStage: FieldValue.delete(), sourceCleanupError: FieldValue.delete(), ...(project.preparation && project.importIntent !== 'source_restore' ? { preparation: promote ? 'ready' : pendingTranscript ? 'transcribing' : 'failed' } : {}), storagePath: result.storagePath, thumbnailStoragePath: thumbnail ?? FieldValue.delete(), reservedSourceSeconds: 0, sourceAllowanceConsumed: true, updatedAt: now,
           source: { ...project.source, ...(result.mimeType ? { mimeType: result.mimeType } : {}), bytes: result.bytes, durationSeconds: result.durationSeconds, requiresProbe: false },
           sourceExpiresAt,
         });
-        const obsoletePaths = Array.from({ length: Math.max(0, project.attempts - 1) }, (_, index) => sourceAttemptPaths(project.uid, project.id, index + 1)).flat().filter(path => path !== result.storagePath);
+        const obsoletePaths = Array.from({ length: Math.max(0, project.attempts - 1) }, (_, index) => [...sourceAttemptPaths(project.uid, project.id, index + 1), thumbnailPath(project.uid, project.id, index + 1)]).flat().filter(path => path !== result.storagePath && path !== thumbnail);
         queueStorageCleanup(transaction, db.collection('assetCleanup').doc(`${project.id}-source-unused-${project.attempts}`), obsoletePaths, now, Math.max(project.deadline, claim.leaseUntil));
         transaction.delete(jobRef);
         finishEvent(transaction, claim, now, 'succeeded', result.bytes, null, actual);

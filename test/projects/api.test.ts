@@ -383,10 +383,12 @@ test('accepted import replays after access expires without metadata calls or new
   }, () => active ? grant : undefined);
 });
 
-const publicProjectKeys = ['id', 'importOperationId', 'status', 'source', 'sourceUrl', 'createdAt', 'sourceExpiresAt', 'errorCode', 'importRetry', 'sourceRestore'].sort();
+const publicProjectKeys = ['id', 'importOperationId', 'status', 'source', 'sourceUrl', 'createdAt', 'sourceExpiresAt', 'errorCode', 'importRetry', 'sourceRestore', 'thumbnailPath'].sort();
 
 function assertPublicContract(value: any, project: Project) {
-  assert.deepEqual(Object.keys(value).sort(), publicProjectKeys);
+  assert.deepEqual(Object.keys(value).sort(), project.draftCount === undefined ? publicProjectKeys : [...publicProjectKeys, 'draftCount'].sort());
+  assert.equal(value.draftCount, project.draftCount);
+  assert.equal(value.thumbnailPath, null);
   const youtube = project.source.source === 'youtube';
   assert.deepEqual(Object.keys(value.source).sort(), ['source', youtube ? 'videoId' : 'fileId', 'name', 'bytes', 'durationSeconds'].sort());
   assert.deepEqual(value.source, {
@@ -411,6 +413,7 @@ for (const source of ['drive', 'youtube'] as const) {
       project.importOperationId = 'saved-import-operation';
       project.attempts = 7;
       project.errorCode = 'drive_file_unavailable';
+      project.draftCount = 3;
       Object.assign(project.source, { canDownload: true, unknownProviderField: 'private-extra', ...(source === 'drive' ? { videoId: 'wrong-source-id' } : { fileId: 'wrong-source-id' }) });
       for (const status of ['queued', 'importing', 'source_ready', 'failed', 'source_expired', 'deleted'] as const) {
         project.status = status;
@@ -521,4 +524,57 @@ test('restore hints reject missing or malformed source policy but preserve faile
     availableAt: null,
     allowance: { requiredSeconds: 60, remainingSeconds: 1740 },
   });
+});
+
+test('the owner reads a ready project thumbnail; others and projects without one get 404', async () => {
+  const fixture = createApiFixture();
+  const reads: string[] = [];
+  let open = () => {};
+  const gate = new Promise<void>(resolve => { open = resolve; });
+  const server = createServer(createHandler({
+    verifyToken: async token => ({ uid: token }), loadGrant: async () => grant, now: () => new Date(now), projects: fixture.service,
+    readOutputAsset: async (path, _signal, slotWaitMilliseconds, milliseconds) => {
+      reads.push(path);
+      assert.equal(slotWaitMilliseconds, 2000);
+      assert.equal(milliseconds, 10_000);
+      // Each read stays open until the gate, so four at once pass the download limit of 2 and a fifth hits the thumbnail cap of 4.
+      return { body: new ReadableStream({ start: controller => controller.enqueue(new TextEncoder().encode('jpeg-')), pull: async controller => { await gate; controller.enqueue(new TextEncoder().encode('bytes')); controller.close(); } }), contentType: 'image/jpeg' };
+    },
+  }));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const get = (path: string, token = 'alice') => fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, { headers: { authorization: `Bearer ${token}` } });
+  try {
+    const created = await (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/projects`, { method: 'POST', headers: { authorization: 'Bearer alice', 'content-type': 'application/json', 'idempotency-key': 'thumbnail-key' }, body: '{"fileId":"video-id"}' })).json();
+    const project = fixture.projects.get(created.data.id)!;
+    const path = `/v1/projects/${project.id}/thumbnail`;
+    assert.equal((await get(path)).status, 404);
+    project.status = 'source_ready';
+    project.thumbnailStoragePath = `accounts/alice/projects/${project.id}/source/attempt-1.jpg`;
+    const versioned = `${path}?v=${project.attempts}`;
+    assert.equal((await (await get(`/v1/projects/${project.id}`)).json()).data.thumbnailPath, versioned);
+    assert.equal((await (await get('/v1/projects')).json()).data[0].thumbnailPath, versioned);
+    project.attempts++;
+    assert.equal((await (await get(`/v1/projects/${project.id}`)).json()).data.thumbnailPath, `${path}?v=${project.attempts}`, 'a new attempt changes the URL');
+    const all = await Promise.all([get(versioned), get(path), get(path), get(path), get(path)]);
+    const busy = all.filter(response => response.status === 429);
+    assert.equal(busy.length, 1);
+    assert.equal((await busy[0]!.json()).error.code, 'asset_download_busy');
+    const responses = all.filter(response => response.status !== 429);
+    open();
+    for (const response of responses) {
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('content-type'), 'image/jpeg');
+      assert.equal(response.headers.get('cache-control'), 'private, max-age=2592000, immutable');
+      assert.equal(await response.text(), 'jpeg-bytes');
+    }
+    assert.deepEqual(reads, Array(4).fill(project.thumbnailStoragePath));
+    assert.equal((await get(`${path}?v=1&x=2`)).status, 400);
+    assert.equal((await get(path, 'bob')).status, 404);
+    project.sourceExpiresAt = now;
+    assert.equal((await get(path)).status, 404);
+    assert.equal((await (await get(`/v1/projects/${project.id}`)).json()).data.thumbnailPath, null);
+    assert.equal(reads.length, 4);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
 });

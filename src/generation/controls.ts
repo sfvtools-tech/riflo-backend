@@ -3,7 +3,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import { readWithTimeout, safeDroppedFields } from '../brand/service.js';
 import { HttpError, isRecord } from '../shared/id.js';
 import { safeWorkerCode, workerEvent } from '../worker-health.js';
-import { focusMaxCharacters, shortVideoLimits, threadLimits } from './config.js';
+import { draftFocusMaxCharacters, focusMaxCharacters, shortVideoLimits, threadLimits } from './config.js';
 import type { GenerationFeature, Selection } from './service.js';
 
 export const controlsBodyLimit = 12_000;
@@ -19,9 +19,11 @@ export const controlChoices = {
 } as const;
 export type FormatControls = {
   [Feature in keyof typeof controlChoices]: {
-    [Key in keyof typeof controlChoices[Feature]]?: typeof controlChoices[Feature][Key] extends readonly (infer Choice)[] ? Choice : never;
+    [Key in keyof typeof controlChoices[Feature]]?: (typeof controlChoices[Feature][Key] extends readonly (infer Choice)[] ? Choice : never) | (Key extends 'duration' ? null : never);
   };
 };
+// null means Riflo picks the clip length. Saved defaults from before null kept "auto".
+const nullable = (feature: string, key: string) => feature === 'short_videos' && key === 'duration';
 export type GenerationDefaults = Partial<FormatControls>;
 export type GenerationControls = { focus?: string; sourceWindow?: { startSeconds: number; endSeconds: number }; formats?: GenerationDefaults };
 export type ControlsSnapshot = GenerationControls & {
@@ -39,7 +41,7 @@ export const builtinControls: GenerationDefaults = {
   x_posts: { length: 'auto', mode: 'single' }, linkedin_posts: { length: 'auto' },
   blogs: { length: 'auto' }, newsletters: { length: 'auto' },
   carousels: { density: 'auto', theme: 'auto' },
-  short_videos: { duration: 'auto', editing: 'auto', captions: true },
+  short_videos: { duration: null, editing: 'auto', captions: true },
 };
 export function shortVideoSettings(controls?: ControlsSnapshot) {
   const video = controls?.formats.short_videos;
@@ -95,7 +97,11 @@ function parseFormats(value: unknown, { lenient, requireCompleteThread, dropped 
     const fields: Record<string, unknown> = {};
     for (const key of Object.keys(choices)) {
       if (!Object.hasOwn(supplied, key)) continue;
-      if (!choices[key]!.includes(supplied[key])) {
+      if (lenient && nullable(feature, key) && supplied[key] === 'auto') {
+        fields[key] = null;
+        continue;
+      }
+      if (!choices[key]!.includes(supplied[key]) && !(nullable(feature, key) && supplied[key] === null)) {
         if (!lenient) invalid();
         dropped?.push(`${feature}.${key}`);
         continue;
@@ -224,4 +230,13 @@ export function createGenerationDefaultsStore(db: Firestore) {
     read: async (uid: string) => (await ref(uid).get()).data() ?? null,
     save: async (uid: string, defaults: GenerationDefaults) => { await ref(uid).set(defaults); },
   };
+}
+
+/** The user's own focus as a draft label: one line, at most 80 characters, cut at the last word that fits. */
+export function focusLabel(value: string): string {
+  const text = value.replace(/\s+/g, ' ').trim();
+  if (text.length <= draftFocusMaxCharacters) return text;
+  const space = text.lastIndexOf(' ', draftFocusMaxCharacters);
+  // One word longer than the limit is cut mid-word, never mid-character.
+  return space > 0 ? text.slice(0, space) : text.slice(0, draftFocusMaxCharacters).replace(/[\uD800-\uDBFF]$/, '');
 }
