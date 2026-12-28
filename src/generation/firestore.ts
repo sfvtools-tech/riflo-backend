@@ -793,6 +793,8 @@ export function createGenerationStore(
         const sameFeature = outputRefs(project.uid, project.id).where('feature', '==', feature);
         const previous = await transaction.get(contentFingerprint !== null ? sameFeature.where('contentFingerprint', '==', contentFingerprint) : sameFeature);
         const priorRetention = await readRetentionContext(db, project.uid, plan, previous.docs.map(doc => (doc.data() as GeneratedOutput).retention), transaction);
+        // Projects from before the stored counter count their saved outputs once, here.
+        const draftCount = typeof project.draftCount === 'number' ? project.draftCount : (await transaction.get(outputRefs(project.uid, project.id).count())).data().count;
         const canonical = canonicalOutput(feature, content);
         const duplicate = previous.docs.some(document => {
           const saved = document.data() as GeneratedOutput;
@@ -816,6 +818,7 @@ export function createGenerationStore(
           settleFunding(usage, sourceOwners(project), 'sourceSeconds');
           transaction.update(projectRef(project.uid, project.id), { reservedSourceSeconds: 0, sourceAllowanceConsumed: true });
         }
+        transaction.update(projectRef(project.uid, project.id), { draftCount: draftCount + 1 });
         const policy = retentionPolicy('output', batch.retentionOrigin, retention);
         slot.status = 'ready'; slot.errorCode = null;
         batch.updatedAt = now;
@@ -903,6 +906,7 @@ export function createGenerationStore(
                 transaction.update(candidate.ref, { brand: FieldValue.delete(), controls: FieldValue.delete(), slots: ((value.slots ?? []) as Slot[]).map(({ plan: _plan, ...slot }) => slot), snapshotCleanupAt: null });
               } else {
                 transaction.delete(candidate.ref);
+                if (kind === 'outputs' && project && project.status !== 'deleted' && typeof project.draftCount === 'number') transaction.update(projectRef(uid, projectId), { draftCount: FieldValue.increment(-1) });
                 if (kind === 'outputs') {
                   if (value.assets !== undefined && !Array.isArray(value.assets)) throw new Error('Invalid output assets.');
                   queueStorageCleanup(transaction, db.collection('assetCleanup').doc(sha256Hex(candidate.ref.path)), (value.assets ?? []).map((asset: OutputAsset) => asset.storagePath), now);

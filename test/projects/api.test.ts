@@ -386,7 +386,8 @@ test('accepted import replays after access expires without metadata calls or new
 const publicProjectKeys = ['id', 'importOperationId', 'status', 'source', 'sourceUrl', 'createdAt', 'sourceExpiresAt', 'errorCode', 'importRetry', 'sourceRestore'].sort();
 
 function assertPublicContract(value: any, project: Project) {
-  assert.deepEqual(Object.keys(value).sort(), publicProjectKeys);
+  assert.deepEqual(Object.keys(value).sort(), project.draftCount === undefined ? publicProjectKeys : [...publicProjectKeys, 'draftCount'].sort());
+  assert.equal(value.draftCount, project.draftCount);
   const youtube = project.source.source === 'youtube';
   assert.deepEqual(Object.keys(value.source).sort(), ['source', youtube ? 'videoId' : 'fileId', 'name', 'bytes', 'durationSeconds'].sort());
   assert.deepEqual(value.source, {
@@ -411,6 +412,7 @@ for (const source of ['drive', 'youtube'] as const) {
       project.importOperationId = 'saved-import-operation';
       project.attempts = 7;
       project.errorCode = 'drive_file_unavailable';
+      project.draftCount = 3;
       Object.assign(project.source, { canDownload: true, unknownProviderField: 'private-extra', ...(source === 'drive' ? { videoId: 'wrong-source-id' } : { fileId: 'wrong-source-id' }) });
       for (const status of ['queued', 'importing', 'source_ready', 'failed', 'source_expired', 'deleted'] as const) {
         project.status = status;

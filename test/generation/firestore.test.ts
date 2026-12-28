@@ -446,6 +446,9 @@ test('successful outputs preserve the import charge and partial results after an
       assert.equal(await store.saveOutput(claim!, result(`Useful post ${slot + 1}.`), now + 6 + slot * 2), true);
       assert.equal(await store.saveOutput(claim!, result('Duplicate output.'), now + 6 + slot * 2), false);
       assert.equal((await intake.usage(uid, now + 8) as any).consumed.sourceSeconds, 60);
+      assert.equal((await intake.get(uid, id))!.draftCount, slot + 1);
+      // A project saved before the counter existed counts its outputs on the next save.
+      if (slot === 0) await db.collection('accounts').doc(uid).collection('projects').doc(id).update({ draftCount: FieldValue.delete() });
     }
     const failed = await store.claim('worker-a', now + 10, 1000);
     assert.ok(failed);
@@ -611,8 +614,10 @@ test('saved retention deadlines survive grant changes and source expiry never qu
     assert.equal((await store.outputs(uid, id, outputDeadline - 1)).length, 1);
     assert.deepEqual(await store.outputs(uid, id, outputDeadline), []);
     const dayThirtyOne = Date.parse('2026-11-01T00:00:00Z') + 61 * 86_400_000;
+    assert.equal((await intake.get(uid, id))!.draftCount, 1);
     await store.cleanup(dayThirtyOne);
     assert.deepEqual(await store.outputs(uid, id, dayThirtyOne), []);
+    assert.equal((await intake.get(uid, id))!.draftCount, 0);
   });
 });
 

@@ -38,6 +38,8 @@ export type Project = {
   sourceFunding?: Allocation[];
   accounting?: CreditAccounting;
   importOperationId?: string;
+  /** Saved outputs; absent on projects whose outputs predate the counter. */
+  draftCount?: number;
   id: string; uid: string; status: 'queued' | 'importing' | 'source_ready' | 'source_expired' | 'failed' | 'deleted';
   input: SourceInput; source: SourceDetails; createdAt: number; updatedAt: number;
   deadline: number; sourceExpiresAt: number | null; storagePath: string | null;
@@ -117,6 +119,7 @@ export function publicProject(project: Project, now = Date.now(), allowance?: { 
     createdAt: new Date(project.createdAt).toISOString(),
     sourceExpiresAt: project.sourceExpiresAt === null ? null : new Date(project.sourceExpiresAt).toISOString(),
     errorCode: project.status === 'failed' ? project.errorCode : null,
+    ...(typeof project.draftCount === 'number' ? { draftCount: Math.max(0, project.draftCount) } : {}),
     sourceRestore: {
       available: canRestore && !coolingDown && !lacksAllowance,
       reason: !canRestore ? 'source_restore_not_available'
