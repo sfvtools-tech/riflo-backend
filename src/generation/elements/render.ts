@@ -244,7 +244,10 @@ export function createElementsRenderer({ ffmpegPath, ffprobePath, headlessShellP
 
     async stills(composition, input, times) {
       const dir = await prepareChecked(composition, input);
-      const last = Math.max(0, Math.ceil(input.durationSeconds * fps) - 1);
+      // The short's video stream can end a frame or two before its audio; never seek past its last frame.
+      const { stdout } = await runMediaTool(ffprobePath, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=duration', '-of', 'csv=p=0', input.shortPath], { signal: input.signal, timeout: 60_000 });
+      const videoSeconds = Math.min(input.durationSeconds, Number(stdout.trim()) || input.durationSeconds);
+      const last = Math.max(0, Math.ceil(videoSeconds * fps) - 1);
       const stills: string[] = [];
       for (const [index, time] of times.entries()) {
         const frame = Math.min(last, Math.max(0, Math.floor(time * fps)));

@@ -10,7 +10,7 @@ const source = (...times: Array<[number, number]>): Transcript => ({
 });
 const plan = (end: number, cuts: number[] = []): ShortVideoContent => ({
   status: 'ok', segments: [segment(0, end)],
-  edit: { captionStyle: 'box', cuts: cuts.map(index => ({ from: index, to: index, reason: 'filler' })), phrases: [{ from: 0, to: 0, keyword: 0 }], punchIns: [{ from: 0, to: 0 }] },
+  edit: { captionStyle: 'box', cuts: cuts.map(index => ({ from: index, to: index, reason: 'filler' })), phrases: [{ from: 0, to: 0, keyword: 0 }], punchIns: [{ from: 0, to: 0, move: 'punch' as const, scale: 1.2, curve: 'ease-out' as const }] },
 });
 // Unapplied cuts drop the cuts and the caption phrases that skip them; punch-ins and the caption style stay.
 const untouched = (input: ShortVideoContent) => ({ status: input.status, segments: input.segments, edit: { ...input.edit!, cuts: [], phrases: [] } });
@@ -46,7 +46,7 @@ test('continuous keeps the plan despite long gaps', () => {
 
 test('a pause inside a punch-in is never split, so the punch stays in one segment', () => {
   const input = plan(15);
-  input.edit!.punchIns = [{ from: 0, to: 1 }];
+  input.edit!.punchIns = [{ from: 0, to: 1, move: 'punch' as const, scale: 1.2, curve: 'ease-out' as const }];
   assert.deepEqual(tightenShortVideoPlan(input, source([0, 5], [5.8, 10], [10.8, 15])).segments, [segment(0, 10), segment(10.8, 15)]);
 });
 

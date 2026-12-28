@@ -1,5 +1,5 @@
 import { faceCrop, fallbackFace, isWide, keptTime, sampleFace, renderShots, splitCrop, splitPair } from './face.js';
-import { punchSchedule } from './effects.js';
+import { punchSchedule, zoomFilter } from './effects.js';
 import { decodedMediaLimitsFromEnvironment, type DecodedMediaLimits } from '../projects/adapters.js';
 import { allowedSourceFormats, runMediaTool } from '../shared/media-tool.js';
 import { rethrowScratchMediaError, stageSourceScratch } from './audio.js';
@@ -92,7 +92,7 @@ export function shortClockWords(words: Transcript['words'], segments: VideoTimel
     const shift = segment.startFrame / fps - segment.sourceStartSeconds;
     const end = Math.min(word.end, segment.sourceStartSeconds + (segment.endFrame - segment.startFrame) / fps);
     return [{ text: word.text, start: word.start + shift, end: end + shift }];
-  });
+  }).sort((a, b) => a.start - b.start);
 }
 
 /** Maps a source-frame face (fractions of the source) into the 1080x1920 output piece: base crop, punch crop, then scale-and-pad. */
@@ -290,9 +290,10 @@ export async function resolveCutSegments(
 
   for (let index = 0; index < plan.segments.length; index++) {
     const segment = plan.segments[index]!;
-    const previousSegment = index > 0 ? plan.segments[index - 1]! : undefined;
-    const nextSegment = index + 1 < plan.segments.length ? plan.segments[index + 1]! : undefined;
-    const previousRenderEnd = index > 0 ? resolved[index - 1]!.endSeconds : windowMin;
+    // A hook-first clip's opening line is later in the source than the piece after it, so the two are not source neighbours.
+    const previousSegment = index > 0 && plan.segments[index - 1]!.startSeconds <= segment.startSeconds ? plan.segments[index - 1]! : undefined;
+    const nextSegment = index + 1 < plan.segments.length && plan.segments[index + 1]!.startSeconds >= segment.startSeconds ? plan.segments[index + 1]! : undefined;
+    const previousRenderEnd = previousSegment ? resolved[index - 1]!.endSeconds : windowMin;
 
     let prevWordEnd = windowMin;
     let nextWordStart = windowMax;
@@ -521,7 +522,7 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
       // Include the possible J/L handles before deciding which joins may move.
       const handle = Math.round(shortVideoLimits.jlCutSeconds * fps) / fps;
       const shotSegments = renderSegments.map(s => ({ startSeconds: Math.max(window?.startSeconds ?? 0, s.startSeconds - handle),
-        endSeconds: Math.min(actualDurationSeconds, window?.endSeconds ?? actualDurationSeconds, s.startSeconds + segmentFrameCount(s) / fps + handle) })).reduce<RenderSegment[]>((merged, segment) => {
+        endSeconds: Math.min(actualDurationSeconds, window?.endSeconds ?? actualDurationSeconds, s.startSeconds + segmentFrameCount(s) / fps + handle) })).sort((a, b) => a.startSeconds - b.startSeconds).reduce<RenderSegment[]>((merged, segment) => {
           const previous = merged.at(-1);
           if (previous && segment.startSeconds <= previous.endSeconds) previous.endSeconds = Math.max(previous.endSeconds, segment.endSeconds);
           else merged.push(segment);
@@ -589,7 +590,16 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
       const bases = videoFrames.map((_, index) => videoFrames.slice(0, index).reduce((sum, count) => sum + count, 0));
       const totalFrames = videoFrames.reduce((sum, count) => sum + count, 0);
       // The short's frame edge at a source time (a time in a cut gap maps to the next piece's first frame).
-      const at = (t: number) => renderSegments.reduce((sum, segment, index) => sum + Math.min(videoFrames[index]!, Math.max(0, Math.ceil((t - segment.startSeconds) * fps - 1e-9) - offsets[index]!)), 0);
+      // A hook-first clip plays its later opening pieces before the rest, so a time maps within its own group;
+      // at the hook's start an end edge belongs to the rest.
+      const rest = renderSegments.findIndex((segment, index) => index > 0 && segment.startSeconds < renderSegments[index - 1]!.startSeconds);
+      const at = (t: number, end = false) => {
+        const hook = rest > 0 && (end ? t > original.segments[0]!.startSeconds : t >= original.segments[0]!.startSeconds);
+        const [from, to] = rest < 0 ? [0, renderSegments.length] : hook ? [0, rest] : [rest, renderSegments.length];
+        let frame = bases[from]!;
+        for (let index = from; index < to; index++) frame += Math.min(videoFrames[index]!, Math.max(0, Math.ceil((t - renderSegments[index]!.startSeconds) * fps - 1e-9) - offsets[index]!));
+        return frame;
+      };
       const onClock = <T>(values: Map<NonNullable<typeof shots>[number], T | null | undefined>) => renderSegments.flatMap((segment, index) => [...values].flatMap(([shot, value]) => {
         const frame = (t: number) => Math.min(videoFrames[index]!, Math.max(0, Math.round((t - segment.startSeconds) * fps) - offsets[index]!));
         return value && frame(shot.end) > frame(shot.start) ? [{ startFrame: bases[index]! + frame(shot.start), endFrame: bases[index]! + frame(shot.end), value, shot }] : [];
@@ -598,10 +608,10 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
       const pages = captions ? captionPages(captions.cues, fps) : undefined;
       let splits: Array<{ startFrame: number; endFrame: number }> = [], wides: typeof splits = [];
       if (paired.length || closeUps.length) {
-        const wordEdges = new Set(transcript.words.flatMap(w => [at(w.start), at(w.end)]));
+        const wordEdges = new Set(transcript.words.flatMap(w => [at(w.start), at(w.end, true)]));
         // With captions, layouts switch only where a caption page does, so a page never moves mid-way.
         const edges = pages ? pages.flatMap(p => [Math.round(p.from * fps), Math.round(p.to * fps)]).filter(f => [f - 1, f, f + 1].some(e => wordEdges.has(e))) : [...wordEdges];
-        const marks = (layout: string) => (plan.edit?.layouts ?? []).filter(item => item.layout === layout).map(({ from, to }) => [at(transcript.words[from]!.start), at(transcript.words[to]!.end)] as [number, number]);
+        const marks = (layout: string) => (plan.edit?.layouts ?? []).filter(item => item.layout === layout).map(({ from, to }) => [at(transcript.words[from]!.start), at(transcript.words[to]!.end, true)] as [number, number]);
         splits = splitStretches(paired, edges, marks('single'), totalFrames, 2 * fps);
         // A split wins over a wide mark.
         wides = wideStretches(marks('wide'), closeUps, splits, edges, totalFrames, 2 * fps);
@@ -681,15 +691,18 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
           const anchor = shots ? (near?.face ? { ...near.face, found: true } : fallbackFace) : framing.face;
           const localCrop = faceCrop(framing.width, framing.height, anchor);
           const face = { ...anchor, cx: (anchor.cx * framing.width - localCrop.x) / localCrop.width };
-          const level = stretches[index]!.find(p => range.start >= p.startFrame && range.start < p.endFrame)?.level ?? 1;
+          const move = stretches[index]!.find(p => range.start >= p.startFrame && range.start < p.endFrame), level = move ? Math.max(move.level, move.from ?? 1) : 1;
           let filter = `[part${id}]trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS,crop=${localCrop.width}:${localCrop.height}:${localCrop.x}:0`;
           const tightWidth = localCrop.width / level, tightHeight = localCrop.height / level;
           let x = 0, y = 0;
           if (level > 1) {
             const eyeY = face.found ? face.cy - face.height * 0.15 : face.cy;
-            x = Math.max(0, Math.min(localCrop.width - tightWidth, face.cx * localCrop.width - tightWidth * (face.cx < 0.5 ? 0.56 : 0.44)));
+            const side = face.cx < 0.5 ? 0.56 : 0.44;
+            x = Math.max(0, Math.min(localCrop.width - tightWidth, face.cx * localCrop.width - tightWidth * side));
             y = Math.max(0, Math.min(localCrop.height - tightHeight, eyeY * localCrop.height - 0.40 * tightHeight));
-            filter += `,crop=iw/${level.toFixed(8)}:ih/${level.toFixed(8)}:${x.toFixed(3)}:${y.toFixed(3)}`;
+            // ponytail: an eased move reports its tightest framing (level) to the graphics stage, so the face box is the tightest one during the ramp; report per frame if graphics need it.
+            filter += move!.move === 'punch' ? `,crop=iw/${level.toFixed(8)}:ih/${level.toFixed(8)}:${x.toFixed(3)}:${y.toFixed(3)}`
+              : `,${zoomFilter(move!, range.start - move!.startFrame, localCrop.width, localCrop.height, face.cx * localCrop.width, side, eyeY * localCrop.height)}`;
           }
           // The graphics stage gets only faces the detector found in this shot, never the borrowed or fallback anchor.
           const seen = (shots ? shot?.face : anchor.found) ? anchor : null;
@@ -728,9 +741,10 @@ export function createVideoRenderer({ storage, readSource, ffmpegPath, ffprobePa
         const audioSegments = renderSegments.map((segment, index) => {
           if (index > 0) cuts.push({ frame: pictureFrame, segmentIndex: index, zoom: 1, change: 'cut' });
           for (const stretch of stretches[index]!) {
-            if (stretch.startFrame > 0 || !stretches[index - 1]?.some(p => p.endFrame === videoFrames[index - 1]))
+            // Only visible jumps count: a push starts gradually, a pull ends on the normal frame and a move followed by one starting from its zoom never zooms out.
+            if (stretch.move !== 'push' && (stretch.startFrame > 0 || !stretches[index - 1]?.some(p => p.endFrame === videoFrames[index - 1])))
               visualEvents.push({ type: 'zoom_in', frame: pictureFrame + stretch.startFrame, segmentIndex: index });
-            if (stretch.endFrame < videoFrames[index]! || !stretches[index + 1]?.some(p => p.startFrame === 0))
+            if (stretch.move !== 'pull' && !stretches[index]!.some(p => p.from && p.startFrame === stretch.endFrame) && (stretch.endFrame < videoFrames[index]! || !stretches[index + 1]?.some(p => p.startFrame === 0)))
               visualEvents.push({ type: 'zoom_out', frame: pictureFrame + stretch.endFrame, segmentIndex: index });
           }
           pictureFrame += videoFrames[index]!;

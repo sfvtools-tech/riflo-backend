@@ -239,32 +239,36 @@ test('stitched clips preserve selected picture and audio order while excluding t
       '-f', 'lavfi', '-i', "aevalsrc=sin(2*PI*if(lt(t\\,4)\\,440\\,if(between(t\\,6\\,10)\\,660\\,if(gte(t\\,12)\\,880\\,110)))*t):s=48000:d=16",
       '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', source,
     ], { timeout: 60_000 });
-    const assets = await render(selected, claim, { text: 'Three complete source thoughts.', words }, new AbortController().signal);
-    assert.ok(assets[0]!.durationSeconds! >= 11.13 - 0.1 && assets[0]!.durationSeconds! <= 11.13 + 0.9);
-    for (const [time, channel, frequency] of [[1, 0, 440], [5, 1, 660], [9, 2, 880]] as const) {
-      const frame = join(directory, `frame-${time}.png`);
-      await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-ss', String(time), '-i', output, '-frames:v', '1', frame]);
-      const pixel = await sharp(frame).extract({ left: 360, top: 640, width: 1, height: 1 }).removeAlpha().raw().toBuffer();
-      assert.ok(pixel[channel]! > 100 && pixel.every((value, index) => index === channel || value < 30), `Wrong excerpt picture at ${time}s: ${pixel}`);
-      const audio = await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-ss', String(time), '-i', output, '-t', '0.5', '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1'], { encoding: 'buffer', maxBuffer: 64 * 1024 });
-      let crossings = 0;
-      let amplitude = 0;
-      for (let offset = 2; offset < audio.stdout.length; offset += 2) {
-        const current = audio.stdout.readInt16LE(offset);
-        const previous = audio.stdout.readInt16LE(offset - 2);
-        if (previous <= 0 && current > 0) crossings++;
-        amplitude += Math.abs(current);
+    // A hook-first plan plays the later blue line first, then red and green.
+    const hookFirst = { ...selected, segments: [selected.segments[2]!, selected.segments[0]!, selected.segments[1]!] };
+    for (const [plan, order] of [[selected, [[1, 0, 440], [5, 1, 660], [9, 2, 880]]], [hookFirst, [[1, 2, 880], [5, 0, 440], [9, 1, 660]]]] as Array<[typeof selected, Array<[number, 0 | 1 | 2, number]>]>) {
+      const assets = await render(plan, claim, { text: 'Three complete source thoughts.', words }, new AbortController().signal);
+      assert.ok(assets[0]!.durationSeconds! >= 11.13 - 0.1 && assets[0]!.durationSeconds! <= 11.13 + 0.9);
+      for (const [time, channel, frequency] of order) {
+        const frame = join(directory, `frame-${plan.segments[0]!.startSeconds}-${time}.png`);
+        await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-ss', String(time), '-i', output, '-frames:v', '1', frame]);
+        const pixel = await sharp(frame).extract({ left: 360, top: 640, width: 1, height: 1 }).removeAlpha().raw().toBuffer();
+        assert.ok(pixel[channel]! > 100 && pixel.every((value, index) => index === channel || value < 30), `Wrong excerpt picture at ${time}s: ${pixel}`);
+        const audio = await execute(process.env.FFMPEG_PATH!, ['-nostdin', '-v', 'error', '-ss', String(time), '-i', output, '-t', '0.5', '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1'], { encoding: 'buffer', maxBuffer: 64 * 1024 });
+        let crossings = 0;
+        let amplitude = 0;
+        for (let offset = 2; offset < audio.stdout.length; offset += 2) {
+          const current = audio.stdout.readInt16LE(offset);
+          const previous = audio.stdout.readInt16LE(offset - 2);
+          if (previous <= 0 && current > 0) crossings++;
+          amplitude += Math.abs(current);
+        }
+        assert.ok(Math.abs(crossings * 2 - frequency) < 10, `Wrong excerpt audio at ${time}s: ${crossings * 2}Hz`);
+        assert.ok(amplitude / (audio.stdout.length / 2) > 500, 'Excerpt audio must not be silent.');
       }
-      assert.ok(Math.abs(crossings * 2 - frequency) < 10, `Wrong excerpt audio at ${time}s: ${crossings * 2}Hz`);
-      assert.ok(amplitude / (audio.stdout.length / 2) > 500, 'Excerpt audio must not be silent.');
+      const probe = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-show_entries', 'stream=codec_type,duration', '-of', 'json', output]);
+      const streams = JSON.parse(probe.stdout).streams;
+      assert.ok(Math.abs(Number(streams[0].duration) - Number(streams[1].duration)) <= 0.1, 'Audio and video stay synced across crossfaded joins');
     }
-    const probe = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-show_entries', 'stream=codec_type,duration', '-of', 'json', output]);
-    const streams = JSON.parse(probe.stdout).streams;
-    assert.ok(Math.abs(Number(streams[0].duration) - Number(streams[1].duration)) <= 0.1, 'Audio and video stay synced across crossfaded joins');
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test('rare hard-cut punch-ins preserve every video frame and stay within one frame of audio through real ffmpeg', {
+test('punch-ins and eased zooms preserve every video frame and stay within one frame of audio through real ffmpeg', {
   skip: !process.env.FFMPEG_PATH || !process.env.FFPROBE_PATH,
   timeout: 180_000,
 }, async () => {
@@ -272,7 +276,6 @@ test('rare hard-cut punch-ins preserve every video frame and stay within one fra
   const source = join(directory, 'source.mp4');
   const output = join(directory, 'output.mp4');
   try {
-    // Full-resolution source so the quality cap allows the punch-in.
     await execute(process.env.FFMPEG_PATH!, ['-v', 'error', '-loop', '1', '-framerate', '30', '-i', new URL('./fixtures/speaker.png', import.meta.url).pathname,
       '-f', 'lavfi', '-i', 'sine=frequency=440:duration=12', '-vf', 'scale=1440:2560', '-t', '12', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-shortest', source]);
     let events: { type: string }[] = [];
@@ -281,13 +284,13 @@ test('rare hard-cut punch-ins preserve every video frame and stay within one fra
       onTimeline: (timeline) => { events = timeline.visualEvents; },
       storage: { uploadFile: async (_path, local) => { await writeFile(output, await readFile(local)); }, remove: async () => {} },
     });
-    // Back-to-back words keep one segment; three punches are requested; only two survive spacing.
+    // Back-to-back words keep one segment; three moves are requested and all three land, the eased ones as per-frame zooms.
     const words = Array.from({ length: 6 }, (_, i) => ({ text: `Word${i}.`, start: i * 2, end: i * 2 + 2 }));
     await render({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 12 }],
-      edit: { cuts: [], phrases: [], punchIns: [1, 3, 5].map(i => ({ from: i, to: i })) } },
+      edit: { cuts: [], phrases: [], punchIns: (['punch', 'push', 'pull'] as const).map((move, i) => ({ from: 2 * i + 1, to: 2 * i + 1, move, scale: 1.2, curve: 'ease-in-out' as const })) } },
       { project: { sourceLimits: { maxSourceSeconds: 60, maxSourceBytes: 50_000_000 }, uid: 'alice', id: 'punch', storagePath: 'source', source: { durationSeconds: 12 } }, slot: { id: 'clip' }, attempt: 1, batch: { controls: { formats: { short_videos: { captions: false } } } } } as GenerationClaim,
       { text: words.map(word => word.text).join(' '), words, shots: [{ start: 0, end: 6, face: { cx: 0.45, cy: 0.4, width: 0.3, height: 0.2 } }, { start: 6, end: 8, face: null }, { start: 8, end: 12, face: { cx: 0.55, cy: 0.4, width: 0.3, height: 0.2 } }] }, new AbortController().signal);
-    assert.equal(events.filter(event => event.type === 'zoom_in').length, 2, 'Exactly two punch-ins must actually render.');
+    assert.deepEqual(events.map(event => event.type), ['zoom_in', 'zoom_out', 'zoom_out', 'zoom_in'], 'All three moves render; only visible jumps are events (a push starts gradually, a pull ends wide).');
     const { stdout } = await execute(process.env.FFPROBE_PATH!, ['-v', 'error', '-show_entries', 'stream=codec_type,duration,nb_frames', '-of', 'json', output]);
     const { streams } = JSON.parse(stdout) as { streams: Array<{ codec_type: string; duration: string; nb_frames: string }> };
     const video = streams.find(stream => stream.codec_type === 'video')!;
@@ -356,7 +359,7 @@ test('the expand plays only after a normal frame and before one: never at the cl
   const { punchSchedule } = await import('../../src/generation/effects.js');
   const words = Array.from({ length: 14 }, (_, i) => ({ text: `Word${i}.`, start: i, end: i + 1 }));
   const transcript = { text: '', words, shots: [{ start: 0, end: 14, face: { cx: 0.5, cy: 0.4, width: 0.08, height: 0.15 } }] };
-  const punched = (guards: Array<{ startFrame: number; endFrame: number }>) => punchSchedule({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 14 }], edit: { cuts: [], phrases: [], punchIns: [{ from: 2, to: 3 }] } }, transcript, [{ startSeconds: 0, endSeconds: 14 }], [0, 0], { width: 1920, height: 1080 }, guards)[0]!.map(p => p.endFrame);
+  const punched = (guards: Array<{ startFrame: number; endFrame: number }>) => punchSchedule({ status: 'ok', segments: [{ startSeconds: 0, endSeconds: 14 }], edit: { cuts: [], phrases: [], punchIns: [{ from: 2, to: 3, move: 'punch' as const, scale: 1.2, curve: 'ease-out' as const }] } }, transcript, [{ startSeconds: 0, endSeconds: 14 }], [0, 0], { width: 3840, height: 2160 }, guards)[0]!.map(p => p.endFrame);
   assert.deepEqual([punched(pieces([[120, 300]])), punched(punchClear(pieces([[120, 300]]), wideTransitions(pieces([[120, 300]]), [], 420)))], [[120], [110]], 'a punch ends a transition before the morph');
 });
 
@@ -371,7 +374,7 @@ test('a wide mark on one speaker shows the whole frame above a close-up with cap
     '-filter_complex', '[0:v]scale=-2:1080,pad=1920:1080:(ow-iw)/2:(oh-ih)/2[v]', '-map', '[v]', '-map', '1:a', '-t', '12', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', source]);
   const words = Array.from({ length: 12 }, (_, i) => ({ text: `Word${i}.`, start: i, end: i + 1 }));
   const transcript = { text: words.map(word => word.text).join(' '), words, shots: [{ start: 0, end: 12, face: { cx: 0.5, cy: 0.42, width: 0.12, height: 0.22 } }] };
-  const edit = { cuts: [], punchIns: [{ from: 5, to: 6 }], layouts: [{ from: 4, to: 8, layout: 'wide' as const }], captionStyle: 'line' as const, phrases: [{ from: 0, to: 3, keyword: 1 }, { from: 4, to: 8, keyword: 5 }, { from: 9, to: 11, keyword: 10 }] };
+  const edit = { cuts: [], punchIns: [{ from: 5, to: 6, move: 'punch' as const, scale: 1.2, curve: 'ease-out' as const }], layouts: [{ from: 4, to: 8, layout: 'wide' as const }], captionStyle: 'line' as const, phrases: [{ from: 0, to: 3, keyword: 1 }, { from: 4, to: 8, keyword: 5 }, { from: 9, to: 11, keyword: 10 }] };
   let seen: ElementsInput | undefined;
   try {
     await createVideoRenderer({
@@ -513,6 +516,16 @@ test('waveform cut snapping places cuts in silence valleys while respecting neig
   );
   assert.equal(capped[0]!.startSeconds, 1);
   assert.equal(capped[0]!.endSeconds, 91);
+
+  // A hook-first clip: the opening line and the earlier piece after it are not source neighbours, so both keep their pads.
+  const hooked = await resolveCutSegments(
+    { status: 'ok', segments: [{ startSeconds: 20, endSeconds: 30 }, { startSeconds: 2, endSeconds: 12 }] },
+    { text: '', words: [{ text: 'Before.', start: 0, end: 1.8 }, { text: 'Inside.', start: 2, end: 12 }, { text: 'Gap.', start: 12.5, end: 13 }, { text: 'Hook.', start: 20, end: 30 }, { text: 'After.', start: 30.5, end: 31 }] },
+    40,
+    async () => samples,
+  );
+  assert.ok(hooked[0]!.endSeconds >= 30.09 && hooked[0]!.endSeconds <= 30.12);
+  assert.ok(hooked[1]!.startSeconds >= 1.8 && hooked[1]!.startSeconds < 2);
 
   assert.equal(parseLoudnormStats('no json'), null);
   assert.equal(parseLoudnormStats('{"input_i":"-inf","input_tp":"-inf","input_lra":"0","input_thresh":"-70","target_offset":"0"}'), null);
@@ -684,7 +697,7 @@ process.stdout.write(JSON.stringify({
     await render(continuous, { ...claim, batch: { controls } } as GenerationClaim, continuousTranscript, new AbortController().signal);
     const baselineTimeline = structuredClone(timeline!);
     const beforeArgs = JSON.parse((await readFile(callsFile, 'utf8')).trim().split('\n').at(-1)!) as string[];
-    continuous.edit!.punchIns = [{ from: 1, to: 1 }];
+    continuous.edit!.punchIns = [{ from: 1, to: 1, move: 'punch' as const, scale: 1.2, curve: 'ease-out' as const }];
     await render(continuous, { ...claim, batch: { controls } } as GenerationClaim, continuousTranscript, new AbortController().signal);
     const afterArgs = JSON.parse((await readFile(callsFile, 'utf8')).trim().split('\n').at(-1)!) as string[];
     const beforeGraph = beforeArgs[beforeArgs.indexOf('-filter_complex') + 1]!;

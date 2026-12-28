@@ -7,11 +7,12 @@ import type { ShortVideoEdit, Transcript } from '../../src/generation/service.js
 const on = { captions: true, editing: 'auto' as const };
 const transcript: Transcript = { text: 'Source.', words: Array.from({ length: 30 }, (_, index) => ({ text: `word${index}.`, start: index * 2, end: index * 2 + 1 })) };
 const segments = [{ startSeconds: 4, endSeconds: 23 }, { startSeconds: 40, endSeconds: 59 }];
+const punch = (from: number, to: number) => ({ from, to, move: 'punch' as const, scale: 1.2, curve: 'ease-out' as const });
 const edit = (): ShortVideoEdit => ({
   captionStyle: 'line',
   cuts: [{ from: 2, to: 3, reason: 'pre_roll' }, { from: 22, to: 22, reason: 'filler' }],
   phrases: [{ from: 4, to: 11, keyword: 6 }, { from: 20, to: 21, keyword: 20 }, { from: 23, to: 29, keyword: 25 }],
-  punchIns: [{ from: 4, to: 5 }, { from: 23, to: 23 }],
+  punchIns: [punch(4, 5), punch(23, 23)],
 });
 
 test('edit normalizes global ranges across segments with cuts and every kept word covered', () => {
@@ -19,6 +20,11 @@ test('edit normalizes global ranges across segments with cuts and every kept wor
   const normalized = validateShortVideoEdit(input, transcript, segments, on);
   assert.deepEqual(normalized, input);
   assert.notEqual(normalized, input);
+  // A hook-first clip plays segments out of source order; its edit lists come back sorted by word index, even when given in playback order.
+  assert.deepEqual(validateShortVideoEdit(edit(), transcript, segments.toReversed(), on), input);
+  const playback = edit();
+  for (const key of ['cuts', 'phrases', 'punchIns'] as const) (playback[key] as unknown[]).reverse();
+  assert.deepEqual(validateShortVideoEdit(playback, transcript, segments.toReversed(), on), input);
 });
 
 test('a punctuation-only keyword takes the longest visible word, and a phrase without one is rejected', () => {
@@ -69,6 +75,10 @@ const failures: Array<[string, (value: any) => void]> = [
   ['unknown caption style', value => { value.captionStyle = 'unknown'; }],
   ['extra punch-in key', value => { value.punchIns[0].extra = true; }],
   ['fractional punch-in index', value => { value.punchIns[0].to = 5.5; }],
+  ['unknown camera move', value => { value.punchIns[0].move = 'reframe'; }],
+  ['unknown move curve', value => { value.punchIns[0].curve = 'linear'; }],
+  ['non-finite move scale', value => { value.punchIns[0].scale = null; }],
+  ['punch-in missing its curve', value => { delete value.punchIns[0].curve; }],
   ['phrase punchIn flag', value => { value.phrases[0].punchIn = true; }],
   ['cut outside selection', value => { value.cuts[0].from = 0; }],
   ['phrase outside selection', value => { value.phrases[2].to = 30; }],
@@ -76,9 +86,7 @@ const failures: Array<[string, (value: any) => void]> = [
   ['reversed phrase', value => { value.phrases[0].to = 3; }],
   ['cut spanning segments', value => { value.cuts = [{ from: 11, to: 20, reason: 'retake' }]; }],
   ['phrase spanning segments', value => { value.phrases[0].to = 20; }],
-  ['unsorted cuts', value => { value.cuts.reverse(); }],
   ['overlapping cuts', value => { value.cuts.splice(1, 0, { from: 3, to: 4, reason: 'false_start' }); }],
-  ['unsorted phrases', value => { value.phrases.reverse(); }],
   ['overlapping phrases', value => { value.phrases.splice(1, 0, { from: 11, to: 11, keyword: 11 }); }],
   ['cuts over half the words', value => { value.cuts = [{ from: 2, to: 11, reason: 'retake' }, { from: 20, to: 20, reason: 'unfinished' }]; value.phrases = [{ from: 21, to: 28, keyword: 21 }, { from: 29, to: 29, keyword: 29 }]; }],
 ];
@@ -102,13 +110,19 @@ test('edit rejects null and nonobject entries', () => {
   assert.throws(() => validateShortVideoEdit({ captionStyle, cuts, phrases, punchIns: [null] }, transcript, segments, on), /The punch-in is invalid/);
 });
 
+test('a move scale is clamped to its range and a saved range-only punch-in reads as a 1.2x punch', () => {
+  const moves = [{ from: 4, to: 5, move: 'push' as const, scale: 2, curve: 'ease-in-out' as const }, { from: 23, to: 23, move: 'punch' as const, scale: 1, curve: 'ease-in' as const }];
+  assert.deepEqual(validateShortVideoEdit({ ...edit(), punchIns: moves }, transcript, segments, on).punchIns, [{ ...moves[0]!, scale: 1.3 }, { ...moves[1]!, scale: 1.1 }]);
+  assert.deepEqual(validateShortVideoEdit({ ...edit(), punchIns: [{ from: 4, to: 5 }] }, transcript, segments, on).punchIns, [punch(4, 5)]);
+});
+
 test('a misplaced punch-in is dropped and the rest of the edit kept', () => {
   const cases: Array<[ShortVideoEdit['punchIns'], ShortVideoEdit['punchIns']]> = [
-    [[{ from: 21, to: 23 }], []],
-    [[{ from: 21, to: 23 }, { from: 23, to: 23 }], [{ from: 23, to: 23 }]],
-    [[{ from: 4, to: 5 }, { from: 11, to: 20 }, { from: 23, to: 23 }], [{ from: 4, to: 5 }, { from: 23, to: 23 }]],
-    [[{ from: 23, to: 23 }, { from: 4, to: 5 }], [{ from: 23, to: 23 }]],
-    [[{ from: 4, to: 5 }, { from: 5, to: 6 }, { from: 7, to: 7 }], [{ from: 4, to: 5 }, { from: 7, to: 7 }]],
+    [[punch(21, 23)], []],
+    [[punch(21, 23), punch(23, 23)], [punch(23, 23)]],
+    [[punch(4, 5), punch(11, 20), punch(23, 23)], [punch(4, 5), punch(23, 23)]],
+    [[punch(23, 23), punch(4, 5)], [punch(4, 5), punch(23, 23)]],
+    [[punch(4, 5), punch(5, 6), punch(7, 7)], [punch(4, 5), punch(7, 7)]],
   ];
   for (const [punchIns, kept] of cases) assert.deepEqual(validateShortVideoEdit({ ...edit(), punchIns }, transcript, segments, on), { ...edit(), punchIns: kept });
 });

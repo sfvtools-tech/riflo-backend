@@ -51,7 +51,7 @@ test('the provider enforces continuous mode after a single call and accepts comp
   let calls = 0;
   let output: object = multi;
   let editBody: any;
-  const edit = { captionStyle: 'line', phrases: [{ from: 0, to: 3, keyword: 1 }], punchIns: [{ from: 2, to: 3 }] };
+  const edit = { captionStyle: 'line', phrases: [{ from: 0, to: 3, keyword: 1 }], punchIns: [{ from: 2, to: 3, move: 'punch', scale: 1.2, curve: 'ease-out' }] };
   const providers = createGenerationProviders({ config, audio: async () => assert.fail(), request: async (_url, options) => {
     calls++;
     const body = JSON.parse(String(options!.body));
