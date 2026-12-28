@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { createServer } from 'node:http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -11,6 +11,17 @@ import { boundedStorageBucket, deleteStorageObject, disposeStorageDeletions, Sto
 import { emulatorProject } from '../helpers/emulator.js';
 
 const firebaseProject = emulatorProject(import.meta.url);
+
+/** Fire a short request deadline only once the server holds the request: under load a real 100 ms timer could expire first. */
+async function heldDeadline(t: TestContext, requests: string[], expected: number, removal: () => Promise<void>) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const result = removal();
+    while (requests.length < expected && !t.signal.aborted) await new Promise(setImmediate);
+    t.mock.timers.tick(100);
+    await assert.rejects(result, { code: 'storage_cleanup_timeout' });
+  } finally { t.mock.timers.reset(); }
+}
 
 async function localServer(run: (origin: string, nextClose: () => Promise<void>, requests: string[], setHeld: (headers?: boolean) => void) => Promise<void>) {
   let closed: (() => void) | undefined;
@@ -30,7 +41,7 @@ async function localServer(run: (origin: string, nextClose: () => Promise<void>,
   finally { server.closeAllConnections(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
 }
 
-test('isolated SDK payload fencing cancels held object requests before and after headers and replaces its worker', { timeout: 10_000 }, async () => {
+test('isolated SDK payload fencing cancels held object requests before and after headers and replaces its worker', { timeout: 10_000 }, async t => {
   await localServer(async (origin, nextClose, requests, setHeld) => {
     const previous = process.env.FIREBASE_STORAGE_EMULATOR_HOST;
     const previousStorage = process.env.STORAGE_EMULATOR_HOST;
@@ -40,10 +51,11 @@ test('isolated SDK payload fencing cancels held object requests before and after
     try {
       const bucket = boundedStorageBucket(app, firebaseProject.bucket);
       await deleteStorageObject(bucket, 'warmup', 3000);
-      await deleteStorageObject(bucket, 'absent-object', 100);
-      await assert.rejects(deleteStorageObject(bucket, 'conflict', 100), { code: 412 });
+      // These expect a reply, not a timeout: the deadline only bounds a failure.
+      await deleteStorageObject(bucket, 'absent-object', 3000);
+      await assert.rejects(deleteStorageObject(bucket, 'conflict', 3000), { code: 412 });
       const before = nextClose(); setHeld();
-      await assert.rejects(deleteStorageObject(bucket, 'held', 100), { code: 'storage_cleanup_timeout' });
+      await heldDeadline(t, requests, 4, () => deleteStorageObject(bucket, 'held', 100));
       await before;
       setHeld(true);
       const after = nextClose();
@@ -58,22 +70,23 @@ test('isolated SDK payload fencing cancels held object requests before and after
   });
 });
 
-for (const mode of ['oauth', 'metadata']) test(`worker termination cancels held native ${mode} refresh without reaching object deletion`, { timeout: 6000 }, async () => {
+for (const mode of ['oauth', 'metadata']) test(`worker termination cancels held native ${mode} refresh without reaching object deletion`, { timeout: 6000 }, async t => {
   await localServer(async (origin, nextClose, requests, setHeld) => {
     const lane = new StorageIOWorker({ mode, tokenUrl: `${origin}/token`, objectUrl: `${origin}/object`, metadataHost: new URL(origin).host }, new URL('./delete-fixture.ts', import.meta.url));
     try {
       await lane.remove('warmup', 3000);
       const closed = nextClose(); setHeld();
-      await assert.rejects(lane.remove('refresh', 100), { code: 'storage_cleanup_timeout' });
+      await heldDeadline(t, requests, 1, () => lane.remove('refresh', 100));
       await closed;
       assert.equal(requests.length, 1);
       assert.ok(!requests.includes('/object'));
       assert.match(requests[0], mode === 'oauth' ? /\/token/ : /service-accounts\/default\/token/);
       await lane.remove('warmup', 3000);
-      await assert.rejects(lane.remove('fail', 100), { code: 412 });
+      // These expect a reply, not a timeout: the deadline only bounds a failure.
+      await assert.rejects(lane.remove('fail', 3000), { code: 412 });
       await assert.rejects(lane.remove('malformed-failure', 1000), { code: 'storage_io_failed' });
       await lane.remove('warmup', 3000);
-      await assert.rejects(lane.remove('exit', 100), { code: 'storage_cleanup_worker_exited' });
+      await assert.rejects(lane.remove('exit', 3000), { code: 'storage_cleanup_worker_exited' });
     } finally { await lane.dispose(); }
   });
 });
