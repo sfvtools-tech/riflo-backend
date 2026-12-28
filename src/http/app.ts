@@ -68,6 +68,7 @@ const generationRoute = new RegExp(`^/v1/projects/${idSegment}/(generate|generat
 const operationRoute = new RegExp(`^/v1/projects/${idSegment}/operations/(import|generation)/${idSegment}/events$`);
 const projectActionRoute = new RegExp(`^/v1/projects/${idSegment}/(retry-import|restore-source|retry-transcription)$`);
 const projectRoute = new RegExp(`^/v1/projects/${idSegment}$`);
+const thumbnailRoute = new RegExp(`^/v1/projects/${idSegment}/thumbnail$`);
 const brandFontRoute = /^\/v1\/brand\/fonts\/([a-z0-9-]{1,64})\/(400|700)\.ttf$/;
 const methods: Record<string, string[]> = {
   '/health': ['GET'],
@@ -83,7 +84,7 @@ const methods: Record<string, string[]> = {
   '/v1/projects': ['GET', 'POST'],
   '/v1/usage': ['GET'],
 };
-const assetExtensions: Record<string, string> = { 'video/mp4': 'mp4', 'image/png': 'png' };
+const assetExtensions: Record<string, string> = { 'video/mp4': 'mp4', 'image/png': 'png', 'image/jpeg': 'jpg' };
 const idempotencyKey = (request: IncomingMessage) => typeof request.headers['idempotency-key'] === 'string' ? request.headers['idempotency-key'] : '';
 const observationBusy = (status: number) => new HttpError(status, 'observation_busy', 'Progress observation is busy. Try again shortly.', { retryAfterSeconds: 5 });
 
@@ -188,6 +189,7 @@ export function createHandler(dependencies: Dependencies): RequestListener {
       try { url = new URL(rawUrl, 'http://localhost'); }
       catch { return fail(400, 'invalid_request', 'Invalid request URL.'); }
       const assetMatch = assetRoute.exec(url.pathname);
+      const thumbnailMatch = thumbnailRoute.exec(url.pathname);
       const generationMatch = generationRoute.exec(url.pathname);
       const operationMatch = operationRoute.exec(url.pathname);
       const actionMatch = projectActionRoute.exec(url.pathname);
@@ -195,7 +197,7 @@ export function createHandler(dependencies: Dependencies): RequestListener {
       const projectMatch = projectRoute.exec(url.pathname);
       const fontMatch = brandFontRoute.exec(url.pathname);
 
-      const allowed = fontMatch ? ['GET'] : operationMatch ? ['GET'] : actionMatch ? ['POST'] : assetMatch ? ['GET'] : generationMatch ? (generationMatch[2] === 'generate' ? ['POST'] : ['GET']) : projectMatch ? ['GET', 'DELETE'] : methods[url.pathname];
+      const allowed = fontMatch ? ['GET'] : operationMatch ? ['GET'] : actionMatch ? ['POST'] : assetMatch || thumbnailMatch ? ['GET'] : generationMatch ? (generationMatch[2] === 'generate' ? ['POST'] : ['GET']) : projectMatch ? ['GET', 'DELETE'] : methods[url.pathname];
       if (!allowed) return fail(404, 'not_found', 'Endpoint not found.');
       if (!allowed.includes(request.method ?? '')) {
         response.setHeader('Allow', allowed.join(', '));
@@ -346,8 +348,8 @@ export function createHandler(dependencies: Dependencies): RequestListener {
         return send(response, 200, { data: result });
       }
 
-      if (assetMatch) {
-        if (!dependencies.generation || !dependencies.readOutputAsset) return fail(503, 'generation_not_configured', 'Output storage is not configured.');
+      if (assetMatch || thumbnailMatch) {
+        if (!dependencies.readOutputAsset || (assetMatch ? !dependencies.generation : !dependencies.projects)) return fail(503, assetMatch ? 'generation_not_configured' : 'intake_not_configured', 'Output storage is not configured.');
         const release = acquireAssetDownload(identity.uid);
         if (typeof release === 'number') {
           throw release === 429
@@ -362,7 +364,9 @@ export function createHandler(dependencies: Dependencies): RequestListener {
           if (!request.aborted && !response.destroyed) fail(503, 'service_unavailable', 'The service is temporarily unavailable.');
         };
         try {
-          const asset = await dependencies.generation.asset(identity.uid, assetMatch[1]!, assetMatch[2]!, assetMatch[3]!);
+          const asset = assetMatch
+            ? await dependencies.generation!.asset(identity.uid, assetMatch[1]!, assetMatch[2]!, assetMatch[3]!)
+            : await dependencies.projects!.thumbnail(identity.uid, thumbnailMatch![1]!);
           const extension = Object.hasOwn(assetExtensions, asset.contentType) ? assetExtensions[asset.contentType] : undefined;
           if (!extension) throw new Error('Unsupported output asset type.');
           let first: ReadableStreamReadResult<Uint8Array>;
@@ -376,7 +380,7 @@ export function createHandler(dependencies: Dependencies): RequestListener {
           } catch (error) {
             if (validationSignal.aborted) { await abortBeforeHeaders(); return; }
             const code = (error as { code?: unknown } | null)?.code;
-            if (code === 404 || code === '404') throw new HttpError(404, 'asset_not_found', 'Output asset not found.');
+            if (code === 404 || code === '404') throw assetMatch ? new HttpError(404, 'asset_not_found', 'Output asset not found.') : new HttpError(404, 'thumbnail_not_found', 'This project has no thumbnail.');
             if (code === 'storage_read_busy' || code === 'storage_read_timeout') {
               throw new HttpError(503, 'service_unavailable', 'The service is temporarily unavailable.', { retryAfterSeconds: 5 });
             }
@@ -385,7 +389,10 @@ export function createHandler(dependencies: Dependencies): RequestListener {
             validationSignal.removeEventListener('abort', onAbort);
           }
           if (validationSignal.aborted) { await abortBeforeHeaders(); return; }
-          response.writeHead(200, { ...baseSecurityHeaders, 'Content-Type': asset.contentType, 'Content-Disposition': `attachment; filename="${asset.id}.${extension}"` });
+          response.writeHead(200, { ...baseSecurityHeaders, 'Content-Type': asset.contentType, ...(assetMatch
+            ? { 'Content-Disposition': `attachment; filename="${asset.id}.${extension}"` }
+            // The poster never changes for a stored source copy, so the browser may keep it for the library page.
+            : { 'Content-Disposition': 'inline', 'Cache-Control': 'private, max-age=3600' }) });
           if (first.done) {
             reader.releaseLock();
             reader = undefined;

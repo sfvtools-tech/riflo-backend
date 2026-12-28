@@ -383,11 +383,12 @@ test('accepted import replays after access expires without metadata calls or new
   }, () => active ? grant : undefined);
 });
 
-const publicProjectKeys = ['id', 'importOperationId', 'status', 'source', 'sourceUrl', 'createdAt', 'sourceExpiresAt', 'errorCode', 'importRetry', 'sourceRestore'].sort();
+const publicProjectKeys = ['id', 'importOperationId', 'status', 'source', 'sourceUrl', 'createdAt', 'sourceExpiresAt', 'errorCode', 'importRetry', 'sourceRestore', 'thumbnailPath'].sort();
 
 function assertPublicContract(value: any, project: Project) {
   assert.deepEqual(Object.keys(value).sort(), project.draftCount === undefined ? publicProjectKeys : [...publicProjectKeys, 'draftCount'].sort());
   assert.equal(value.draftCount, project.draftCount);
+  assert.equal(value.thumbnailPath, null);
   const youtube = project.source.source === 'youtube';
   assert.deepEqual(Object.keys(value.source).sort(), ['source', youtube ? 'videoId' : 'fileId', 'name', 'bytes', 'durationSeconds'].sort());
   assert.deepEqual(value.source, {
@@ -523,4 +524,38 @@ test('restore hints reject missing or malformed source policy but preserve faile
     availableAt: null,
     allowance: { requiredSeconds: 60, remainingSeconds: 1740 },
   });
+});
+
+test('the owner reads a ready project thumbnail; others and projects without one get 404', async () => {
+  const fixture = createApiFixture();
+  const reads: string[] = [];
+  const server = createServer(createHandler({
+    verifyToken: async token => ({ uid: token }), loadGrant: async () => grant, now: () => new Date(now), projects: fixture.service,
+    readOutputAsset: async path => { reads.push(path); return { body: new Response('jpeg-bytes').body!, contentType: 'image/jpeg' }; },
+  }));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const get = (path: string, token = 'alice') => fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, { headers: { authorization: `Bearer ${token}` } });
+  try {
+    const created = await (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/projects`, { method: 'POST', headers: { authorization: 'Bearer alice', 'content-type': 'application/json', 'idempotency-key': 'thumbnail-key' }, body: '{"fileId":"video-id"}' })).json();
+    const project = fixture.projects.get(created.data.id)!;
+    const path = `/v1/projects/${project.id}/thumbnail`;
+    assert.equal((await get(path)).status, 404);
+    project.status = 'source_ready';
+    project.thumbnailStoragePath = `accounts/alice/projects/${project.id}/source/attempt-1.jpg`;
+    assert.equal((await (await get(`/v1/projects/${project.id}`)).json()).data.thumbnailPath, path);
+    assert.equal((await (await get('/v1/projects')).json()).data[0].thumbnailPath, path);
+    const response = await get(path);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'image/jpeg');
+    assert.equal(response.headers.get('cache-control'), 'private, max-age=3600');
+    assert.equal(await response.text(), 'jpeg-bytes');
+    assert.deepEqual(reads, [project.thumbnailStoragePath]);
+    assert.equal((await get(path, 'bob')).status, 404);
+    project.sourceExpiresAt = now;
+    assert.equal((await get(path)).status, 404);
+    assert.equal((await (await get(`/v1/projects/${project.id}`)).json()).data.thumbnailPath, null);
+    assert.equal(reads.length, 1);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
 });

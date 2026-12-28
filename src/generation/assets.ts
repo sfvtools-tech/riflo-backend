@@ -7,7 +7,8 @@ import { boundedStorageBucket, deleteStorageObject, uploadStorageObject } from '
 import type { CarouselStorage } from './carousel.js';
 import { carouselLimits, shortVideoLimits } from './config.js';
 
-const outputAssetFormats = new Map<string, { contentType: 'video/mp4' | 'image/png'; maxBytes: number }>([
+const outputAssetFormats = new Map<string, { contentType: 'video/mp4' | 'image/png' | 'image/jpeg'; maxBytes: number }>([
+  ['.jpg', { contentType: 'image/jpeg', maxBytes: 2 * 1024 ** 2 }],
   ['.mp4', { contentType: 'video/mp4', maxBytes: shortVideoLimits.maxBytes }],
   ['.png', { contentType: 'image/png', maxBytes: carouselLimits.maxImageBytes }],
 ]);

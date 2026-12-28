@@ -956,7 +956,7 @@ export function createGenerationStore(
           const outputs = await Promise.all(outputIds.map(id => transaction.get(outputRefs(owner.uid, owner.projectId).doc(id))));
           if (outputs.some(doc => { const assets = doc.exists ? doc.data()!.assets : undefined; return Array.isArray(assets) && assets.some((asset: OutputAsset) => paths.includes(asset.storagePath)); })) return false;
           if (project && project.status !== 'deleted') {
-            if (project.storagePath && paths.includes(project.storagePath) && project.status === 'source_ready') return false;
+            if (project.status === 'source_ready' && [project.storagePath, project.thumbnailStoragePath].some(path => path && paths.includes(path))) return false;
             if (['queued', 'importing'].includes(project.status) && project.importUpload && project.importUpload.operationId === project.importOperationId && paths.includes(project.importUpload.storagePath)) return false;
             if (project.status === 'importing' && paths.some(path => path.includes(`/source/attempt-${project.attempts}.`))) return false;
           }

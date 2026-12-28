@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -8,7 +8,8 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getStorage } from 'firebase-admin/storage';
-import { createSourceStorage } from '../../src/projects/adapters.js';
+import { createPosterFrame, createSourceStorage } from '../../src/projects/adapters.js';
+import { runMediaTool } from '../../src/shared/media-tool.js';
 import { createDriveSourceAccess } from '../../src/sources/drive/adapter.js';
 import { createDriveCodec } from '../../src/sources/drive/tokens.js';
 import { driveScope } from '../../src/sources/drive/service.js';
@@ -171,5 +172,19 @@ test('Drive progress totals require valid unencoded response byte lengths', asyn
     const download = await fixture.access.download('alice', { source: 'drive', fileId: 'video-id' }, new AbortController().signal);
     assert.equal(download.totalBytes, expected);
     await download.cleanup();
+  }
+});
+
+test('the poster frame is a small JPEG taken from the video', { skip: !process.env.FFMPEG_PATH }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'riflo-poster-test-'));
+  try {
+    const video = join(directory, 'video.mp4'), poster = join(directory, 'poster.jpg');
+    await runMediaTool(process.env.FFMPEG_PATH!, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=duration=2:size=1280x720:rate=10', '-pix_fmt', 'yuv420p', video]);
+    await createPosterFrame(process.env.FFMPEG_PATH!)(video, poster, 2, new AbortController().signal);
+    const bytes = await readFile(poster);
+    assert.deepEqual([...bytes.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+    assert.ok(bytes.length < 200_000);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });

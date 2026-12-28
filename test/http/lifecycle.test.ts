@@ -77,7 +77,7 @@ test('inactive and unstarted accounts retain project and usage reads without act
   const saved = publicProject(project, now);
   const usage = { limits: {}, reserved: {}, consumed: {}, remaining: {} };
   const unexpected = async (): Promise<never> => assert.fail('A read must not invoke a command');
-  const projects: NonNullable<Dependencies['projects']> = { create: unexpected, retry: unexpected, restoreSource: unexpected, remove: unexpected, get: async uid => { assert.equal(uid, 'alice'); return saved; }, list: async () => [saved], usage: async () => usage };
+  const projects: NonNullable<Dependencies['projects']> = { create: unexpected, retry: unexpected, restoreSource: unexpected, remove: unexpected, thumbnail: unexpected, get: async uid => { assert.equal(uid, 'alice'); return saved; }, list: async () => [saved], usage: async () => usage };
   for (const raw of [null, { status: 'revoked' }]) {
     await withApi({ trialEnabled: true, loadGrant: async () => raw, projects }, async request => {
       assert.equal((await request('/v1/projects')).status, 200);

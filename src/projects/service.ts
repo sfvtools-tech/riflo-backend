@@ -40,6 +40,7 @@ export type Project = {
   importOperationId?: string;
   /** Saved outputs; absent on projects whose outputs predate the counter. */
   draftCount?: number;
+  thumbnailStoragePath?: string;
   id: string; uid: string; status: 'queued' | 'importing' | 'source_ready' | 'source_expired' | 'failed' | 'deleted';
   input: SourceInput; source: SourceDetails; createdAt: number; updatedAt: number;
   deadline: number; sourceExpiresAt: number | null; storagePath: string | null;
@@ -48,7 +49,7 @@ export type Project = {
   sourceAllowanceConsumed?: boolean; attempts: number; errorCode: string | null; period: string; reservedSourceSeconds: number;
 };
 export type SourceCleanup = { uid: string; id: string; storagePath: string | null; attempts: number; sourceExpiresAt: number | null };
-export type ImportResult = { sourceSha256?: string; bytes: number; durationSeconds: number; storagePath: string; mimeType?: string };
+export type ImportResult = { sourceSha256?: string; bytes: number; durationSeconds: number; storagePath: string; mimeType?: string; thumbnailStoragePath?: string };
 export type JobClaim = { project: Project; workerId: string; attempt: number; leaseUntil: number; startedAt: number };
 export type ProjectStore = {
   preflight?: (uid: string, now: number) => Promise<void>;
@@ -102,6 +103,9 @@ export function assertIdempotencyKey(key: string) {
 
 const isRetryableImport = (project: Project) => project.status === 'failed' && project.importIntent !== 'source_restore';
 
+/** A poster is shown only while the source copy it was taken from is still kept. */
+export const hasThumbnail = (project: Project, now: number) => Boolean(project.status === 'source_ready' && project.storagePath && project.thumbnailStoragePath && (project.sourceExpiresAt === null || project.sourceExpiresAt > now));
+
 export function publicProject(project: Project, now = Date.now(), allowance?: { requiredSeconds: number; remainingSeconds: number }) {
   const retryAt = retryAvailableAt(project);
   const coolingDown = retryAt !== null && retryAt > now;
@@ -120,6 +124,7 @@ export function publicProject(project: Project, now = Date.now(), allowance?: { 
     sourceExpiresAt: project.sourceExpiresAt === null ? null : new Date(project.sourceExpiresAt).toISOString(),
     errorCode: project.status === 'failed' ? project.errorCode : null,
     ...(typeof project.draftCount === 'number' ? { draftCount: Math.max(0, project.draftCount) } : {}),
+    thumbnailPath: hasThumbnail(project, now) ? `/v1/projects/${project.id}/thumbnail` : null,
     sourceRestore: {
       available: canRestore && !coolingDown && !lacksAllowance,
       reason: !canRestore ? 'source_restore_not_available'
@@ -208,6 +213,11 @@ export function createProjectService({ store, validateSource, startTrial, before
         return result;
       }
       return publicProject(project, at, { requiredSeconds: requiredSourceSeconds(project.source, usage.sourceLimits ?? legacySourceLimits), remainingSeconds: usage.remaining.sourceSeconds! });
+    },
+    async thumbnail(uid: string, id: string) {
+      const project = await store.get(uid, id);
+      if (!project || !hasThumbnail(project, now())) throw new ProjectError(404, 'thumbnail_not_found', 'This project has no thumbnail.');
+      return { id: project.id, storagePath: project.thumbnailStoragePath!, contentType: 'image/jpeg' as const };
     },
     async list(uid: string) { const at = now(); return (await store.list(uid)).map(project => publicProject(project, at)); },
     async usage(uid: string) { const { sourceLimits: _internalLimits, ...usage } = await store.usage(uid, now()); return usage; },
