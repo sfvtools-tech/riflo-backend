@@ -13,7 +13,7 @@ const outputAssetFormats = new Map<string, { contentType: 'video/mp4' | 'image/p
   ['.png', { contentType: 'image/png', maxBytes: carouselLimits.maxImageBytes }],
 ]);
 
-export function createOutputStorage(app: App, bucketName: string): CarouselStorage & VideoStorage & { read: (path: string, signal?: AbortSignal, maxBytes?: number, slotWaitMilliseconds?: number) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }> } {
+export function createOutputStorage(app: App, bucketName: string): CarouselStorage & VideoStorage & { read: (path: string, signal?: AbortSignal, maxBytes?: number, slotWaitMilliseconds?: number, milliseconds?: number) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }> } {
   const bucket = boundedStorageBucket(app, bucketName);
   return {
     async uploadBytes(path, bytes, signal) {
@@ -23,13 +23,13 @@ export function createOutputStorage(app: App, bucketName: string): CarouselStora
       await uploadStorageObject(bucket, path, { localPath }, { contentType: 'video/mp4', cacheControl: 'private, no-store' }, signal);
     },
     async remove(path) { await deleteStorageObject(bucket, path); },
-    async read(path, signal, maxBytes, slotWaitMilliseconds = 0) {
+    async read(path, signal, maxBytes, slotWaitMilliseconds = 0, milliseconds) {
       const format = outputAssetFormats.get(extname(path));
       if (!format) throw new Error('Unsupported output asset type.');
       const deadline = Date.now() + slotWaitMilliseconds;
       let source: ReturnType<typeof readStorageFile>;
       while (true) {
-        try { source = readStorageFile(bucket, path, { maxBytes: Math.min(format.maxBytes, maxBytes ?? format.maxBytes), signal }); break; }
+        try { source = readStorageFile(bucket, path, { maxBytes: Math.min(format.maxBytes, maxBytes ?? format.maxBytes), milliseconds, signal }); break; }
         catch (error) {
           // Several waiters can wake for one freed slot; the ones that lose the race wait again until the deadline.
           if ((error as { code?: unknown }).code !== 'storage_read_busy' || Date.now() >= deadline) throw error;

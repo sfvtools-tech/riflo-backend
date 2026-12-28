@@ -533,11 +533,12 @@ test('the owner reads a ready project thumbnail; others and projects without one
   const gate = new Promise<void>(resolve => { open = resolve; });
   const server = createServer(createHandler({
     verifyToken: async token => ({ uid: token }), loadGrant: async () => grant, now: () => new Date(now), projects: fixture.service,
-    readOutputAsset: async (path, _signal, maxBytes, slotWaitMilliseconds) => {
+    readOutputAsset: async (path, _signal, maxBytes, slotWaitMilliseconds, milliseconds) => {
       reads.push(path);
       assert.equal(maxBytes, 256 * 1024);
       assert.equal(slotWaitMilliseconds, 2000);
-      // Each read stays open until the gate, so three at once would pass the per-account download limit of 2.
+      assert.equal(milliseconds, 10_000);
+      // Each read stays open until the gate, so four at once pass the download limit of 2 and a fifth hits the thumbnail cap of 4.
       return { body: new ReadableStream({ start: controller => controller.enqueue(new TextEncoder().encode('jpeg-')), pull: async controller => { await gate; controller.enqueue(new TextEncoder().encode('bytes')); controller.close(); } }), contentType: 'image/jpeg' };
     },
   }));
@@ -555,7 +556,11 @@ test('the owner reads a ready project thumbnail; others and projects without one
     assert.equal((await (await get('/v1/projects')).json()).data[0].thumbnailPath, versioned);
     project.attempts++;
     assert.equal((await (await get(`/v1/projects/${project.id}`)).json()).data.thumbnailPath, `${path}?v=${project.attempts}`, 'a new attempt changes the URL');
-    const responses = await Promise.all([get(versioned), get(path), get(path)]);
+    const all = await Promise.all([get(versioned), get(path), get(path), get(path), get(path)]);
+    const busy = all.filter(response => response.status === 429);
+    assert.equal(busy.length, 1);
+    assert.equal((await busy[0]!.json()).error.code, 'asset_download_busy');
+    const responses = all.filter(response => response.status !== 429);
     open();
     for (const response of responses) {
       assert.equal(response.status, 200);
@@ -563,13 +568,13 @@ test('the owner reads a ready project thumbnail; others and projects without one
       assert.equal(response.headers.get('cache-control'), 'private, max-age=2592000, immutable');
       assert.equal(await response.text(), 'jpeg-bytes');
     }
-    assert.deepEqual(reads, Array(3).fill(project.thumbnailStoragePath));
+    assert.deepEqual(reads, Array(4).fill(project.thumbnailStoragePath));
     assert.equal((await get(`${path}?v=1&x=2`)).status, 400);
     assert.equal((await get(path, 'bob')).status, 404);
     project.sourceExpiresAt = now;
     assert.equal((await get(path)).status, 404);
     assert.equal((await (await get(`/v1/projects/${project.id}`)).json()).data.thumbnailPath, null);
-    assert.equal(reads.length, 3);
+    assert.equal(reads.length, 4);
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }

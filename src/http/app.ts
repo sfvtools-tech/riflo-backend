@@ -39,7 +39,7 @@ export type Dependencies = {
   projects?: ProjectService;
   generation?: GenerationService;
   generationConfigured?: boolean;
-  readOutputAsset?: (path: string, signal?: AbortSignal, maxBytes?: number, slotWaitMilliseconds?: number) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }>;
+  readOutputAsset?: (path: string, signal?: AbortSignal, maxBytes?: number, slotWaitMilliseconds?: number, milliseconds?: number) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }>;
   implementedFeatures?: readonly FeatureId[];
   sourceAvailability?: SourceAccess['availability'];
   sourceValidation?: SourceAccess['validate'];
@@ -87,6 +87,8 @@ const methods: Record<string, string[]> = {
 const thumbnailMaxBytes = 256 * 1024;
 // A library page asks for many posters at once, so a thumbnail briefly waits for a busy storage read slot; downloads fail fast.
 const thumbnailSlotWaitMilliseconds = 2000;
+// A poster is at most 256 KB, so a slow read gives its storage slot back well before the 180 s download limit.
+const thumbnailReadMilliseconds = 10_000;
 const assetExtensions: Record<string, string> = { 'video/mp4': 'mp4', 'image/png': 'png', 'image/jpeg': 'jpg' };
 const idempotencyKey = (request: IncomingMessage) => typeof request.headers['idempotency-key'] === 'string' ? request.headers['idempotency-key'] : '';
 const observationBusy = (status: number) => new HttpError(status, 'observation_busy', 'Progress observation is busy. Try again shortly.', { retryAfterSeconds: 5 });
@@ -167,6 +169,8 @@ async function assertEmptyBody(request: IncomingMessage, message = 'This endpoin
 export function createHandler(dependencies: Dependencies): RequestListener {
   const acquireStream = createCapacity(dependencies.streamMaxActive ?? streamDefaults.streamMaxActive, dependencies.streamMaxPerAccount ?? streamDefaults.streamMaxPerAccount);
   const acquireAssetDownload = createCapacity(maxConcurrentStorageReads, 2);
+  // Thumbnails wait for a storage slot instead of failing at the server-wide total, so only the per-account cap applies here.
+  const acquireThumbnail = createCapacity(Number.MAX_SAFE_INTEGER, 4);
   const nowMs = () => {
     const value = dependencies.now?.();
     return value === undefined ? Date.now() : typeof value === 'number' ? value : value.getTime();
@@ -354,8 +358,8 @@ export function createHandler(dependencies: Dependencies): RequestListener {
 
       if (assetMatch || thumbnailMatch) {
         if (!dependencies.readOutputAsset || (assetMatch ? !dependencies.generation : !dependencies.projects)) return fail(503, assetMatch ? 'generation_not_configured' : 'intake_not_configured', 'Output storage is not configured.');
-        // Thumbnails are small and many per library page, so only downloads count against the per-account limit; both share the storage read limit.
-        const release = thumbnailMatch ? () => undefined : acquireAssetDownload(identity.uid);
+        // Thumbnails are small and many per library page, so they get their own larger per-account cap; both share the storage read limit.
+        const release = (thumbnailMatch ? acquireThumbnail : acquireAssetDownload)(identity.uid);
         if (typeof release === 'number') {
           throw release === 429
             ? new HttpError(429, 'asset_download_busy', 'Too many downloads are already in progress. Please wait a moment and try again.', { retryAfterSeconds: 5 })
@@ -379,7 +383,7 @@ export function createHandler(dependencies: Dependencies): RequestListener {
           validationSignal.addEventListener('abort', onAbort, { once: true });
           try {
             const file = await (thumbnailMatch
-              ? dependencies.readOutputAsset(asset.storagePath, validationSignal, thumbnailMaxBytes, thumbnailSlotWaitMilliseconds)
+              ? dependencies.readOutputAsset(asset.storagePath, validationSignal, thumbnailMaxBytes, thumbnailSlotWaitMilliseconds, thumbnailReadMilliseconds)
               : dependencies.readOutputAsset(asset.storagePath, validationSignal));
             reader = file.body.getReader();
             if (validationSignal.aborted) { await abortBeforeHeaders(); return; }
