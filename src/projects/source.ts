@@ -29,6 +29,8 @@ export type PreparedSource = { path: string; durationSeconds: number; extension:
 export const sourcePath = (uid: string, id: string, attempt: number, extension: SourceExtension | 'video' = 'video') => `accounts/${uid}/projects/${id}/source/attempt-${attempt}.${extension}`;
 /** The attempt's poster frame for project cards; it lives and is deleted with the source copy. */
 export const thumbnailPath = (uid: string, id: string, attempt: number) => `accounts/${uid}/projects/${id}/source/attempt-${attempt}.jpg`;
+/** The thumbnail route serves at most this much, so a bigger poster is never stored. */
+export const thumbnailMaxBytes = 256 * 1024;
 export const sourceAttemptPaths = (uid: string, id: string, attempt: number) => [sourcePath(uid, id, attempt), ...Object.keys(sourceFormats).map(extension => sourcePath(uid, id, attempt, extension as SourceExtension))];
 
 // Conservative in-process reservation; other processes still require filesystem headroom.
@@ -156,6 +158,7 @@ export function createSourceImporter({ files, storage, prepare, poster, transcri
         const local = join(scratch.directory, 'poster.jpg'), remote = thumbnailPath(claim.project.uid, claim.project.id, claim.attempt);
         try {
           await poster(prepared.path, local, durationSeconds, stageSignal);
+          if ((await stat(local)).size > thumbnailMaxBytes) throw Object.assign(new Error('The poster frame is too large.'), { code: 'poster_too_large' });
           await storage.upload(local, remote, AbortSignal.any([stageSignal, AbortSignal.timeout(60_000)]), 'image/jpeg');
           result.thumbnailStoragePath = remote;
         } catch (error) {

@@ -541,13 +541,13 @@ test('intake worker cleanup stops before querying or between candidates when abo
   assert.deepEqual(removed, ['first']);
 });
 
-test('a poster frame is stored beside the source and a poster failure keeps the import', async () => {
-  for (const broken of [false, true]) {
+test('a poster frame is stored beside the source and a failed or oversized poster keeps the import', async () => {
+  for (const broken of [false, true, 'oversized'] as const) {
     const uploaded: Array<{ path: string; mimeType: string; content: string }> = [];
     const importer = createSourceImporter({
       files: { download: async () => ({ body: new Response('video').body!, finished: Promise.resolve(), cleanup: async () => {} }) },
       prepare: async local => ({ path: local, extension: 'mp4', durationSeconds: 10 }),
-      poster: async (_video, output) => { if (broken) throw new Error('no frame'); await writeFile(output, 'jpeg'); },
+      poster: async (_video, output) => { if (broken === true) throw new Error('no frame'); await writeFile(output, broken ? 'x'.repeat(256 * 1024 + 1) : 'jpeg'); },
       storage: { upload: async (local, path, _signal, mimeType) => { uploaded.push({ path, mimeType, content: await readFile(local, 'utf8') }); }, remove: async () => {} },
     });
     const result = await importer(claim(), new AbortController().signal);

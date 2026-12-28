@@ -12,6 +12,7 @@ import { driveCallbackPath } from '../sources/drive/config.js';
 import type { DriveService } from '../sources/drive/service.js';
 import type { DriveFileService } from '../sources/drive/files.js';
 import { OperationSupersededError, type ProjectService } from '../projects/service.js';
+import { thumbnailMaxBytes } from '../projects/source.js';
 import { applyGenerationConfiguration, generationBodyLimit, type GenerationService } from '../generation/service.js';
 import { parseYouTubeLink, type SourceAccess } from '../sources/source.js';
 import { acknowledgeOperation, streamOperation, type Operation, type OperationObserver } from "./operations.js";
@@ -84,7 +85,6 @@ const methods: Record<string, string[]> = {
   '/v1/projects': ['GET', 'POST'],
   '/v1/usage': ['GET'],
 };
-const thumbnailMaxBytes = 256 * 1024;
 // A library page asks for many posters at once, so a thumbnail briefly waits for a busy storage read slot; downloads fail fast.
 const thumbnailSlotWaitMilliseconds = 2000;
 // A poster is at most 256 KB, so a slow read gives its storage slot back well before the 180 s download limit.
