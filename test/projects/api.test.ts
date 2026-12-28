@@ -529,9 +529,16 @@ test('restore hints reject missing or malformed source policy but preserve faile
 test('the owner reads a ready project thumbnail; others and projects without one get 404', async () => {
   const fixture = createApiFixture();
   const reads: string[] = [];
+  let open = () => {};
+  const gate = new Promise<void>(resolve => { open = resolve; });
   const server = createServer(createHandler({
     verifyToken: async token => ({ uid: token }), loadGrant: async () => grant, now: () => new Date(now), projects: fixture.service,
-    readOutputAsset: async path => { reads.push(path); return { body: new Response('jpeg-bytes').body!, contentType: 'image/jpeg' }; },
+    readOutputAsset: async (path, _signal, maxBytes) => {
+      reads.push(path);
+      assert.equal(maxBytes, 256 * 1024);
+      // Each read stays open until the gate, so three at once would pass the per-account download limit of 2.
+      return { body: new ReadableStream({ start: controller => controller.enqueue(new TextEncoder().encode('jpeg-')), pull: async controller => { await gate; controller.enqueue(new TextEncoder().encode('bytes')); controller.close(); } }), contentType: 'image/jpeg' };
+    },
   }));
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const get = (path: string, token = 'alice') => fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, { headers: { authorization: `Bearer ${token}` } });
@@ -544,17 +551,20 @@ test('the owner reads a ready project thumbnail; others and projects without one
     project.thumbnailStoragePath = `accounts/alice/projects/${project.id}/source/attempt-1.jpg`;
     assert.equal((await (await get(`/v1/projects/${project.id}`)).json()).data.thumbnailPath, path);
     assert.equal((await (await get('/v1/projects')).json()).data[0].thumbnailPath, path);
-    const response = await get(path);
-    assert.equal(response.status, 200);
-    assert.equal(response.headers.get('content-type'), 'image/jpeg');
-    assert.equal(response.headers.get('cache-control'), 'private, max-age=3600');
-    assert.equal(await response.text(), 'jpeg-bytes');
-    assert.deepEqual(reads, [project.thumbnailStoragePath]);
+    const responses = await Promise.all([get(path), get(path), get(path)]);
+    open();
+    for (const response of responses) {
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('content-type'), 'image/jpeg');
+      assert.equal(response.headers.get('cache-control'), 'private, max-age=2592000, immutable');
+      assert.equal(await response.text(), 'jpeg-bytes');
+    }
+    assert.deepEqual(reads, Array(3).fill(project.thumbnailStoragePath));
     assert.equal((await get(path, 'bob')).status, 404);
     project.sourceExpiresAt = now;
     assert.equal((await get(path)).status, 404);
     assert.equal((await (await get(`/v1/projects/${project.id}`)).json()).data.thumbnailPath, null);
-    assert.equal(reads.length, 1);
+    assert.equal(reads.length, 3);
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }

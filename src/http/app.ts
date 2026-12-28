@@ -39,7 +39,7 @@ export type Dependencies = {
   projects?: ProjectService;
   generation?: GenerationService;
   generationConfigured?: boolean;
-  readOutputAsset?: (path: string, signal?: AbortSignal) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }>;
+  readOutputAsset?: (path: string, signal?: AbortSignal, maxBytes?: number) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }>;
   implementedFeatures?: readonly FeatureId[];
   sourceAvailability?: SourceAccess['availability'];
   sourceValidation?: SourceAccess['validate'];
@@ -84,6 +84,7 @@ const methods: Record<string, string[]> = {
   '/v1/projects': ['GET', 'POST'],
   '/v1/usage': ['GET'],
 };
+const thumbnailMaxBytes = 256 * 1024;
 const assetExtensions: Record<string, string> = { 'video/mp4': 'mp4', 'image/png': 'png', 'image/jpeg': 'jpg' };
 const idempotencyKey = (request: IncomingMessage) => typeof request.headers['idempotency-key'] === 'string' ? request.headers['idempotency-key'] : '';
 const observationBusy = (status: number) => new HttpError(status, 'observation_busy', 'Progress observation is busy. Try again shortly.', { retryAfterSeconds: 5 });
@@ -350,7 +351,8 @@ export function createHandler(dependencies: Dependencies): RequestListener {
 
       if (assetMatch || thumbnailMatch) {
         if (!dependencies.readOutputAsset || (assetMatch ? !dependencies.generation : !dependencies.projects)) return fail(503, assetMatch ? 'generation_not_configured' : 'intake_not_configured', 'Output storage is not configured.');
-        const release = acquireAssetDownload(identity.uid);
+        // Thumbnails are small and many per library page, so only downloads count against the per-account limit; both share the storage read limit.
+        const release = thumbnailMatch ? () => undefined : acquireAssetDownload(identity.uid);
         if (typeof release === 'number') {
           throw release === 429
             ? new HttpError(429, 'asset_download_busy', 'Too many downloads are already in progress. Please wait a moment and try again.', { retryAfterSeconds: 5 })
@@ -373,7 +375,7 @@ export function createHandler(dependencies: Dependencies): RequestListener {
           const onAbort = () => { void cancelReader(); };
           validationSignal.addEventListener('abort', onAbort, { once: true });
           try {
-            const file = await dependencies.readOutputAsset(asset.storagePath, validationSignal);
+            const file = await dependencies.readOutputAsset(asset.storagePath, validationSignal, thumbnailMatch ? thumbnailMaxBytes : undefined);
             reader = file.body.getReader();
             if (validationSignal.aborted) { await abortBeforeHeaders(); return; }
             first = await reader.read();
@@ -391,8 +393,8 @@ export function createHandler(dependencies: Dependencies): RequestListener {
           if (validationSignal.aborted) { await abortBeforeHeaders(); return; }
           response.writeHead(200, { ...baseSecurityHeaders, 'Content-Type': asset.contentType, ...(assetMatch
             ? { 'Content-Disposition': `attachment; filename="${asset.id}.${extension}"` }
-            // The poster never changes for a stored source copy, so the browser may keep it for the library page.
-            : { 'Content-Disposition': 'inline', 'Cache-Control': 'private, max-age=3600' }) });
+            // Each import attempt writes its poster to a new storage path, so the browser may keep it.
+            : { 'Content-Disposition': 'inline', 'Cache-Control': 'private, max-age=2592000, immutable' }) });
           if (first.done) {
             reader.releaseLock();
             reader = undefined;

@@ -13,7 +13,7 @@ const outputAssetFormats = new Map<string, { contentType: 'video/mp4' | 'image/p
   ['.png', { contentType: 'image/png', maxBytes: carouselLimits.maxImageBytes }],
 ]);
 
-export function createOutputStorage(app: App, bucketName: string): CarouselStorage & VideoStorage & { read: (path: string, signal?: AbortSignal) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }> } {
+export function createOutputStorage(app: App, bucketName: string): CarouselStorage & VideoStorage & { read: (path: string, signal?: AbortSignal, maxBytes?: number) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }> } {
   const bucket = boundedStorageBucket(app, bucketName);
   return {
     async uploadBytes(path, bytes, signal) {
@@ -23,10 +23,10 @@ export function createOutputStorage(app: App, bucketName: string): CarouselStora
       await uploadStorageObject(bucket, path, { localPath }, { contentType: 'video/mp4', cacheControl: 'private, no-store' }, signal);
     },
     async remove(path) { await deleteStorageObject(bucket, path); },
-    async read(path, signal) {
+    async read(path, signal, maxBytes) {
       const format = outputAssetFormats.get(extname(path));
       if (!format) throw new Error('Unsupported output asset type.');
-      const source = readStorageFile(bucket, path, { maxBytes: format.maxBytes, signal });
+      const source = readStorageFile(bucket, path, { maxBytes: Math.min(format.maxBytes, maxBytes ?? format.maxBytes), signal });
       const iterator = source[Symbol.asyncIterator]();
       const body = new ReadableStream<Uint8Array>({
         async pull(controller) {

@@ -179,11 +179,18 @@ test('the poster frame is a small JPEG taken from the video', { skip: !process.e
   const directory = await mkdtemp(join(tmpdir(), 'riflo-poster-test-'));
   try {
     const video = join(directory, 'video.mp4'), poster = join(directory, 'poster.jpg');
-    await runMediaTool(process.env.FFMPEG_PATH!, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=duration=2:size=1280x720:rate=10', '-pix_fmt', 'yuv420p', video]);
-    await createPosterFrame(process.env.FFMPEG_PATH!)(video, poster, 2, new AbortController().signal);
+    // Red for the first 1.5 s, then blue: 10% of 20 s (2 s) lands on blue, 1 s in would be red.
+    await runMediaTool(process.env.FFMPEG_PATH!, ['-v', 'error', '-f', 'lavfi', '-i', "color=c=black:s=1280x720:d=20:r=10,format=rgb24,geq=r='if(lt(T,1.5),255,0)':g=0:b='if(lt(T,1.5),0,255)'", '-pix_fmt', 'yuv420p', video]);
+    await createPosterFrame(process.env.FFMPEG_PATH!)(video, poster, 20, new AbortController().signal);
     const bytes = await readFile(poster);
     assert.deepEqual([...bytes.subarray(0, 3)], [0xff, 0xd8, 0xff]);
     assert.ok(bytes.length < 200_000);
+    const { stdout: size } = await runMediaTool(process.env.FFPROBE_PATH ?? 'ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width', '-of', 'csv=p=0', poster]);
+    assert.equal(size.trim(), '640');
+    const pixel = join(directory, 'pixel.rgb');
+    await runMediaTool(process.env.FFMPEG_PATH!, ['-v', 'error', '-i', poster, '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', pixel]);
+    const [red, , blue] = await readFile(pixel);
+    assert.ok(blue! > 200 && red! < 50, `expected a blue frame, got red ${red} blue ${blue}`);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -190,10 +190,10 @@ export function createSourcePreparer(probePath: string, ffmpegPath?: string, dec
   };
 }
 
-/** One frame a second in (or mid-way through a shorter video), 640 wide, for project cards. */
+/** One frame at 10% of the video's length, 640 wide, for project cards. */
 export function createPosterFrame(ffmpegPath: string) {
   return async (videoPath: string, outputPath: string, durationSeconds: number, signal: AbortSignal) => {
-    await runMediaTool(ffmpegPath, ['-nostdin', '-v', 'error', '-n', '-protocol_whitelist', 'file,pipe', '-ss', String(Math.min(1, durationSeconds / 2)), '-i', videoPath, '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '4', outputPath], { signal, timeout: 30_000, maxBuffer: 64 * 1024 });
+    await runMediaTool(ffmpegPath, ['-nostdin', '-v', 'error', '-n', '-protocol_whitelist', 'file,pipe', '-ss', String(durationSeconds / 10), '-i', videoPath, '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '4', outputPath], { signal, timeout: 30_000, maxBuffer: 64 * 1024 });
   };
 }
 
