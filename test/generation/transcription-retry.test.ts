@@ -106,7 +106,16 @@ test('a failed transcription retries only the stored source, without output or s
     assert.equal(before.consumed.sourceSeconds, 60);
     assert.equal(before.reserved.sourceSeconds, 0);
     assert.equal((await store.availability!(uid, project.id, clock())).transcription!.retryAvailable, true);
-    const accepted = await Promise.all(Array.from({ length: 4 }, () => service.retryTranscription(uid, project.id, 'manual-retry-key')));
+    // All four requests pass the pre-transaction lookup, then start one at a time, so three replay inside the start transaction.
+    // Starting them together is flaky: the emulator closes a contended transaction with INVALID_ARGUMENT, which the SDK does not retry.
+    let lookedUp = 0, allLookedUp!: () => void;
+    const lookups = new Promise<void>(resolve => allLookedUp = resolve);
+    const requests: ReturnType<typeof service.retryTranscription>[] = [];
+    for (let index = 0; index < 4; index++) {
+      const previous = requests[index - 1];
+      requests.push(service.retryTranscription(uid, project.id, 'manual-retry-key', async () => { if (++lookedUp === 4) allLookedUp(); await lookups; await previous; }));
+    }
+    const accepted = await Promise.all(requests);
     assert.equal(new Set(accepted.map(batch => batch.id)).size, 1);
     const batch = accepted[0]!;
     assert.equal(batch.intent, 'transcription_retry');

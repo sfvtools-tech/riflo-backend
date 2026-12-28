@@ -89,8 +89,11 @@ test('real SDK fences both upload orders, late server commits, lost replies, and
     const lostPath = path.replace('attempt-1', 'attempt-3');
     holdFence = true;
     const fenced = new Promise<void>(resolve => { fenceArrived = resolve; });
+    // Mocked deadline: a real 100 ms timer can fire under load before the fence reaches the server.
+    context.mock.timers.enable({ apis: ['setTimeout'] });
     const lost = deleteStorageObject(bucket, lostPath, 100).catch(error => error);
-    await fenced; assert.equal(objects.get(lostPath)!.payload.length, 0);
+    await fenced; context.mock.timers.tick(100); context.mock.timers.reset();
+    assert.equal(objects.get(lostPath)!.payload.length, 0);
     assert.equal((await lost).code, 'storage_cleanup_timeout');
     await deleteStorageObject(bucket, lostPath, 3000);
     assert.equal(objects.get(lostPath)!.payload.length, 0);
