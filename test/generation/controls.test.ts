@@ -223,13 +223,11 @@ test('new video captions default On (true) while saved and explicit choices keep
   }
   const retired = createGenerationDefaultsService({ read: async () => ({ short_videos: { captions: 'clean', duration: 30 }, retired_format: { length: 'short' } }), save: async () => {} });
   assert.deepEqual(await retired.get('alice'), { short_videos: { duration: 30 } });
-  // Auto is null now: explicit null is accepted and a saved "auto" from before the migration reads as null.
+  // Auto is null: explicit null is accepted.
   assert.deepEqual(controlChoices.short_videos.duration, [15, 30, 45, 60, 90]);
   assert.equal(builtinControls.short_videos!.duration, null);
   assert.deepEqual(parseGenerationDefaults({ short_videos: { duration: null } }), { short_videos: { duration: null } });
   assert.deepEqual(parseGenerationControls({ formats: { short_videos: { duration: null } } }, { x_posts: 0, linkedin_posts: 0, short_videos: 1 }).formats, { short_videos: { duration: null } });
-  const unmigrated = createGenerationDefaultsService({ read: async () => ({ short_videos: { duration: 'auto' } }), save: async () => {} });
-  assert.deepEqual(await unmigrated.get('alice'), { short_videos: { duration: null } });
   assert.ok(warnings.mock.calls.some(call => String(call.arguments[1]).includes('generation_defaults.stored_fields_dropped')));
   assert.throws(() => parseGenerationDefaults({ short_videos: { captions: 'clean' } }), { code: 'invalid_generation_controls' });
 });

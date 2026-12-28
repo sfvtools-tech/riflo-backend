@@ -793,9 +793,6 @@ export function createGenerationStore(
         const sameFeature = outputRefs(project.uid, project.id).where('feature', '==', feature);
         const previous = await transaction.get(contentFingerprint !== null ? sameFeature.where('contentFingerprint', '==', contentFingerprint) : sameFeature);
         const priorRetention = await readRetentionContext(db, project.uid, plan, previous.docs.map(doc => (doc.data() as GeneratedOutput).retention), transaction);
-        // Projects from before the stored counter count their saved outputs once, here; quarantined outputs are hidden, so they do not count.
-        const draftCount = typeof project.draftCount === 'number' ? project.draftCount : (await transaction.get(outputRefs(project.uid, project.id).count())).data().count
-          - (await transaction.get(outputRefs(project.uid, project.id).where('retentionCleanupError', '==', 'retention_facts_unavailable').count())).data().count;
         const canonical = canonicalOutput(feature, content);
         const duplicate = previous.docs.some(document => {
           const saved = document.data() as GeneratedOutput;
@@ -819,7 +816,7 @@ export function createGenerationStore(
           settleFunding(usage, sourceOwners(project), 'sourceSeconds');
           transaction.update(projectRef(project.uid, project.id), { reservedSourceSeconds: 0, sourceAllowanceConsumed: true });
         }
-        transaction.update(projectRef(project.uid, project.id), { draftCount: draftCount + 1 });
+        transaction.update(projectRef(project.uid, project.id), { draftCount: FieldValue.increment(1) });
         const policy = retentionPolicy('output', batch.retentionOrigin, retention);
         slot.status = 'ready'; slot.errorCode = null;
         batch.updatedAt = now;
@@ -897,7 +894,7 @@ export function createGenerationStore(
               const retention = await readRetentionContext(db, uid, access, [policy], transaction);
               const state = resolveRetention({ kind: kind === 'transcripts' ? 'transcript' : 'output', retention: policy }, now, retention);
               // A quarantined output is hidden and never cleaned up, so it leaves draftCount here, once.
-              const counted = kind === 'outputs' && project && project.status !== 'deleted' && typeof project.draftCount === 'number' && value.retentionCleanupError !== 'retention_facts_unavailable';
+              const counted = kind === 'outputs' && project && project.status !== 'deleted' && value.retentionCleanupError !== 'retention_facts_unavailable';
               if (project && project.status !== 'deleted' && !state.valid) {
                 transaction.update(candidate.ref, { [candidateField]: null, retentionCleanupError: 'retention_facts_unavailable' });
                 if (counted) transaction.update(projectRef(uid, projectId), { draftCount: FieldValue.increment(-1) });
