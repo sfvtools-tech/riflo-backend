@@ -4,7 +4,7 @@ import type { VideoSentenceRow } from '../short-video-source.js';
 import type { FormatControls } from '../controls.js';
 import { untrustedTranscriptInstructions } from './source-fidelity.js';
 
-export const shortVideoPromptVersion = 'short-video-v21';
+export const shortVideoPromptVersion = 'short-video-v22';
 
 const system = `You select one standalone clip from the original video using its supplied timestamped transcript.
 

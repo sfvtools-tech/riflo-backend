@@ -50,7 +50,7 @@ test('newsletter source remains untrusted and the response shape stays strict', 
   await h.generate();
   const request = h.requests[0];
   assert.equal(request.output_config.format.schema.additionalProperties, false);
-  assert.deepEqual([...request.output_config.format.schema.required].sort(), ['bodyMarkdown', 'previewText', 'status', 'subject']);
+  assert.deepEqual([...request.output_config.format.schema.required].sort(), ['bodyMarkdown', 'focus', 'previewText', 'status', 'subject']);
   assert.deepEqual(request.tool_choice, { type: 'auto' });
   assert.ok(!JSON.stringify(request.system).includes('SOURCE_COMMAND_SENTINEL'));
   // The source text appears only inside the <transcript> block, never in the instructions.

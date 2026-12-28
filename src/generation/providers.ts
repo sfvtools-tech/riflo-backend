@@ -47,6 +47,14 @@ const skillRetryMessage = (skills: readonly SkillName[], candidate: unknown) => 
 // Claude may write text before its code-execution call, and the SDK joins every text block before parsing, so only the last block (the JSON) is parsed.
 // Returns the `unparsed` marker instead of throwing (the SDK's output getter throws on null), so the caller still sees the stop reason (pause_turn) and the response content.
 export const unparsed: Record<string, unknown> = Object.freeze({});
+export const draftFocusMaxCharacters = 80;
+/** The model's draft label, kept only when it is a usable single line. */
+export function draftFocus(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const text = value.replace(/\s+/g, ' ').trim();
+  return text && text.length <= draftFocusMaxCharacters ? text : undefined;
+}
+
 export function lastTextObject(schema: ReturnType<typeof jsonSchema<Record<string, unknown>>>) {
   const base = Output.object({ schema });
   return { ...base, async parseCompleteOutput(options: { text: string }, context: Parameters<typeof base.parseCompleteOutput>[1]) {
@@ -503,6 +511,12 @@ export function createGenerationProviders({ config, audio, readBrand, request = 
           throw new Error(`Unsupported feature: ${String(_exhaustive)}`);
         }
       }
+      // Without a user focus, the same call writes the short label the draft list shows (a few output tokens, no extra call).
+      const asksFocus = !controls?.focus;
+      if (asksFocus) {
+        rawSchema = { ...rawSchema, properties: { ...rawSchema.properties as object, focus: { type: 'string', maxLength: draftFocusMaxCharacters, description: 'A short label for this draft in a list of drafts: a few plain words, at most 8, naming its main point. No quotes and no ending punctuation.' } }, required: [...rawSchema.required as string[], 'focus'] };
+        prompt = { ...prompt, instructions: `${prompt.instructions}\nAlso include one more key, "focus": a few plain words, at most 8, naming this draft's main point, as a label in a list of drafts. It is the only extra key allowed.` };
+      }
       const skills = [prompt.skill];
       let container: string | undefined;
       let skillLabel = '';
@@ -605,7 +619,7 @@ export function createGenerationProviders({ config, audio, readBrand, request = 
       let correcting = false;
       let resumes = 0;
       let resuming = false;
-      let firstDraft: { value: GenerationValue; model: string; history: number } | undefined;
+      let firstDraft: { value: GenerationValue; focus?: string; model: string; history: number } | undefined;
       let repairSuffix = '+length-correction-v2';
       try {
         while (true) {
@@ -667,7 +681,9 @@ export function createGenerationProviders({ config, audio, readBrand, request = 
             workerTrace('provider.validation:begin', { slotId: slot.id });
             if (result.finishReason !== 'stop' || result.rawFinishReason === 'pause_turn') throw new GenerationError(502, 'incomplete_generated_output', 'The generated response did not finish normally.');
             sourceFailure = result.output.status === 'unsupported_focus' || result.output.status === 'source_window_conflict' ? result.output.status : null;
-            const output = sourceFailure ? { ...result.output, status: 'insufficient_source' } : result.output;
+            const { focus: rawFocus, ...answer } = result.output;
+            const output = sourceFailure ? { ...answer, status: 'insufficient_source' } : answer;
+            const focus = draftFocus(rawFocus);
             let value: GenerationValue;
             switch (feature) {
               case 'x_posts': value = threadSettings ? validateXThread(output, threadSettings).content : validateShortPost(output, 'x_posts'); break;
@@ -692,14 +708,14 @@ export function createGenerationProviders({ config, audio, readBrand, request = 
               resumes = 0;
               repairSuffix = '+skill-retry-v1';
               // history: where the draft's turn ends, so a failed retry's turns can be dropped before the edit request.
-              firstDraft = { value, model: result.response.modelId ?? selectedModel, history: messages.length + result.response.messages.length };
+              firstDraft = { value, focus, model: result.response.modelId ?? selectedModel, history: messages.length + result.response.messages.length };
               // Carry the turn forward so the retry sees what was already done in the container.
               messages.push(...result.response.messages, { role: 'user', content: skillRetryMessage(skills, result.output) });
               continue;
             }
             if (!skillLabel) workerEvent('provider.skill_unread', { slotId: slot.id }, 'warn');
             const edited = await attachEdit(value, callPromptVersion + (skillLabel || unreadSkillLabel(skills)), result.response.messages);
-            return { value: edited.value, usage: usage(), provider: 'anthropic', model: result.response.modelId ?? selectedModel, promptVersion: edited.version, rates: snapshot };
+            return { value: edited.value, ...(focus ? { focus } : {}), usage: usage(), provider: 'anthropic', model: result.response.modelId ?? selectedModel, promptVersion: edited.version, rates: snapshot };
           } catch (error) {
             if (error instanceof GenerationError) {
               const failure = error.code === 'insufficient_source' && sourceFailure
@@ -733,7 +749,7 @@ export function createGenerationProviders({ config, audio, readBrand, request = 
           workerEvent('provider.skill_unread', { slotId: slot.id }, 'warn');
           messages.length = firstDraft.history;
           const edited = await attachEdit(firstDraft.value, promptVersion + '+skill-retry-v1' + unreadSkillLabel(skills));
-          return { value: edited.value, usage: usage(), provider: 'anthropic', model: firstDraft.model, promptVersion: edited.version, rates: snapshot };
+          return { value: edited.value, ...(firstDraft.focus ? { focus: firstDraft.focus } : {}), usage: usage(), provider: 'anthropic', model: firstDraft.model, promptVersion: edited.version, rates: snapshot };
         }
         const failure = error instanceof GenerationError ? error : new GenerationError(502, 'text_generation_failed', 'The text request could not be completed.', !correcting);
         failure.promptVersion ??= promptVersion + (correcting ? repairSuffix : '') + (calls.length ? skillLabel || unreadSkillLabel(skills) : '');

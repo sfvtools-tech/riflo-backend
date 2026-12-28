@@ -378,3 +378,13 @@ test('availability returns inactive access without configuration masking its den
     assert.deepEqual(Object.keys(data.preferences).sort(), ['languages', 'limits']);
   }, true, null, {}, Buffer.alloc(0), { generationConfigured: false, implementedFeatures: [] });
 });
+
+test('saved outputs return their short focus label when they have one', async () => {
+  for (const focus of [undefined, 'Why pricing fails']) {
+    await withApi(async request => {
+      const [listed] = JSON.parse((await request('/v1/projects/project-id/outputs', { token: 'alice' })).text).data;
+      assert.equal(listed.focus, focus);
+      assert.equal(JSON.parse((await request('/v1/projects/project-id/outputs/output-id', { token: 'alice' })).text).data.focus, focus);
+    }, true, grant, focus ? { focus } : {});
+  }
+});

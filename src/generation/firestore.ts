@@ -644,7 +644,7 @@ export function createGenerationStore(
         const resources = await claimResources(transaction, claim, now);
         const slot = resources.batch?.slots.find(entry => entry.id === claim.slot?.id);
         if (!validClaim(job, claim, now) || !resources.available || !slot) return false;
-        slot.plan = { value: plan.value, usage: plan.usage, provider: plan.provider, model: plan.model, rates: plan.rates, promptVersion: plan.promptVersion };
+        slot.plan = { value: plan.value, ...(plan.focus ? { focus: plan.focus } : {}), usage: plan.usage, provider: plan.provider, model: plan.model, rates: plan.rates, promptVersion: plan.promptVersion };
         transaction.set(batchRef(claim.project.uid, claim.project.id), { slots: resources.batch!.slots }, { merge: true });
         // The paid plan stays billed to this attempt even if its worker never reports back.
         transaction.set(eventRef(claim), { units: plan.usage, cost: estimateCost(plan.usage, plan.rates, claim.stage) }, { merge: true });
@@ -822,7 +822,9 @@ export function createGenerationStore(
         const policy = retentionPolicy('output', batch.retentionOrigin, retention);
         slot.status = 'ready'; slot.errorCode = null;
         batch.updatedAt = now;
-        transaction.set(outputRefs(project.uid, project.id).doc(slot.id), { id: slot.id, feature: slot.feature, text, ...(contentFingerprint ? { contentFingerprint } : {}), ...(thread ? { data: thread.content, deliveredPosts: delivered, credits: delivered, requestedMaxPosts: threadSettings!.maxPosts } : {}), ...(longForm ? { data: longForm.content } : {}), ...(carousel ? { data: carousel.content, assets: result.assets } : {}), ...(video ? { data: video.content, assets: result.assets } : {}), createdAt: now, expiresAt: policy.promisedUntil, cleanupAt: policy.promisedUntil, retention: policy, model: result.model, promptVersion: result.promptVersion ?? null });
+        // The user's own focus names the draft; otherwise the label the model wrote with it.
+        const focus = batch.controls?.focus ?? result.focus;
+        transaction.set(outputRefs(project.uid, project.id).doc(slot.id), { id: slot.id, feature: slot.feature, text, ...(focus ? { focus } : {}), ...(contentFingerprint ? { contentFingerprint } : {}), ...(thread ? { data: thread.content, deliveredPosts: delivered, credits: delivered, requestedMaxPosts: threadSettings!.maxPosts } : {}), ...(longForm ? { data: longForm.content } : {}), ...(carousel ? { data: carousel.content, assets: result.assets } : {}), ...(video ? { data: video.content, assets: result.assets } : {}), createdAt: now, expiresAt: policy.promisedUntil, cleanupAt: policy.promisedUntil, retention: policy, model: result.model, promptVersion: result.promptVersion ?? null });
         recordEvent(transaction, claim, now, 'succeeded', result, null);
         advanceBatch(transaction, jobRef, job, batch, { ...project, reservedSourceSeconds: 0 }, usage, processing, now);
         return true;

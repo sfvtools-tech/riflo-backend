@@ -2,7 +2,7 @@ import { proseSourcePolicy } from './source-fidelity.js';
 import { cutListInstructions } from './craft.js';
 import { carouselLimits, lightCarouselLimits } from '../config.js';
 
-export const carouselPromptVersion = 'carousel-v9';
+export const carouselPromptVersion = 'carousel-v10';
 
 const system = `You turn a supplied video transcript into concise carousel slide copy grounded in that transcript.
 

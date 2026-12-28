@@ -443,7 +443,9 @@ test('successful outputs preserve the import charge and partial results after an
     for (let slot = 0; slot < 2; slot++) {
       const claim = await store.claim('worker-a', now + 5 + slot * 2, 1000);
       assert.equal(claim!.stage, 'generate');
-      assert.equal(await store.saveOutput(claim!, result(`Useful post ${slot + 1}.`), now + 6 + slot * 2), true);
+      // The first draft keeps the model's label; a user focus on the batch names the second instead.
+      if (slot === 1) await db.collection('accounts').doc(uid).collection('projects').doc(id).collection('generation').doc('batch').update({ controls: { version: 1, status: 'resolved', focus: 'User focus words', formats: {}, origins: {} } });
+      assert.equal(await store.saveOutput(claim!, { ...result(`Useful post ${slot + 1}.`), focus: 'Model label' }, now + 6 + slot * 2), true);
       assert.equal(await store.saveOutput(claim!, result('Duplicate output.'), now + 6 + slot * 2), false);
       assert.equal((await intake.usage(uid, now + 8) as any).consumed.sourceSeconds, 60);
       assert.equal((await intake.get(uid, id))!.draftCount, slot + 1);
@@ -456,6 +458,7 @@ test('successful outputs preserve the import charge and partial results after an
     assert.equal((await store.batch(uid, id))!.status, 'partial');
     const outputs = await store.outputs(uid, id, now + 12);
     assert.equal(outputs.length, 2);
+    assert.deepEqual(outputs.map(output => output.focus), ['Model label', 'User focus words']);
     assert.equal(await store.output('another-account', id, outputs[0]!.id, now + 12), null);
     const usage = await intake.usage(uid, now + 12) as any;
     assert.equal(usage.consumed.sourceSeconds, 60);
@@ -1034,7 +1037,7 @@ for (const corrected of [false, true]) test(`a retried video render reuses the s
           generated++;
           await onRequest({ provider: 'anthropic', model: 'test-model', rates: null });
           if (corrected) await onRequest({ provider: 'anthropic', model: 'test-model', rates: null, lengthCorrection: { usage: unknownUsage() } });
-          return { ...result(videoPlan()), usage: { ...unknownUsage(), inputTokens: 100, outputTokens: 20 } };
+          return { ...result(videoPlan()), focus: 'Clip label', usage: { ...unknownUsage(), inputTokens: 100, outputTokens: 20 } };
         },
       },
     });
@@ -1051,6 +1054,8 @@ for (const corrected of [false, true]) test(`a retried video render reuses the s
     const batch = (await store.batch(uid, id, clock))!;
     assert.equal(batch.slots[0]!.status, 'ready');
     assert.equal(batch.slots[0]!.plan, undefined);
+    // The label written with the plan survives the render retry.
+    assert.equal((await store.outputs(uid, id, clock))[0]!.focus, 'Clip label');
     const events = (await db.collection('accounts').doc(uid).collection('usageEvents').where('stage', '==', 'generate').get()).docs.map((event) => event.data());
     assert.deepEqual(events.map(event => [event.attempt, event.units.outputTokens]).sort(), [[1, 20], [2, 0]]);
   });
