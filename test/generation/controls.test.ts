@@ -234,6 +234,14 @@ test('new video captions default On (true) while saved and explicit choices keep
   assert.throws(() => parseGenerationDefaults({ short_videos: { captions: 'clean' } }), { code: 'invalid_generation_controls' });
 });
 
+test('a batch saved with short video duration "auto" reads back as null', async () => {
+  const controls = { version: 1, status: 'resolved', formats: { short_videos: { duration: 'auto', captions: false } }, origins: {} };
+  const batch = { uid: 'alice', projectId: 'project', status: 'completed', selection: { x_posts: 0, linkedin_posts: 0, short_videos: 1 }, slots: [], createdAt: 1, updatedAt: 1, deadline: 999, period: 'period', transcriptionAttempts: 0, transcriptReady: true, errorCode: null, controls } as unknown as GenerationBatch;
+  const service = createGenerationService({ store: { batch: async () => batch } as unknown as GenerationStore });
+  assert.deepEqual((await service.get('alice', 'project')).controls!.formats.short_videos, { duration: null, captions: false });
+  assert.equal(controls.formats.short_videos.duration, 'auto', 'the stored batch is not changed');
+});
+
 test('a user focus becomes a one-line draft label of at most 80 characters, cut at a word', () => {
   assert.equal(focusLabel('  Why pricing\n\tfails  '), 'Why pricing fails');
   assert.equal(focusLabel(`${'word '.repeat(15)}end and more`), `${'word '.repeat(15)}end`);
