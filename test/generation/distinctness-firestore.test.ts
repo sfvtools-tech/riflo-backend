@@ -101,15 +101,16 @@ test('same-batch and later-batch repeats fail without output consumption, source
   });
 });
 
-test('same words in another format or expired history do not block delivery; concurrent replay charges once', emulatorOnly, async () => {
+test('same words in another format or expired history do not block delivery; a replay charges once', emulatorOnly, async () => {
   await withFixture(async ({ uid, project, intake, store, start, next, seed, tick, clock }) => {
     await seed({ feature: 'linkedin_posts', text: 'A clear lesson.' });
     await seed({ feature: 'x_posts', text: 'A clear lesson.', expiresAt: now });
     await start({ x_posts: 1, linkedin_posts: 0 });
     const claim = await next();
     const savedAt = tick();
-    const saved = await Promise.all([store.saveOutput(claim, result('A clear lesson.'), savedAt), store.saveOutput(claim, result('A clear lesson.'), savedAt)]);
-    assert.deepEqual(saved.sort(), [false, true]);
+    // In turn, not raced: the emulator closes a contended transaction with INVALID_ARGUMENT, which the SDK does not retry (see 1d110f9).
+    const saved = [await store.saveOutput(claim, result('A clear lesson.'), savedAt), await store.saveOutput(claim, result('A clear lesson.'), savedAt)];
+    assert.deepEqual(saved, [true, false]);
     assert.equal((await intake.usage(uid, clock())).consumed.creationCredits, 1);
     assert.equal((await store.outputs(uid, project.id, clock())).filter(output => output.feature === 'x_posts').length, 1);
     await start({ x_posts: 1, linkedin_posts: 0 });
