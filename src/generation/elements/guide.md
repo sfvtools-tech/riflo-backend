@@ -124,6 +124,18 @@ Render faults
 - There is no matte: anything placed behind the head is drawn over it.
 - Some techniques render differently under seeking than in a browser; the hyperframes-pages skill has the faults and their fixes.
 
+## Sound effects
+
+You can place sound effects; they are mixed under the voice. Sound is optional: place one only where it makes the moment better to watch, and leave it out wherever it does not. If the viewer would not miss it, it is unnecessary. A short with no sounds is fine.
+- A sound belongs only on something the viewer sees happen at that moment: an element entering, landing, leaving or changing, a push-in, a reframe or a change of layout. Over an unchanged picture a sound is a distraction.
+- Keep it rare: at most about one per 10 seconds, and most visible events still get none. Small changes (a label appearing, a part of a diagram that keeps building) rarely need one; save sounds for the moments that carry the most weight. Caption words never get one.
+- atSeconds is the visual moment; the mix puts the sound's loudest point on it. For a whoosh that is the fastest part of the movement (a 0.5 s slide: about 0.1-0.15 s after it starts); for a pop, tick or click the exact frame it lands; for a rise, the reveal it builds to.
+- Pick the sound whose description matches the event. A row of the same kind of item can reuse one sound.
+- Loud sounds (rise_hit, sting) go in a pause or at the start of a sentence, never over a key word.
+
+The sounds:
+{{sounds}}
+
 ## What you answer
 
-When the page is done, answer with plan.elements: id, fromSeconds, toSeconds (short's clock, inside 0 to D), treatment (what you made, in your own words) and why (what it does that voice and captions cannot), one per element on the page as it ships; and plan.skipped: moments considered and why left out. No graphics: write no page and answer with empty elements.
+When the page is done, answer with plan.elements: id, fromSeconds, toSeconds (short's clock, inside 0 to D), treatment (what you made, in your own words) and why (what it does that voice and captions cannot), one per element on the page as it ships; plan.skipped: moments considered and why left out; and plan.sounds: sound and atSeconds for each sound effect, in time order, or empty. No graphics: write no page and answer with empty elements.

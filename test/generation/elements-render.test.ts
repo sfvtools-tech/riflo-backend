@@ -149,7 +149,9 @@ test('stills and final render for both modes', { skip: !shell, timeout: 300_000 
       assert.ok(base.every(sd => sd > 20), `short frame shows under the graphics ${base}`);
 
       const out = join(directory, `${mode}.mp4`), renderStarted = Date.now();
-      await renderer.render(composition(mode), input(directory, short), out);
+      // A sound in the plan sends the audio through the mix, which re-encodes it.
+      const sounded = composition(mode);
+      await renderer.render({ ...sounded, plan: { ...sounded.plan, sounds: [{ sound: 'ding', atSeconds: 1 }] } }, input(directory, short), out);
       console.log(mode, 'render', Date.now() - renderStarted, 'ms');
       const probe = JSON.parse(execFileSync(ffprobePath, ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height,pix_fmt,r_frame_rate', '-of', 'json', out], { encoding: 'utf8' }));
       assert.ok(Math.abs(Number(probe.format.duration) - 2) < 0.1, probe.format.duration);

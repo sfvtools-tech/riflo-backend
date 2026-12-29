@@ -1,4 +1,5 @@
 import type { GenerationUsage } from '../service.js';
+import type { SoundName } from './sounds.js';
 
 /** A spoken word, timed in seconds on the rendered short's own clock. */
 export type ShortWord = { text: string; start: number; end: number };
@@ -30,7 +31,8 @@ export type Composition = {
   mode: 'overlay' | 'full-frame';
   /** Complete HyperFrames page. Full-frame pages reference the short as SHORT_VIDEO_SRC. */
   html: string;
-  plan: { elements: Array<{ id: string; fromSeconds: number; toSeconds: number; treatment: string; why: string }>; skipped: string };
+  /** sounds: effects mixed under the voice, each with its loudest moment on atSeconds (the short's clock). */
+  plan: { elements: Array<{ id: string; fromSeconds: number; toSeconds: number; treatment: string; why: string }>; skipped: string; sounds?: Array<{ sound: SoundName; atSeconds: number }> };
 };
 
 export type ElementsRenderer = {
