@@ -9,11 +9,12 @@ import sharp from 'sharp';
 import { runMediaTool } from '../../shared/media-tool.js';
 import { shortVideoLimits } from '../config.js';
 import { facesIn } from '../face.js';
+import { soundFile, sounds } from './sounds.js';
 import type { Box, Composition, ElementsInput, ElementsRenderer } from './types.js';
 
 const fps = shortVideoLimits.framesPerSecond;
 const gsapPath = createRequire(import.meta.url).resolve('gsap/dist/gsap.min.js');
-const encode = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-maxrate', '8M', '-bufsize', '16M', '-c:a', 'copy', '-movflags', '+faststart', '-map_metadata', '-1', '-map_chapters', '-1'];
+const encode = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-maxrate', '8M', '-bufsize', '16M', '-movflags', '+faststart', '-map_metadata', '-1', '-map_chapters', '-1'];
 
 // Upstream proxy for the compiler's downloads and the browser's requests that refuses everything, so pages reach only their own files.
 let denyAllProxy: Promise<string> | undefined;
@@ -28,6 +29,24 @@ const startDenyAllProxy = () => denyAllProxy ??= new Promise(resolve => {
 const measureFps = 4, minSpanSeconds = 0.5, dimSpanSeconds = 1, solidAlpha = 217, dimAlpha = 128, dimFaceAlpha = 64;
 const maxFaceCover = 0.25, maxEyeCover = 0.1, maxCaptionCover = 0.1, maxDim = 0.25, minTakeover = 0.5;
 const wholeFrame = { x: 0, y: 0, width: 1080, height: 1920 };
+// The sound files peak at -20 dBFS RMS and the voice is normalized to -14 LUFS, so this puts effects about 10 dB under the voice.
+const soundGain = -8;
+
+/** ffmpeg inputs and the audio map for the short's audio (input audioInput) with the plan's sounds mixed under it; the sounds' inputs follow firstSoundInput. Without sounds the audio is copied. */
+export function soundMix(plan: Composition['plan'], audioInput: number, firstSoundInput: number) {
+  const cues = plan.sounds ?? [];
+  if (!cues.length) return { inputs: [], args: ['-map', `${audioInput}:a:0`, '-c:a', 'copy'] };
+  const stereo = 'aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo';
+  const chains = cues.map((cue, index) => {
+    // The loudest point lands on atSeconds; a sound whose lead-in would start before 0 is cut to fit.
+    const start = cue.atSeconds - sounds[cue.sound].peak;
+    const place = start >= 0 ? `adelay=${Math.round(start * 1000)}:all=1` : `atrim=start=${(-start).toFixed(3)},asetpts=PTS-STARTPTS`;
+    return `[${firstSoundInput + index}:a]${stereo},volume=${soundGain}dB,${place}[s${index}]`;
+  });
+  // normalize=0 leaves the voice untouched; the limiter keeps a sound on a loud word from clipping.
+  const filter = [`[${audioInput}:a:0]${stereo}[voice]`, ...chains, `[voice]${cues.map((_, index) => `[s${index}]`).join('')}amix=inputs=${cues.length + 1}:duration=first:normalize=0,alimiter=limit=0.891:level=false[a]`].join(';');
+  return { inputs: cues.flatMap(cue => ['-i', soundFile(cue.sound)]), filter, args: ['-map', '[a]', '-c:a', 'aac', '-b:a', '192k', '-ac', '2'] };
+}
 
 /** Share of a box whose overlay pixels are near-solid; overlay is raw 1080-wide RGBA. */
 function cover(overlay: Buffer, box: Box, minAlpha = solidAlpha) {
@@ -162,6 +181,10 @@ export function createElementsRenderer({ ffmpegPath, ffprobePath, headlessShellP
     const duration = Number(authored?.[1] || NaN);
     if (!(duration >= input.durationSeconds - 1 / fps && duration <= input.durationSeconds + 1 / fps)) problems.push(`root element must declare data-duration="${input.durationSeconds}", the short's full length`);
     if (composition.mode === 'full-frame' && !html.includes('SHORT_VIDEO_SRC')) problems.push('full-frame composition must show the short via SHORT_VIDEO_SRC');
+    for (const cue of composition.plan.sounds ?? []) {
+      if (!Object.hasOwn(sounds, cue?.sound)) problems.push(`plan sound ${cue?.sound} is not one of the listed sounds`);
+      else if (!(cue.atSeconds >= 0 && cue.atSeconds <= input.durationSeconds)) problems.push(`plan sound ${cue.sound} at ${cue.atSeconds}s is outside 0-${input.durationSeconds}s`);
+    }
     for (const element of composition.plan.elements)
       if (!(element.fromSeconds >= 0 && element.fromSeconds < element.toSeconds && element.toSeconds <= input.durationSeconds + 0.05)) problems.push(`plan element ${element.id} runs ${element.fromSeconds}-${element.toSeconds}s, outside 0-${input.durationSeconds}s`);
     return problems;
@@ -268,12 +291,15 @@ export function createElementsRenderer({ ffmpegPath, ffprobePath, headlessShellP
         // VP9 with alpha is far smaller than ProRes 4444; ffmpeg's native vp9 decoder drops alpha, so libvpx decodes it.
         const overlay = join(dir, 'overlay.webm');
         await run(input, dir, overlay, 'webm');
-        await ffmpeg(input, ['-i', input.shortPath, '-c:v', 'libvpx-vp9', '-i', overlay, '-filter_complex', '[0:v][1:v]overlay=0:0:format=auto:eof_action=pass:repeatlast=0[v]', '-map', '[v]', '-map', '0:a:0', ...encode, outputPath]);
+        const mix = soundMix(composition.plan, 0, 2);
+        const video = '[0:v][1:v]overlay=0:0:format=auto:eof_action=pass:repeatlast=0[v]';
+        await ffmpeg(input, ['-i', input.shortPath, '-c:v', 'libvpx-vp9', '-i', overlay, ...mix.inputs, '-filter_complex', mix.filter ? `${video};${mix.filter}` : video, '-map', '[v]', ...mix.args, ...encode, outputPath]);
       } else {
         // The producer encodes to the short's contract (the 'standard' preset is libx264 faster; veryfast is not offered), so only the audio is muxed in.
         const raw = join(dir, 'raw.mp4');
         await run(input, dir, raw, 'mp4', { quality: 'standard', crf: 23, maxBitrate: '8M', bufferSize: '16M', hdrMode: 'force-sdr' });
-        await ffmpeg(input, ['-i', raw, '-i', input.shortPath, '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', '-shortest', '-movflags', '+faststart', '-map_metadata', '-1', '-map_chapters', '-1', outputPath]);
+        const mix = soundMix(composition.plan, 1, 2);
+        await ffmpeg(input, ['-i', raw, '-i', input.shortPath, ...mix.inputs, ...(mix.filter ? ['-filter_complex', mix.filter] : []), '-map', '0:v:0', '-c:v', 'copy', ...mix.args, '-shortest', '-movflags', '+faststart', '-map_metadata', '-1', '-map_chapters', '-1', outputPath]);
       }
     },
   };

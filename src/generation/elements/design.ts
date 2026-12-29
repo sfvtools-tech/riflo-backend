@@ -10,9 +10,10 @@ import { GenerationError } from '../service.js';
 import { uploadedSkills } from '../skills/ids.js';
 import type { VideoElements } from '../video.js';
 import { createElementsRenderer } from './render.js';
+import { soundList, soundNames } from './sounds.js';
 import type { Composition, ElementsInput, ElementsRenderer, ElementsResult } from './types.js';
 
-export const elementsPromptVersion = 'elements-v5';
+export const elementsPromptVersion = 'elements-v6';
 // Same on every call so the cache holds; raise after the eval if quality needs it.
 const graphicsEffort = 'low';
 // Thinking counts against this; at 16000 the design call hit the cap on 2 of 5 spike shorts.
@@ -51,7 +52,8 @@ const text = { type: 'string' } as const;
 const seconds = { type: 'number' } as const;
 const object = (properties: Record<string, unknown>) => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
 const schema = jsonSchema<Record<string, unknown>>(object({
-  plan: object({ elements: { type: 'array', items: object({ id: text, fromSeconds: seconds, toSeconds: seconds, treatment: text, why: text }) }, skipped: text }),
+  plan: object({ elements: { type: 'array', items: object({ id: text, fromSeconds: seconds, toSeconds: seconds, treatment: text, why: text }) }, skipped: text,
+    sounds: { type: 'array', items: object({ sound: { type: 'string', enum: soundNames }, atSeconds: seconds }) } }),
 }));
 const criticSchema = jsonSchema<Record<string, unknown>>(object({
   verdict: { type: 'string', enum: ['ship', 'fix'] },
@@ -61,7 +63,7 @@ type Critique = { verdict: 'ship' | 'fix'; fixes: Array<{ atSeconds: number; pro
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 let guide: Promise<string> | undefined;
-const loadGuide = () => guide ??= readFile(here('guide.md'), 'utf8').catch(error => { guide = undefined; throw error; });
+const loadGuide = () => guide ??= readFile(here('guide.md'), 'utf8').then(text => text.replace('{{sounds}}', soundList)).catch(error => { guide = undefined; throw error; });
 let critic: Promise<string> | undefined;
 const loadCritic = () => critic ??= readFile(here('critic.md'), 'utf8').catch(error => { critic = undefined; throw error; });
 

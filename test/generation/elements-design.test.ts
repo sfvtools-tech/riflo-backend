@@ -9,6 +9,7 @@ import { APICallError } from 'ai';
 import { convertArrayToReadableStream, MockLanguageModelV4 } from 'ai/test';
 import { applyEdits, critiqueTimes, designElements, elementsPromptVersion, frameMidpoint, graphicsSkills } from '../../src/generation/elements/design.js';
 import type { Composition, ElementsInput, ElementsRenderer } from '../../src/generation/elements/types.js';
+import { soundList, soundNames } from '../../src/generation/elements/sounds.js';
 import { GenerationError } from '../../src/generation/service.js';
 import { parseVideoEvalArgs, runVideoEvaluation } from '../../evals/video/run.js';
 
@@ -123,7 +124,7 @@ test('a passing page with elements gets one critic call, and the designer revise
     assert.deepEqual(stills, [[1.017], [1.017], [2.017]], 'the revise turn gets 2 more looks');
     assert.ok(JSON.stringify(toolResults(model.doStreamCalls.at(-1)!).at(-1)!.output).includes('Refused'));
     assert.deepEqual(result.usage.map(call => [call.purpose, call.promptVersion]), [
-      ...Array(3).fill(['create', 'elements-v5']), ['critique', 'elements-v5+critic'], ...Array(5).fill(['edit', 'elements-v5+revise'])]);
+      ...Array(3).fill(['create', 'elements-v6']), ['critique', 'elements-v6+critic'], ...Array(5).fill(['edit', 'elements-v6+revise'])]);
   } finally { await cleanup(); }
   const broken = await setup([[write()], [look([1])], plan(), [edit('FOCUS', 'BAD')], plan()], composition => composition.html.includes('BAD') ? ['remote URL'] : [], undefined, uploaded, undefined, [fix]);
   try { assert.equal((await broken.run()).composition?.html, html, 'a revision that fails the check ships the page from before the critique'); } finally { await broken.cleanup(); }
@@ -175,7 +176,8 @@ test('writes, looks, edits, then returns the plan with the current page, one usa
     assert.equal(model.doStreamCalls.length, 5);
     const [first, , third, last] = model.doStreamCalls;
     assert.equal(first.prompt[0].role, 'system');
-    assert.equal(first.prompt[0].content, await readFile(new URL('../../src/generation/elements/guide.md', import.meta.url), 'utf8'));
+    assert.equal(first.prompt[0].content, (await readFile(new URL('../../src/generation/elements/guide.md', import.meta.url), 'utf8')).replace('{{sounds}}', soundList));
+    assert.ok(soundNames.every(name => String(first.prompt[0].content).includes(`- ${name}: `)));
     assert.ok((first.prompt[0] as { providerOptions?: { anthropic?: { cacheControl?: unknown } } }).providerOptions?.anthropic?.cacheControl, 'the guide is the shared cached prefix');
     const parts = first.prompt[1].content as Array<{ type: string; text?: string; providerOptions?: { anthropic?: { cacheControl?: unknown } } }>;
     assert.equal(parts.filter(part => part.type === 'file').length, 8, '8 stills of a 30 s short');
@@ -234,7 +236,7 @@ test('a final page that fails the check gets one repair turn', async () => {
     assert.ok(toolResults(model.doStreamCalls[2]).some(part => part.toolName === 'write_page'), 'the repair turn keeps the whole design conversation');
     assert.ok(JSON.stringify(repair.at(-1)!.content).includes('remote URL'));
     assert.ok(breakpoints(model.doStreamCalls[3]) <= 4);
-    assert.deepEqual(result.usage.map(call => [call.purpose, call.promptVersion]), [['create', 'elements-v5'], ['create', 'elements-v5'], ['edit', 'elements-v5+repair'], ['edit', 'elements-v5+repair'], ['critique', 'elements-v5+critic']]);
+    assert.deepEqual(result.usage.map(call => [call.purpose, call.promptVersion]), [['create', 'elements-v6'], ['create', 'elements-v6'], ['edit', 'elements-v6+repair'], ['edit', 'elements-v6+repair'], ['critique', 'elements-v6+critic']]);
   } finally { await cleanup(); }
   const stuck = await setup([[write()], plan(), plan()], () => ['remote URL']);
   try {
