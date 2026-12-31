@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
-import sharp from 'sharp';
 import { createHandler, AuthenticationError } from '../../src/http/app.js';
 import { buildCapabilities, featureIds, quotaKeys, type FeatureId } from '../../src/access/policy.js';
 import { createGenerationService, generationBodyLimit, GenerationError, type GenerationBatch, type GenerationStore, type GeneratedOutput, type GenerationAvailability } from '../../src/generation/service.js';
@@ -11,7 +10,8 @@ import { brandLanguages, brandLimits } from '../../src/brand/service.js';
 const now = Date.parse('2026-10-18T12:00:00Z');
 const grant = { status: 'active', startsAt: '2026-10-01T00:00:00Z', expiresAt: '2026-11-01T00:00:00Z', features: [...featureIds], limits: Object.fromEntries(quotaKeys.map((key) => [key, 1800])) };
 
-async function withApi(run: (request: (path: string, options?: { token?: string; method?: string; body?: string; key?: string }) => Promise<{ status: number; text: string; headers: Headers; bytes: Buffer }>) => Promise<void>, configured = true, activeGrant: unknown = grant, outputOverride: Partial<GeneratedOutput> = {}, assetBytes = Buffer.alloc(0), options: { generationConfigured?: boolean; processingConfigured?: boolean; implementedFeatures?: readonly FeatureId[]; transcription?: GenerationAvailability['transcription']; batchOverride?: Partial<GenerationBatch> } = {}) {
+async function withApi(run: (request: (path: string, options?: { token?: string; method?: string; body?: string; key?: string }) => Promise<{ status: number; text: string; headers: Headers; bytes: Buffer }>, signedCalls: Array<{ path: string; filename: string; contentType: string; expiresAt: number }>) => Promise<void>, configured = true, activeGrant: unknown = grant, outputOverride: Partial<GeneratedOutput> = {}, options: { generationConfigured?: boolean; processingConfigured?: boolean; implementedFeatures?: readonly FeatureId[]; transcription?: GenerationAvailability['transcription']; batchOverride?: Partial<GenerationBatch> } = {}) {
+  const signedCalls: Array<{ path: string; filename: string; contentType: string; expiresAt: number }> = [];
   const batch: GenerationBatch = { uid: 'alice', projectId: 'project-id', status: 'completed', selection: { x_posts: 1, linkedin_posts: 0 }, slots: [{ id: 'output-id', feature: 'x_posts', ordinal: 1, status: 'ready', attempts: 1, errorCode: null }], createdAt: now, updatedAt: now, deadline: now + 86_400_000, period: 'private-period', transcriptionAttempts: 1, transcriptReady: true, errorCode: null, ...options.batchOverride };
   const output: GeneratedOutput = { id: 'output-id', feature: 'x_posts', text: 'A useful idea from the source.', createdAt: now, expiresAt: now + 30 * 86_400_000, model: 'test-model', promptVersion: 'test-version', ...outputOverride };
   const unused = async (): Promise<never> => { throw Error('Unexpected worker operation.'); };
@@ -34,7 +34,11 @@ async function withApi(run: (request: (path: string, options?: { token?: string;
     batch: async (uid, id) => owns(uid, id) ? batch : null,
     outputs: async (uid, id) => owns(uid, id) ? [output] : [],
     output: async (uid, id, outputId) => owns(uid, id) && outputId === output.id ? output : null,
-    asset: async (uid, id, outputId, assetId) => owns(uid, id) && outputId === output.id ? output.assets?.find((asset) => asset.id === assetId) ?? null : null,
+    asset: async (uid, id, outputId, assetId) => {
+      if (!owns(uid, id) || outputId !== output.id) return null;
+      const found = output.assets?.find((asset) => asset.id === assetId);
+      return found ? { ...found, expiresAt: output.expiresAt } : null;
+    },
     claim: unused, renew: unused, markProviderInvoked: unused, transcript: unused, saveTranscript: unused, saveOutput: unused, fail: unused, cleanup: unused,
   };
   let grantReads = 0;
@@ -42,9 +46,10 @@ async function withApi(run: (request: (path: string, options?: { token?: string;
   const server = createServer(createHandler({ verifyToken: async (token) => {
     if (token === 'bad') throw new AuthenticationError();
     return { uid: token };
-  }, loadGrant: async () => { grantReads++; return activeGrant; }, now: () => new Date(now), generationConfigured: options.generationConfigured, implementedFeatures: options.implementedFeatures ?? (configured ? featureIds : []), ...(configured ? { generation, readOutputAsset: async (path: string) => {
+  }, loadGrant: async () => { grantReads++; return activeGrant; }, now: () => new Date(now), generationConfigured: options.generationConfigured, implementedFeatures: options.implementedFeatures ?? (configured ? featureIds : []), ...(configured ? { generation, signOutputAsset: async (path: string, filename: string, contentType: 'image/png' | 'video/mp4', expiresAt: number) => {
     assert.ok(output.assets?.some((asset) => asset.storagePath === path));
-    return { body: new Response(assetBytes).body!, contentType: output.assets![0]!.contentType };
+    signedCalls.push({ path, filename, contentType, expiresAt });
+    return `https://signed.example.test/${signedCalls.length}?filename=${encodeURIComponent(filename)}`;
   } } : {}) }));
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -57,7 +62,7 @@ async function withApi(run: (request: (path: string, options?: { token?: string;
       const bytes = Buffer.from(await response.arrayBuffer());
       if (path.endsWith('/generation/availability')) assert.equal(grantReads, previousGrantReads);
       return { status: response.status, text: bytes.toString(), headers: response.headers, bytes };
-    });
+    }, signedCalls);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
@@ -108,7 +113,7 @@ test('accepted historical null-count requests replay after access and generation
       assert.equal(result.status, 202, feature);
       assert.equal(JSON.parse(result.text).data.status, 'completed', feature);
       assert.equal(JSON.parse(result.text).data.slots[0].id, 'output-id', feature);
-    }, true, null, {}, Buffer.alloc(0), { processingConfigured: false, generationConfigured: false, batchOverride: { selection } });
+    }, true, null, {}, { processingConfigured: false, generationConfigured: false, batchOverride: { selection } });
   }
 });
 
@@ -216,7 +221,7 @@ test('generation JSON reads, acceptance and archived replay expose only public b
       assert.ok(!response.text.includes('private-worker'));
       assert.ok(!response.text.includes('private-style'));
     }
-  }, true, grant, {}, Buffer.alloc(0), { batchOverride: stored });
+  }, true, grant, {}, { batchOverride: stored });
   assert.deepEqual(stored, before);
 });
 
@@ -246,7 +251,7 @@ test('public generation errors describe final outcomes rather than an earlier tr
       for (let index = 0; index < value.slots.length; index++) {
         assert.equal(value.slots[index].errorCode, batch.slots![index]!.status === 'failed' ? batch.slots![index]!.errorCode : null);
       }
-    }, true, grant, {}, Buffer.alloc(0), { batchOverride: batch });
+    }, true, grant, {}, { batchOverride: batch });
     assert.deepEqual(batch, before);
   }
 });
@@ -262,7 +267,7 @@ test('transcription-only JSON acceptance and cached replay keep zero slots and m
       assert.deepEqual(value.slots, []);
       assert.equal(value.errorCode, null);
     }
-  }, true, grant, {}, Buffer.alloc(0), { batchOverride: { intent: 'transcription_retry', status: 'completed', slots: [] } });
+  }, true, grant, {}, { batchOverride: { intent: 'transcription_retry', status: 'completed', slots: [] } });
 });
 
 test('generation authentication failures include a Bearer challenge, not access denials', async () => {
@@ -298,16 +303,14 @@ test('unpaid accounts cannot start generation but can still read their existing 
   }, true, null);
 });
 
-test('carousel images and MP4 clips download only through their owner endpoint without exposing storage paths', async () => {
-  const png = await sharp({ create: { width: 1080, height: 1080, channels: 4, background: '#111827' } }).png().toBuffer();
-  const mp4 = Buffer.from([0, 0, 0, 20, 102, 116, 121, 112, 105, 115, 111, 109]);
-  const cases: Array<[typeof mp4, string, Partial<GeneratedOutput>]> = [
-    [png, 'slide-1.png', { feature: 'carousels', assets: [{ id: 'slide-1', storagePath: 'accounts/alice/private-carousel.png', contentType: 'image/png', bytes: png.length, width: 1080, height: 1080 }] }],
-    [mp4, 'clip.mp4', { feature: 'short_videos', assets: [{ id: 'clip', storagePath: 'accounts/alice/private-clip.mp4', contentType: 'video/mp4', bytes: mp4.length, width: 1080, height: 1920, durationSeconds: 10 }] }],
+test('carousel images and MP4 clips return short-lived signed download URLs only for the owner without exposing storage paths', async () => {
+  const cases: Array<[string, Partial<GeneratedOutput>]> = [
+    ['slide-1.png', { feature: 'carousels', assets: [{ id: 'slide-1', storagePath: 'accounts/alice/private-carousel.png', contentType: 'image/png', bytes: 1200, width: 1080, height: 1080 }] }],
+    ['clip.mp4', { feature: 'short_videos', assets: [{ id: 'clip', storagePath: 'accounts/alice/private-clip.mp4', contentType: 'video/mp4', bytes: 2400, width: 1080, height: 1920, durationSeconds: 10 }] }],
   ];
-  for (const [bytes, filename, output] of cases) {
-    const { id, contentType } = output.assets![0]!;
-    await withApi(async (request) => {
+  for (const [filename, output] of cases) {
+    const { id, contentType, storagePath } = output.assets![0]!;
+    await withApi(async (request, signedCalls) => {
       const read = await request('/v1/projects/project-id/outputs/output-id', { token: 'alice' });
       const asset = JSON.parse(read.text).data.assets[0];
       assert.equal(asset.storagePath, undefined);
@@ -315,15 +318,47 @@ test('carousel images and MP4 clips download only through their owner endpoint w
       assert.equal(asset.downloadPath, `/v1/projects/project-id/outputs/output-id/assets/${id}/download`);
       const download = await request(asset.downloadPath, { token: 'alice' });
       assert.equal(download.status, 200);
-      assert.deepEqual(download.bytes, bytes);
-      assert.equal(download.headers.get('content-type'), contentType);
+      assert.match(download.headers.get('content-type')!, /^application\/json/);
       assert.equal(download.headers.get('cache-control'), 'no-store');
-      assert.equal(download.headers.get('content-disposition'), `attachment; filename="${filename}"`);
+      assert.ok(!download.text.includes(storagePath));
+      assert.ok(!download.text.includes('accounts/alice'));
+      const data = JSON.parse(download.text).data;
+      assert.deepEqual(Object.keys(data).sort(), ['expiresAt', 'url']);
+      assert.equal(data.url, `https://signed.example.test/1?filename=${encodeURIComponent(filename)}`);
+      assert.equal(data.expiresAt, new Date(now + 5 * 60 * 1000).toISOString());
+      assert.deepEqual(signedCalls, [{ path: storagePath, filename, contentType, expiresAt: now + 5 * 60 * 1000 }]);
       assert.equal((await request(asset.downloadPath, { token: 'bob' })).status, 404);
       assert.equal((await request(asset.downloadPath)).status, 401);
       assert.equal((await request('/v1/projects/project-id/outputs/output-id/assets/slide-99/download', { token: 'alice' })).status, 404);
-    }, true, grant, output, bytes);
+      assert.equal(signedCalls.length, 1);
+    }, true, grant, output);
+    // Expired or missing subscription still allows downloading retained outputs.
+    await withApi(async (request) => {
+      const download = await request(`/v1/projects/project-id/outputs/output-id/assets/${id}/download`, { token: 'alice' });
+      assert.equal(download.status, 200);
+      assert.equal(JSON.parse(download.text).data.url, `https://signed.example.test/1?filename=${encodeURIComponent(filename)}`);
+    }, true, null, output);
   }
+  // Signed URL expiry is capped at the output's own expiresAt (floored to whole seconds).
+  const cappedOutput: Partial<GeneratedOutput> = {
+    feature: 'short_videos',
+    expiresAt: now + 90_789,
+    assets: [{ id: 'clip', storagePath: 'accounts/alice/private-clip.mp4', contentType: 'video/mp4', bytes: 2400, width: 1080, height: 1920, durationSeconds: 10 }],
+  };
+  await withApi(async (request, signedCalls) => {
+    const download = await request('/v1/projects/project-id/outputs/output-id/assets/clip/download', { token: 'alice' });
+    assert.equal(download.status, 200);
+    const expected = now + 90_000;
+    assert.equal(JSON.parse(download.text).data.expiresAt, new Date(expected).toISOString());
+    assert.equal(signedCalls[0]!.expiresAt, expected);
+  }, true, grant, cappedOutput);
+  // Fewer than 1 second remaining before output expiry returns 404 without calling the signer.
+  await withApi(async (request, signedCalls) => {
+    const download = await request('/v1/projects/project-id/outputs/output-id/assets/clip/download', { token: 'alice' });
+    assert.equal(download.status, 404);
+    assert.equal(JSON.parse(download.text).error.code, 'asset_not_found');
+    assert.equal(signedCalls.length, 0);
+  }, true, grant, { ...cappedOutput, expiresAt: now + 500 });
 });
 
  test('generation availability is private and returns resource-specific decisions before any paid request', async () => {
@@ -356,7 +391,7 @@ test('availability respects runtime admission and preserves source and ready-tra
       assert.deepEqual(data.outputs.x_posts, { available: false, reason: 'implementedFeatures' in options ? 'feature_not_implemented' : 'generation_not_configured' });
       assert.equal(data.outputs.short_videos.reason, 'requires_reimport');
       assert.deepEqual(data.transcription, { status: 'ready', retryAvailable: false, reason: 'transcript_ready' });
-    }, true, grant, {}, Buffer.alloc(0), { ...options, transcription: { status: 'ready', retryAvailable: false, reason: 'transcript_ready' } });
+    }, true, grant, {}, { ...options, transcription: { status: 'ready', retryAvailable: false, reason: 'transcript_ready' } });
   }
 });
 
@@ -365,7 +400,7 @@ test('availability disables manual transcription only when processing admission 
     await withApi(async request => {
       const data = JSON.parse((await request('/v1/projects/project-id/generation/availability', { token: 'alice' })).text).data;
       assert.deepEqual(data.transcription, { status: 'failed', retryAvailable: 'implementedFeatures' in options, reason: 'implementedFeatures' in options ? 'available' : 'generation_not_configured', errorCode: 'transcription_unavailable' });
-    }, true, grant, {}, Buffer.alloc(0), { ...options, transcription: { status: 'failed', retryAvailable: true, reason: 'available', errorCode: 'transcription_unavailable' } });
+    }, true, grant, {}, { ...options, transcription: { status: 'failed', retryAvailable: true, reason: 'available', errorCode: 'transcription_unavailable' } });
   }
 });
 
@@ -376,7 +411,7 @@ test('availability returns inactive access without configuration masking its den
     assert.deepEqual(data.access, { active: false, reason: 'subscription_required', expiresAt: null });
     assert.deepEqual(data.outputs.x_posts, { available: false, reason: 'subscription_required' });
     assert.deepEqual(Object.keys(data.preferences).sort(), ['languages', 'limits']);
-  }, true, null, {}, Buffer.alloc(0), { generationConfigured: false, implementedFeatures: [] });
+  }, true, null, {}, { generationConfigured: false, implementedFeatures: [] });
 });
 
 test('saved outputs return their short focus label when they have one', async () => {

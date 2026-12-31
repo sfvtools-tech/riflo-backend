@@ -533,11 +533,11 @@ test('the owner reads a ready project thumbnail; others and projects without one
   const gate = new Promise<void>(resolve => { open = resolve; });
   const server = createServer(createHandler({
     verifyToken: async token => ({ uid: token }), loadGrant: async () => grant, now: () => new Date(now), projects: fixture.service,
-    readOutputAsset: async (path, _signal, slotWaitMilliseconds, milliseconds) => {
+    readThumbnail: async (path, _signal, slotWaitMilliseconds, milliseconds) => {
       reads.push(path);
       assert.equal(slotWaitMilliseconds, 2000);
       assert.equal(milliseconds, 10_000);
-      // Each read stays open until the gate, so four at once pass the download limit of 2 and a fifth hits the thumbnail cap of 4.
+      // Each read stays open until the gate, so four at once pass and a fifth hits the thumbnail cap of 4.
       return { body: new ReadableStream({ start: controller => controller.enqueue(new TextEncoder().encode('jpeg-')), pull: async controller => { await gate; controller.enqueue(new TextEncoder().encode('bytes')); controller.close(); } }), contentType: 'image/jpeg' };
     },
   }));

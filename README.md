@@ -30,6 +30,18 @@ The worker logs actual job claims, saved results, discarded results and failed a
 
 Set `FIREBASE_PROJECT_ID` and `FIREBASE_STORAGE_BUCKET`. Real projects require Application Default Credentials supplied outside this repository. Never commit credentials. Emulator host settings are rejected unless `NODE_ENV` is explicitly `development` or `test`. Serve the frontend through the same origin or a same-origin proxy; no CORS flow is enabled.
 
+Production signed asset downloads require three Cloud Storage / IAM prerequisites on the target project: enable the IAM Credentials API, grant `roles/iam.serviceAccountTokenCreator` to the API VM's service account on itself so V4 signing works with metadata credentials, and add a bucket CORS rule allowing `GET` from the app origin. When the Storage emulator is configured locally, `/assets/{assetId}/download` instead returns the relative `/assets/{assetId}/file` path streamed with the Bearer token (that route returns 404 in production).
+
+```sh
+gcloud services enable iamcredentials.googleapis.com --project=PROJECT_ID
+gcloud iam service-accounts add-iam-policy-binding SERVICE_ACCOUNT_EMAIL \
+  --project=PROJECT_ID \
+  --member="serviceAccount:SERVICE_ACCOUNT_EMAIL" \
+  --role="roles/iam.serviceAccountTokenCreator"
+printf '[{"origin":["https://app.example.com"],"method":["GET"],"responseHeader":["Content-Type"],"maxAgeSeconds":3600}]\n' > /tmp/storage-cors.json
+gcloud storage buckets update gs://BUCKET_NAME --cors-file=/tmp/storage-cors.json
+```
+
 Checks: `npm run typecheck`, `npm run build`, and `npm test`. Tests involving Firebase skip unless emulators are available. Native video-render tests also require `FFMPEG_PATH` and `FFPROBE_PATH` in the test environment; the test runner does not load `.env` automatically. Run the full suite with:
 
 ```
@@ -173,7 +185,7 @@ JSON request bodies are limited to 4096 bytes. JSON responses use `{data: ...}` 
 | `GET /v1/projects/{id}/outputs` | Available generated outputs. |
 | `GET /v1/projects/{id}/outputs/{outputId}` | One owned output. |
 | `GET /v1/projects/{id}/outputs/{outputId}/download` | Private plain-text attachment. |
-| `GET /v1/projects/{id}/outputs/{outputId}/assets/{assetId}/download` | Private owner-checked PNG or MP4 attachment. |
+| `GET /v1/projects/{id}/outputs/{outputId}/assets/{assetId}/download` | Owner-checked V4 signed Cloud Storage URL (up to 5 minutes, capped at output expiry) or local emulator `/file` path (`{data: {url, expiresAt}}`) for PNG or MP4 assets. |
 
 Request keys contain 8–128 letters, numbers, underscores or hyphens. Repeating a key with the same selection returns its existing request; changing the selection returns a conflict. Intake replay does not depend on Google being available again. A superseded accepted import returns safe JSON 409 with its original accepted identity; read the current project separately. See the implementation inventory for the exact envelope and legacy recovery behavior.
 
@@ -203,7 +215,7 @@ Output list and single-output JSON contain `id`, `feature`, `text`, ISO `created
 
 A carousel is opt-in with `{ "outputs": { "carousels": 1 } }`. Claude supplies only five to ten bounded title/body pairs, choosing the count from the source. A fixed local Sharp template renders one 1080×1080 PNG per slide; the model cannot supply markup, layout, assets, fonts or URLs. Slide titles allow 80 characters/12 words and bodies allow 240 characters/45 words. These are product bounds, not a claim of compatibility with every social platform.
 
-Carousel outputs retain the validated copy in `data` and safe image metadata in `assets`, including relative owner-checked download paths. Cloud storage paths and public URLs are never returned. The carousel consumes its accepted allowance (two credits for a shared-credit grant, one legacy carousel unit) only when all five images have been created and the output record is saved. A failed render removes its own partial images, preserves measured Claude usage, and leaves no delivered carousel. Failed/stale attempts and expired/deleted outputs queue private image deletion; the worker retries unfinished cleanup. Delivered images follow their output’s trial/paid retention deadline independently of source expiry. No ZIP/PDF export or additional image provider is included.
+Carousel outputs retain the validated copy in `data` and safe image metadata in `assets`, including relative owner-checked download paths. Cloud storage paths and permanent public URLs are never returned; the download route returns a short-lived signed URL. The carousel consumes its accepted allowance (two credits for a shared-credit grant, one legacy carousel unit) only when all five images have been created and the output record is saved. A failed render removes its own partial images, preserves measured Claude usage, and leaves no delivered carousel. Failed/stale attempts and expired/deleted outputs queue private image deletion; the worker retries unfinished cleanup. Delivered images follow their output's trial/paid retention deadline independently of source expiry. No ZIP/PDF export or additional image provider is included.
 
 A short video is opt-in with `{ "outputs": { "short_videos": 1 } }`. Claude prefers one continuous excerpt and may select up to three chronological, non-overlapping excerpts when that produces a clearer standalone idea. The combined selected duration is 10–60 seconds, using exact saved word timestamps within the actual source duration. The opening must be truthful source speech, and the ending must preserve the explanation, qualifications and payoff. An unsuitable source fails that slot without inventing a clip. FFmpeg exports the original video and audio as a 1080×1920, 30 fps H.264/AAC MP4, fitting the full picture with padding. There is no generated video, face cropping, caption editor or publishing step. These are product export settings, not a claim that every platform accepts every upload.
 

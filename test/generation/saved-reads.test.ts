@@ -19,6 +19,8 @@ test('saved generation reads and private downloads survive absent AI configurati
 }, async () => {
   const dependencies = createFirebaseDependencies(firebaseProject.id, undefined, firebaseProject.bucket);
   assert.ok(dependencies.generation, 'saved readers must not depend on provider keys');
+  assert.ok(dependencies.readOutputAsset, 'storage emulator must wire local /file asset streaming');
+  assert.equal(dependencies.signOutputAsset, undefined, 'storage emulator must not wire GCS signing');
   const app = getApp('riflo-backend');
   const db = getFirestore(app);
   const bucket = getStorage(app).bucket(firebaseProject.bucket);
@@ -28,7 +30,11 @@ test('saved generation reads and private downloads survive absent AI configurati
   const now = Date.now();
   const blobs = [{id:'slide',feature:'carousels',type:'image/png',extension:'png'}, {id:'clip',feature:'short_videos',type:'video/mp4',extension:'mp4'}];
   const paths: string[] = [];
-  const server = createServer(createHandler({...dependencies, verifyToken: async token => ({uid:token}), loadGrant: async () => null}));
+  const server = createServer(createHandler({
+    ...dependencies,
+    verifyToken: async token => ({uid:token}),
+    loadGrant: async () => null,
+  }));
   try {
     await db.collection('subscriptionGrants').doc(uid).set({ ...startTrial(null, `trial-${uid}`, now - 29 * 86_400_000), retention: { version: 1, paidTenureId: null } });
     await project.set({uid,id:projectId,status:'source_expired'});
@@ -50,7 +56,20 @@ test('saved generation reads and private downloads survive absent AI configurati
       assert.equal(response.headers.get('cache-control'),'no-store');
       const body=await response.text();
       assert.ok(!body.includes(`accounts/${uid}`),'private storage paths must remain internal');
-      if(suffix.endsWith('/download'))assert.ok(body.includes(suffix.includes('/assets/')?`fixture-${suffix.includes('/clip/')?'clip':'slide'}`:'Saved content'));
+      if(suffix.endsWith('/download')) {
+        if (suffix.includes('/assets/')) {
+          const id = suffix.includes('/clip/') ? 'clip' : 'slide';
+          const { url } = JSON.parse(body).data as { url: string };
+          assert.equal(url, `${base}/outputs/${id}/assets/${id}/file`);
+          const fileResponse = await request(url);
+          assert.equal(fileResponse.status, 200, url);
+          assert.equal(fileResponse.headers.get('cache-control'), 'no-store');
+          assert.equal(await fileResponse.text(), `fixture-${id}`);
+          assert.equal((await request(url, 'other-owner')).status, 404, url);
+        } else {
+          assert.ok(body.includes('Saved content'));
+        }
+      }
       const other=await request(base+suffix,'other-owner');
       assert.equal(other.status,404,suffix);
     }
@@ -68,5 +87,20 @@ test('saved generation reads and private downloads survive absent AI configurati
     await db.collection('subscriptionGrants').doc(uid).delete();
     await db.terminate();
     await deleteApp(app);
+  }
+});
+
+test('createFirebaseDependencies wires GCS signing without local /file streaming when storage is not emulated', () => {
+  const prevFirebase = process.env.FIREBASE_STORAGE_EMULATOR_HOST;
+  const prevStorage = process.env.STORAGE_EMULATOR_HOST;
+  delete process.env.FIREBASE_STORAGE_EMULATOR_HOST;
+  delete process.env.STORAGE_EMULATOR_HOST;
+  try {
+    const deps = createFirebaseDependencies(firebaseProject.id, undefined, firebaseProject.bucket);
+    assert.ok(deps.signOutputAsset);
+    assert.equal(deps.readOutputAsset, undefined);
+  } finally {
+    if (prevFirebase !== undefined) process.env.FIREBASE_STORAGE_EMULATOR_HOST = prevFirebase;
+    if (prevStorage !== undefined) process.env.STORAGE_EMULATOR_HOST = prevStorage;
   }
 });

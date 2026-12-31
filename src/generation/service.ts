@@ -154,7 +154,7 @@ export type GenerationStore = {
   saveOutput: (claim: GenerationClaim, result: AttemptResult<GenerationValue>, now: number) => Promise<boolean>;
   fail: (claim: GenerationClaim, error: { code: string; retryable: boolean; usage: GenerationUsage; provider: string; model: string | null; rates: RateSnapshot | null; promptVersion?: string | null; validation?: ValidationIssue }, now: number) => Promise<boolean>;
   cleanup: (now: number, signal?: AbortSignal) => Promise<void>;
-  asset: (uid: string, projectId: string, outputId: string, assetId: string, now: number) => Promise<OutputAsset | null>;
+  asset: (uid: string, projectId: string, outputId: string, assetId: string, now: number) => Promise<(OutputAsset & { expiresAt: number }) | null>;
 };
 export class GenerationError extends HttpError {
   model?: string;
