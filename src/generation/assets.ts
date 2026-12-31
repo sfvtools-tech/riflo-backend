@@ -5,9 +5,15 @@ import { finished } from 'node:stream/promises';
 import type { App } from 'firebase-admin/app';
 import { boundedStorageBucket, deleteStorageObject, uploadStorageObject } from '../storage/delete.js';
 import type { CarouselStorage } from './carousel.js';
+import { carouselLimits, shortVideoLimits } from './config.js';
 
-// Only project thumbnails (.jpg) stream through the API; output assets use signed URLs.
+// Output .jpg files are only project thumbnails; .png/.mp4 stream only via the local emulator /file route.
 export const thumbnailMaxBytes = 256 * 1024;
+const outputAssetFormats = new Map<string, { contentType: 'video/mp4' | 'image/png' | 'image/jpeg'; maxBytes: number }>([
+  ['.jpg', { contentType: 'image/jpeg', maxBytes: thumbnailMaxBytes }],
+  ['.mp4', { contentType: 'video/mp4', maxBytes: shortVideoLimits.maxBytes }],
+  ['.png', { contentType: 'image/png', maxBytes: carouselLimits.maxImageBytes }],
+]);
 
 export function createOutputStorage(app: App, bucketName: string): CarouselStorage & VideoStorage & {
   read: (path: string, signal?: AbortSignal, slotWaitMilliseconds?: number, milliseconds?: number) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }>;
@@ -34,11 +40,12 @@ export function createOutputStorage(app: App, bucketName: string): CarouselStora
       return url;
     },
     async read(path, signal, slotWaitMilliseconds = 0, milliseconds) {
-      if (extname(path) !== '.jpg') throw new Error('Unsupported output asset type.');
+      const format = outputAssetFormats.get(extname(path));
+      if (!format) throw new Error('Unsupported output asset type.');
       const deadline = Date.now() + slotWaitMilliseconds;
       let source: ReturnType<typeof readStorageFile>;
       while (true) {
-        try { source = readStorageFile(bucket, path, { maxBytes: thumbnailMaxBytes, milliseconds, signal }); break; }
+        try { source = readStorageFile(bucket, path, { maxBytes: format.maxBytes, milliseconds, signal }); break; }
         catch (error) {
           // Several waiters can wake for one freed slot; the ones that lose the race wait again until the deadline.
           if ((error as { code?: unknown }).code !== 'storage_read_busy' || Date.now() >= deadline) throw error;
@@ -54,7 +61,7 @@ export function createOutputStorage(app: App, bucketName: string): CarouselStora
         },
         async cancel() { source.destroy(); await finished(source).catch(() => undefined); },
       });
-      return { body, contentType: 'image/jpeg' };
+      return { body, contentType: format.contentType };
     },
   };
 }

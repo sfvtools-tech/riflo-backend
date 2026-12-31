@@ -67,6 +67,7 @@ function namedApp(projectId: string, name = 'riflo-worker') {
 
 export function createFirebaseDependencies(projectId: string, driveConfig?: DriveConfig, storageBucket?: string, generationConfig?: GenerationConfig, youtubeConfig?: YouTubeConfig, trialEnabled = false, trialAbuseKey?: Buffer, now: () => number = Date.now): Dependencies {
   const generationConfigured = Boolean(generationConfig && storageBucket);
+  const storageEmulated = Boolean(process.env.FIREBASE_STORAGE_EMULATOR_HOST?.trim() || process.env.STORAGE_EMULATOR_HOST?.trim());
   const requireStorageBucket = () => {
     if (!storageBucket) throw new SourceError(503, 'intake_not_configured', 'Video storage is awaiting setup.');
   };
@@ -165,7 +166,9 @@ export function createFirebaseDependencies(projectId: string, driveConfig?: Driv
     get generation() { return firebase().generation; },
     ...(storageBucket ? {
       readThumbnail: (...args) => firebase().outputStorage!.read(...args),
-      signOutputAsset: (...args) => firebase().outputStorage!.signDownload(...args),
+      ...(storageEmulated
+        ? { readOutputAsset: (...args) => firebase().outputStorage!.read(...args) }
+        : { signOutputAsset: (...args) => firebase().outputStorage!.signDownload(...args) }),
     } : {}),
     get projects() { return firebase().projects; },
     ...(driveConfig ? {

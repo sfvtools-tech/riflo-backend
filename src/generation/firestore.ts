@@ -483,7 +483,8 @@ export function createGenerationStore(
     },
     async asset(uid, projectId, outputId, assetId, now) {
       const output = await this.output(uid, projectId, outputId, now);
-      return output?.assets?.find(asset => asset.id === assetId) ?? null;
+      const asset = output?.assets?.find(asset => asset.id === assetId);
+      return asset && output ? { ...asset, expiresAt: output.expiresAt } : null;
     },
     async transcript(uid, projectId, now = Date.now()) {
       const [saved, project, access] = await Promise.all([transcriptRef(uid, projectId).get(), projectRef(uid, projectId).get(), grantRef(uid).get()]);

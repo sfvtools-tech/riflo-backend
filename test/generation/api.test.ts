@@ -34,7 +34,11 @@ async function withApi(run: (request: (path: string, options?: { token?: string;
     batch: async (uid, id) => owns(uid, id) ? batch : null,
     outputs: async (uid, id) => owns(uid, id) ? [output] : [],
     output: async (uid, id, outputId) => owns(uid, id) && outputId === output.id ? output : null,
-    asset: async (uid, id, outputId, assetId) => owns(uid, id) && outputId === output.id ? output.assets?.find((asset) => asset.id === assetId) ?? null : null,
+    asset: async (uid, id, outputId, assetId) => {
+      if (!owns(uid, id) || outputId !== output.id) return null;
+      const found = output.assets?.find((asset) => asset.id === assetId);
+      return found ? { ...found, expiresAt: output.expiresAt } : null;
+    },
     claim: unused, renew: unused, markProviderInvoked: unused, transcript: unused, saveTranscript: unused, saveOutput: unused, fail: unused, cleanup: unused,
   };
   let grantReads = 0;
@@ -335,6 +339,26 @@ test('carousel images and MP4 clips return short-lived signed download URLs only
       assert.equal(JSON.parse(download.text).data.url, `https://signed.example.test/1?filename=${encodeURIComponent(filename)}`);
     }, true, null, output);
   }
+  // Signed URL expiry is capped at the output's own expiresAt (floored to whole seconds).
+  const cappedOutput: Partial<GeneratedOutput> = {
+    feature: 'short_videos',
+    expiresAt: now + 90_789,
+    assets: [{ id: 'clip', storagePath: 'accounts/alice/private-clip.mp4', contentType: 'video/mp4', bytes: 2400, width: 1080, height: 1920, durationSeconds: 10 }],
+  };
+  await withApi(async (request, signedCalls) => {
+    const download = await request('/v1/projects/project-id/outputs/output-id/assets/clip/download', { token: 'alice' });
+    assert.equal(download.status, 200);
+    const expected = now + 90_000;
+    assert.equal(JSON.parse(download.text).data.expiresAt, new Date(expected).toISOString());
+    assert.equal(signedCalls[0]!.expiresAt, expected);
+  }, true, grant, cappedOutput);
+  // Fewer than 1 second remaining before output expiry returns 404 without calling the signer.
+  await withApi(async (request, signedCalls) => {
+    const download = await request('/v1/projects/project-id/outputs/output-id/assets/clip/download', { token: 'alice' });
+    assert.equal(download.status, 404);
+    assert.equal(JSON.parse(download.text).error.code, 'asset_not_found');
+    assert.equal(signedCalls.length, 0);
+  }, true, grant, { ...cappedOutput, expiresAt: now + 500 });
 });
 
  test('generation availability is private and returns resource-specific decisions before any paid request', async () => {

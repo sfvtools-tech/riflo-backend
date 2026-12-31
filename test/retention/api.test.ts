@@ -94,6 +94,10 @@ test('actual paid output producers expose finite private HTTP contracts through 
       for (const path of ['/outputs', `/outputs/${textId}`, `/outputs/${textId}/download`, suffix]) assert.equal((await request(path, 'other-owner')).status, 404);
       assert.equal(assetReads, reads, 'Another UID must never reach the private asset reader.');
     }
+    clock = expiry - 90_000;
+    const capped = await request(`/outputs/${mediaId}/assets/slide-1/download`);
+    assert.equal(capped.status, 200);
+    assert.equal((await capped.json()).data.expiresAt, new Date(Math.floor(expiry / 1000) * 1000).toISOString());
     clock = expiry;
     assert.deepEqual((await (await request('/outputs')).json()).data, []);
     const reads = assetReads;

@@ -145,7 +145,6 @@ test('cancelled thumbnail delivery leaves a live concurrent sibling read intact'
   try {
     const storage = createOutputStorage(f.app, f.bucket.name);
     await assert.rejects(storage.read('unsupported.txt'), /Unsupported output asset type/);
-    await assert.rejects(storage.read('clip.mp4'), /Unsupported output asset type/);
     const aborted = new AbortController(); aborted.abort();
     await assert.rejects(storage.read('aborted.jpg', aborted.signal), { name: 'AbortError' });
     const cancelled = await storage.read('held.jpg'); const first = Readable.fromWeb(cancelled.body as never); first.resume(); await waiting;
