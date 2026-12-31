@@ -220,6 +220,14 @@ test('length correction retains both measured usages and provider failures are n
   assert.equal(calls, 1);
   const unavailable = createGenerationProviders({ config, audio: async () => { throw Error('must not prepare audio'); }, request: async () => { throw new TypeError('fetch failed'); } });
   await assert.rejects(unavailable.generate(transcript, slot, { x_posts: 1, linkedin_posts: 0 }, signal(), markRequest, { deadline: Date.now() + 180_000 }), { code: 'text_generation_failed', retryable: true });
+  // An empty balance (400 with this message) or a refused key is the account's problem: its own code, no retry, no provider text in the message.
+  for (const [status, type, message] of [[400, 'invalid_request_error', 'Your credit balance is too low to access the Anthropic API.'], [401, 'authentication_error', 'invalid x-api-key']] as const) {
+    const refused = createGenerationProviders({ config, audio: async () => { throw Error('must not prepare audio'); }, request: async () => Response.json({ type: 'error', error: { type, message } }, { status }) });
+    await assert.rejects(refused.generate(transcript, slot, { x_posts: 1, linkedin_posts: 0 }, signal(), markRequest, { deadline: Date.now() + 180_000 }), (error: any) =>
+      error.code === 'provider_unavailable' && error.retryable === false && !error.message.includes(message));
+  }
+  const badRequest = createGenerationProviders({ config, audio: async () => { throw Error('must not prepare audio'); }, request: async () => Response.json({ type: 'error', error: { type: 'invalid_request_error', message: 'max_tokens too large' } }, { status: 400 }) });
+  await assert.rejects(badRequest.generate(transcript, slot, { x_posts: 1, linkedin_posts: 0 }, signal(), markRequest, { deadline: Date.now() + 180_000 }), { code: 'text_generation_failed' });
 });
 
 test('unknown token measurements remain unknown rather than appearing free', () => {

@@ -127,6 +127,16 @@ export function textUsage(value: unknown): GenerationUsage {
 /** Only an explicit non-2xx HTTP response is unbilled; no status (transport failure) or an unreadable 2xx may have been processed. */
 export const mayBeBilled = (error: unknown) => !APICallError.isInstance(error) || error.statusCode === undefined || (error.statusCode >= 200 && error.statusCode < 300);
 
+/** Anthropic's error type, and whether the account itself (key, permission or credit) refused the call: no retry or prompt change fixes that. */
+export function anthropicRefusal(error: unknown): { type: string; account: boolean } {
+  if (!APICallError.isInstance(error)) return { type: 'none', account: false };
+  let type = 'unknown', message = '';
+  try { const body = JSON.parse(error.responseBody ?? ''); type = String(body?.error?.type ?? type); message = String(body?.error?.message ?? ''); } catch { /* keep unknown */ }
+  // ponytail: Anthropic reports an empty balance only as a 400 with this message; match on the text until it gets its own type.
+  const account = error.statusCode === 401 || error.statusCode === 403 || (error.statusCode === 400 && /credit balance/i.test(message));
+  return { type: /^[a-z_]{1,60}$/.test(type) ? type : 'unknown', account };
+}
+
 type TextCall = NonNullable<GenerationUsage['textCalls']>[number];
 type Iteration = { type?: string; model?: string | null; input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null };
 // After a server-side fallback, usage covers only the model that answered. Each declined attempt is an earlier usage.iterations entry, billed at its own model's prices, so it is recorded as its own call.
@@ -642,11 +652,13 @@ export function createGenerationProviders({ config, audio, readBrand, request = 
             const truncated = NoObjectGeneratedError.isInstance(error) && error.finishReason === 'length';
             const temporaryTransport = !truncated && (APICallError.isInstance(error) ? error.isRetryable : isTransientTransportError(error, signal));
             record((error as { usage?: unknown }).usage, responseModel ?? selectedModel);
+            const refusal = anthropicRefusal(error);
             const failure = truncated
               ? new GenerationError(502, 'incomplete_generated_output', 'The generated response did not finish normally.', false, usage())
+              : refusal.account ? new GenerationError(503, 'provider_unavailable', 'Generation is unavailable right now.', false, usage())
               : new GenerationError(502, 'text_generation_failed', 'The text request could not be completed.', temporaryTransport || status === 429 || (status !== undefined && status >= 500) || signal.aborted, usage());
             if (responseModel) failure.model = responseModel;
-            workerEvent('provider.anthropic_failed', { slotId: slot.id, status: status ?? 0, code: failure.code }, 'warn');
+            workerEvent('provider.anthropic_failed', { slotId: slot.id, status: status ?? 0, code: failure.code, errorType: refusal.type }, 'warn');
             throw failure;
           }
           resuming = false;
