@@ -117,15 +117,15 @@ test('controls acceptance rejects out-of-source windows without reservation and 
     assert.equal((await account.collection('projects').doc(id).collection('generationRequests').get()).size, 0);
     const first = await store.start(uid, id, 'controls-snapshot-key', selection, now + 2, undefined, undefined, context);
     await settings.replace(uid, { x_posts: { length: 'standard' } });
-    assert.deepEqual((await store.lookup!(uid, id, 'controls-snapshot-key', selection, undefined, undefined, request))!.controls, snapshot);
+    assert.deepEqual((await store.lookup!(uid, id, 'controls-snapshot-key', selection, undefined, undefined, request, now + 2))!.controls, snapshot);
     const changed = resolveGenerationControls(request, selection, await readGenerationDefaults(uid, settings.get));
     assert.equal(changed.formats.x_posts!.length, 'standard');
     assert.deepEqual((await store.start(uid, id, 'controls-snapshot-key', selection, now + 3, undefined, undefined, { request, snapshot: changed })).controls, snapshot);
-    await assert.rejects(store.lookup!(uid, id, 'controls-snapshot-key', selection, undefined, undefined, { ...request, focus: 'Other' }), { code: 'idempotency_conflict' });
+    await assert.rejects(store.lookup!(uid, id, 'controls-snapshot-key', selection, undefined, undefined, { ...request, focus: 'Other' }, now + 3), { code: 'idempotency_conflict' });
     const claim = (await store.claim('controls-worker', now + 4, 1000))!;
     await store.fail(claim, { code: 'fixture_failure', retryable: false, usage: unknownUsage(), provider: 'fixture', model: 'fixture', rates: null }, now + 5);
     await store.start(uid, id, 'controls-second-key', selection, now + 6, undefined, undefined, { request, snapshot: changed });
-    const replay = await store.lookup!(uid, id, 'controls-snapshot-key', selection, undefined, undefined, request);
+    const replay = await store.lookup!(uid, id, 'controls-snapshot-key', selection, undefined, undefined, request, now + 6);
     assert.equal(replay!.id, first.id);
     assert.deepEqual(replay!.controls, snapshot);
     const generations = account.collection('projects').doc(id).collection('generation');
@@ -206,7 +206,7 @@ test('saved brand is frozen on acceptance and idempotent replays compare explici
     voice = 'Changed';
     assert.deepEqual(await service.start(uid, id, request, 'brand-snapshot-key'), accepted);
     assert.equal(reads, 1);
-    const saved = await store.batch(uid, id);
+    const saved = await store.batch(uid, id, now + 2);
     assert.deepEqual(saved!.brand, { status: 'applied', writingStatus: 'applied', visualStatus: 'none', profile: { audience: 'Teachers', voice: 'Warm' } });
     await assert.rejects(service.start(uid, id, { ...request, brand: { mode: 'none' } }, 'brand-snapshot-key'), { code: 'idempotency_conflict' });
     const document = (await db.collection('accounts').doc(uid).collection('projects').doc(id).collection('generation').doc('batch').get()).data()!;
@@ -495,7 +495,7 @@ test('expired leases cannot save a transcript after another worker takes over', 
     assert.notEqual(takeover.claimId, first.claimId);
     assert.equal(await store.saveTranscript(first, result(transcript, 'deepgram'), now + 1005), false);
     assert.equal(await store.saveTranscript(takeover, result(transcript, 'deepgram'), now + 1005), true);
-    assert.deepEqual(await store.transcript(uid, id), transcript);
+    assert.deepEqual(await store.transcript(uid, id, now + 1005), transcript);
   });
 });
 
