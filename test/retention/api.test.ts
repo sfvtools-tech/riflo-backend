@@ -37,7 +37,7 @@ test('actual paid output producers expose finite private HTTP contracts through 
     loadGrant: async owner => (await db.collection('subscriptionGrants').doc(owner).get()).data(),
     generation: createGenerationService({ store, now: () => clock }),
     now: () => new Date(clock),
-    readOutputAsset: async path => { assetReads++; assert.ok(assets.has(path)); return { body: new Response(assets.get(path)).body!, contentType: 'image/png' }; },
+    signOutputAsset: async (path, filename, contentType) => { assetReads++; assert.ok(assets.has(path)); assert.equal(contentType, 'image/png'); return `https://signed.example.test/${assetReads}?filename=${filename}`; },
   }));
   try {
     await lifecycle.transition(uid, randomUUID(), { type: 'activate_paid', expectedRevision: 0, plan: 'lower', periodId: randomUUID(), startsAt: new Date(clock).toISOString(), expiresAt: new Date(paidEnd).toISOString() });
@@ -82,7 +82,14 @@ test('actual paid output producers expose finite private HTTP contracts through 
       assert.equal((await (await request(`/outputs/${textId}`)).json()).data.retentionMode, active ? 'while_paid' : 'fixed');
       assert.equal(await (await request(`/outputs/${textId}/download`)).text(), 'A source supported public response.');
       const suffix = `/outputs/${mediaId}/assets/slide-1/download`;
-      assert.equal(await (await request(suffix)).text(), 'private-image');
+      const assetResponse = await request(suffix);
+      assert.equal(assetResponse.status, 200);
+      assert.equal(assetResponse.headers.get('cache-control'), 'no-store');
+      const assetRaw = await assetResponse.text();
+      assert.doesNotMatch(assetRaw, /accounts\/|storagePath/);
+      const assetDownload = JSON.parse(assetRaw).data;
+      assert.equal(assetDownload.url, `https://signed.example.test/${assetReads}?filename=slide-1.png`);
+      assert.equal(assetDownload.expiresAt, new Date(Math.floor((clock + 5 * 60 * 1000) / 1000) * 1000).toISOString());
       const reads = assetReads;
       for (const path of ['/outputs', `/outputs/${textId}`, `/outputs/${textId}/download`, suffix]) assert.equal((await request(path, 'other-owner')).status, 404);
       assert.equal(assetReads, reads, 'Another UID must never reach the private asset reader.');

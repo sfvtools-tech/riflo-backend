@@ -164,7 +164,8 @@ export function createFirebaseDependencies(projectId: string, driveConfig?: Driv
     generationConfigured,
     get generation() { return firebase().generation; },
     ...(storageBucket ? {
-      readOutputAsset: (path: string, signal?: AbortSignal, slotWaitMilliseconds?: number, milliseconds?: number) => firebase().outputStorage!.read(path, signal, slotWaitMilliseconds, milliseconds),
+      readThumbnail: (...args) => firebase().outputStorage!.read(...args),
+      signOutputAsset: (...args) => firebase().outputStorage!.signDownload(...args),
     } : {}),
     get projects() { return firebase().projects; },
     ...(driveConfig ? {

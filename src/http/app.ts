@@ -1,5 +1,4 @@
 import { createCapacity } from "../capacity.js";
-import { maxConcurrentStorageReads } from '../storage/read.js';
 import { streamDefaults } from '../config.js';
 import { builtinControls, controlsBodyLimit, controlChoices, type GenerationDefaultsService } from '../generation/controls.js';
 import type { IncomingMessage, RequestListener, ServerResponse } from 'node:http';
@@ -39,7 +38,8 @@ export type Dependencies = {
   projects?: ProjectService;
   generation?: GenerationService;
   generationConfigured?: boolean;
-  readOutputAsset?: (path: string, signal?: AbortSignal, slotWaitMilliseconds?: number, milliseconds?: number) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }>;
+  readThumbnail?: (path: string, signal?: AbortSignal, slotWaitMilliseconds?: number, milliseconds?: number) => Promise<{ body: ReadableStream<Uint8Array>; contentType: string }>;
+  signOutputAsset?: (path: string, filename: string, contentType: 'image/png' | 'video/mp4', expiresAt: number) => Promise<string>;
   implementedFeatures?: readonly FeatureId[];
   sourceAvailability?: SourceAccess['availability'];
   sourceValidation?: SourceAccess['validate'];
@@ -84,11 +84,11 @@ const methods: Record<string, string[]> = {
   '/v1/projects': ['GET', 'POST'],
   '/v1/usage': ['GET'],
 };
-// A library page asks for many posters at once, so a thumbnail briefly waits for a busy storage read slot; downloads fail fast.
+// A library page asks for many posters at once, so a thumbnail briefly waits for a busy storage read slot.
 const thumbnailSlotWaitMilliseconds = 2000;
-// A poster is at most 256 KB, so a slow read gives its storage slot back well before the 180 s download limit.
+// A poster is at most 256 KB, so a slow read gives its storage slot back well before the default 180 s read limit.
 const thumbnailReadMilliseconds = 10_000;
-const assetExtensions: Record<string, string> = { 'video/mp4': 'mp4', 'image/png': 'png', 'image/jpeg': 'jpg' };
+const assetDownloadUrlTtlMilliseconds = 5 * 60 * 1000;
 const idempotencyKey = (request: IncomingMessage) => typeof request.headers['idempotency-key'] === 'string' ? request.headers['idempotency-key'] : '';
 const observationBusy = (status: number) => new HttpError(status, 'observation_busy', 'Progress observation is busy. Try again shortly.', { retryAfterSeconds: 5 });
 
@@ -167,7 +167,6 @@ async function assertEmptyBody(request: IncomingMessage, message = 'This endpoin
 
 export function createHandler(dependencies: Dependencies): RequestListener {
   const acquireStream = createCapacity(dependencies.streamMaxActive ?? streamDefaults.streamMaxActive, dependencies.streamMaxPerAccount ?? streamDefaults.streamMaxPerAccount);
-  const acquireAssetDownload = createCapacity(maxConcurrentStorageReads, 2);
   // Thumbnails wait for a storage slot instead of failing at the server-wide total, so only the per-account cap applies here.
   const acquireThumbnail = createCapacity(Number.MAX_SAFE_INTEGER, 4);
   const nowMs = () => {
@@ -355,14 +354,22 @@ export function createHandler(dependencies: Dependencies): RequestListener {
         return send(response, 200, { data: result });
       }
 
-      if (assetMatch || thumbnailMatch) {
-        if (!dependencies.readOutputAsset || (assetMatch ? !dependencies.generation : !dependencies.projects)) return fail(503, assetMatch ? 'generation_not_configured' : 'intake_not_configured', 'Output storage is not configured.');
-        // Thumbnails are small and many per library page, so they get their own larger per-account cap; both share the storage read limit.
-        const release = (thumbnailMatch ? acquireThumbnail : acquireAssetDownload)(identity.uid);
+      if (assetMatch) {
+        if (!dependencies.signOutputAsset || !dependencies.generation) return fail(503, 'generation_not_configured', 'Output storage is not configured.');
+        const asset = await dependencies.generation.asset(identity.uid, assetMatch[1]!, assetMatch[2]!, assetMatch[3]!);
+        const extension = asset.contentType === 'video/mp4' ? 'mp4' : asset.contentType === 'image/png' ? 'png' : undefined;
+        if (!extension) throw new TypeError('Unsupported output asset type.');
+        // GCS V4 signing floors expiry to whole seconds, so align the JSON timestamp with the signature.
+        const expiresAt = Math.floor((nowMs() + assetDownloadUrlTtlMilliseconds) / 1000) * 1000;
+        const url = await dependencies.signOutputAsset(asset.storagePath, `${asset.id}.${extension}`, asset.contentType, expiresAt);
+        return send(response, 200, { data: { url, expiresAt: new Date(expiresAt).toISOString() } });
+      }
+
+      if (thumbnailMatch) {
+        if (!dependencies.readThumbnail || !dependencies.projects) return fail(503, 'intake_not_configured', 'Output storage is not configured.');
+        const release = acquireThumbnail(identity.uid);
         if (typeof release === 'number') {
-          throw release === 429
-            ? new HttpError(429, 'asset_download_busy', 'Too many downloads are already in progress. Please wait a moment and try again.', { retryAfterSeconds: 5 })
-            : new HttpError(503, 'asset_download_busy', 'Downloads are temporarily busy. Please try again shortly.', { retryAfterSeconds: 5 });
+          throw new HttpError(429, 'asset_download_busy', 'Too many downloads are already in progress. Please wait a moment and try again.', { retryAfterSeconds: 5 });
         }
         let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
         let cancelPromise: Promise<void> | undefined;
@@ -372,25 +379,19 @@ export function createHandler(dependencies: Dependencies): RequestListener {
           if (!request.aborted && !response.destroyed) fail(503, 'service_unavailable', 'The service is temporarily unavailable.');
         };
         try {
-          const asset = assetMatch
-            ? await dependencies.generation!.asset(identity.uid, assetMatch[1]!, assetMatch[2]!, assetMatch[3]!)
-            : await dependencies.projects!.thumbnail(identity.uid, thumbnailMatch![1]!);
-          const extension = Object.hasOwn(assetExtensions, asset.contentType) ? assetExtensions[asset.contentType] : undefined;
-          if (!extension) throw new Error('Unsupported output asset type.');
+          const asset = await dependencies.projects.thumbnail(identity.uid, thumbnailMatch[1]!);
           let first: ReadableStreamReadResult<Uint8Array>;
           const onAbort = () => { void cancelReader(); };
           validationSignal.addEventListener('abort', onAbort, { once: true });
           try {
-            const file = await (thumbnailMatch
-              ? dependencies.readOutputAsset(asset.storagePath, validationSignal, thumbnailSlotWaitMilliseconds, thumbnailReadMilliseconds)
-              : dependencies.readOutputAsset(asset.storagePath, validationSignal));
+            const file = await dependencies.readThumbnail(asset.storagePath, validationSignal, thumbnailSlotWaitMilliseconds, thumbnailReadMilliseconds);
             reader = file.body.getReader();
             if (validationSignal.aborted) { await abortBeforeHeaders(); return; }
             first = await reader.read();
           } catch (error) {
             if (validationSignal.aborted) { await abortBeforeHeaders(); return; }
             const code = (error as { code?: unknown } | null)?.code;
-            if (code === 404 || code === '404') throw assetMatch ? new HttpError(404, 'asset_not_found', 'Output asset not found.') : new HttpError(404, 'thumbnail_not_found', 'This project has no thumbnail.');
+            if (code === 404 || code === '404') throw new HttpError(404, 'thumbnail_not_found', 'This project has no thumbnail.');
             if (code === 'storage_read_busy' || code === 'storage_read_timeout') {
               throw new HttpError(503, 'service_unavailable', 'The service is temporarily unavailable.', { retryAfterSeconds: 5 });
             }
@@ -399,10 +400,8 @@ export function createHandler(dependencies: Dependencies): RequestListener {
             validationSignal.removeEventListener('abort', onAbort);
           }
           if (validationSignal.aborted) { await abortBeforeHeaders(); return; }
-          response.writeHead(200, { ...baseSecurityHeaders, 'Content-Type': asset.contentType, ...(assetMatch
-            ? { 'Content-Disposition': `attachment; filename="${asset.id}.${extension}"` }
-            // Each import attempt writes its poster to a new storage path, so the browser may keep it.
-            : { 'Content-Disposition': 'inline', 'Cache-Control': 'private, max-age=2592000, immutable' }) });
+          // Each import attempt writes its poster to a new storage path, so the browser may keep it.
+          response.writeHead(200, { ...baseSecurityHeaders, 'Content-Type': asset.contentType, 'Content-Disposition': 'inline', 'Cache-Control': 'private, max-age=2592000, immutable' });
           if (first.done) {
             reader.releaseLock();
             reader = undefined;

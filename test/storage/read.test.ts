@@ -133,7 +133,7 @@ test('pre-aborted reads create no worker and deadline/abort destroy held reads',
   } finally { await f.close(); }
 });
 
-test('cancelled output delivery leaves a live concurrent sibling read intact', { timeout: 6000 }, async context => {
+test('cancelled thumbnail delivery leaves a live concurrent sibling read intact', { timeout: 6000 }, async context => {
   let held!: ServerResponse, siblingResponse!: ServerResponse, started!: () => void, siblingStarted!: () => void;
   const waiting = new Promise<void>(resolve => { started = resolve; });
   const siblingWaiting = new Promise<void>(resolve => { siblingStarted = resolve; });
@@ -145,10 +145,11 @@ test('cancelled output delivery leaves a live concurrent sibling read intact', {
   try {
     const storage = createOutputStorage(f.app, f.bucket.name);
     await assert.rejects(storage.read('unsupported.txt'), /Unsupported output asset type/);
+    await assert.rejects(storage.read('clip.mp4'), /Unsupported output asset type/);
     const aborted = new AbortController(); aborted.abort();
-    await assert.rejects(storage.read('aborted.mp4', aborted.signal), { name: 'AbortError' });
-    const cancelled = await storage.read('held.mp4'); const first = Readable.fromWeb(cancelled.body as never); first.resume(); await waiting;
-    const sibling = await storage.read('sibling.mp4'); const siblingResult = new Response(sibling.body).text(); void siblingResult.catch(() => undefined); await siblingWaiting;
+    await assert.rejects(storage.read('aborted.jpg', aborted.signal), { name: 'AbortError' });
+    const cancelled = await storage.read('held.jpg'); const first = Readable.fromWeb(cancelled.body as never); first.resume(); await waiting;
+    const sibling = await storage.read('sibling.jpg'); const siblingResult = new Response(sibling.body).text(); void siblingResult.catch(() => undefined); await siblingWaiting;
     assert.equal(f.active(), 2, 'both SDK reads must be live together');
     const done = once(first, 'close'); first.destroy(); await done;
     assert.equal(f.active(), 1, 'only the cancelled read worker ended');
@@ -169,18 +170,20 @@ test('default read-worker bootstrap reads real SDK source and output objects fro
   const app = initializeApp({ projectId: firebaseProject.id, credential: applicationDefault() }, `default-read-${crypto.randomUUID()}`);
   const bucket = boundedStorageBucket(app, firebaseProject.bucket);
   const path = `accounts/read-${crypto.randomUUID()}/projects/project/source/attempt-1.mp4`;
+  const posterPath = `accounts/read-${crypto.randomUUID()}/projects/project/source/attempt-1.jpg`;
   try {
     await bucket.file(path).save('emulated-private-source', { resumable: false });
+    await bucket.file(posterPath).save('emulated-private-poster', { resumable: false });
     const source = readStorageFile(bucket, path); const closed = once(source, 'close');
     const bytes: Buffer[] = []; for await (const chunk of source) bytes.push(chunk);
     await closed; assert.equal(Buffer.concat(bytes).toString(), 'emulated-private-source');
-    const output = await createOutputStorage(app, bucket.name).read(path);
-    assert.equal(await new Response(output.body).text(), 'emulated-private-source');
-  } finally { await disposeStorageDeletions(); await bucket.file(path).delete({ ignoreNotFound: true }); await deleteApp(app); }
+    const output = await createOutputStorage(app, bucket.name).read(posterPath);
+    assert.equal(await new Response(output.body).text(), 'emulated-private-poster');
+  } finally { await disposeStorageDeletions(); await bucket.file(path).delete({ ignoreNotFound: true }); await bucket.file(posterPath).delete({ ignoreNotFound: true }); await deleteApp(app); }
 });
 
 
-test('actual asset HTTP client disconnect terminates a held SDK read before headers', { timeout: 6000 }, async context => {
+test('actual thumbnail HTTP client disconnect terminates a held SDK read before headers', { timeout: 6000 }, async context => {
   let started!: () => void, socketClosed!: () => void, streamClosed!: () => void;
   const waiting = new Promise<void>(resolve => { started = resolve; });
   const gone = new Promise<void>(resolve => { socketClosed = resolve; });
@@ -192,15 +195,43 @@ test('actual asset HTTP client disconnect terminates a held SDK read before head
   });
   const storage = createOutputStorage(f.app, f.bucket.name);
   const app = createServer(createHandler({ verifyToken: async () => ({ uid: 'alice' }), loadGrant: async () => null,
-    generation: { asset: async () => ({ id: 'asset', storagePath: 'held.mp4', contentType: 'video/mp4' }) } as unknown as Dependencies['generation'],
-    readOutputAsset: path => storage.read(path),
+    projects: { thumbnail: async () => ({ id: 'project', storagePath: 'held.jpg', contentType: 'image/jpeg' }) } as unknown as Dependencies['projects'],
+    readThumbnail: path => storage.read(path),
   }));
   await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
   try {
-    const client = get(`http://127.0.0.1:${(app.address() as AddressInfo).port}/v1/projects/project/outputs/output/assets/asset/download`, { headers: { Authorization: 'Bearer fixture' } });
+    const client = get(`http://127.0.0.1:${(app.address() as AddressInfo).port}/v1/projects/project/thumbnail`, { headers: { Authorization: 'Bearer fixture' } });
     client.on('error', () => undefined);
     await waiting; client.destroy(); await terminated; await gone; assert.equal(f.active(), 0);
   } finally { app.closeAllConnections(); await new Promise<void>(resolve => app.close(() => resolve())); await f.close(); }
+});
+
+test('createOutputStorage.signDownload requests a V4 GET signed URL with attachment disposition and rejects invalid filenames', async context => {
+  const app = initializeApp({ projectId: firebaseProject.id, credential: applicationDefault() }, `sign-download-${crypto.randomUUID()}`);
+  const calls: Array<{ name: string; options: unknown }> = [];
+  const { getStorage } = await import('firebase-admin/storage');
+  const fileProto = Object.getPrototypeOf(getStorage(app).bucket(firebaseProject.bucket).file('probe'));
+  context.mock.method(fileProto, 'getSignedUrl', async function (this: { name: string }, options: unknown) {
+    calls.push({ name: this.name, options });
+    return ['https://storage.googleapis.com/signed-fixture'];
+  });
+  try {
+    const storage = createOutputStorage(app, firebaseProject.bucket);
+    const expiresAt = Date.parse('2026-10-18T12:05:00Z');
+    const url = await storage.signDownload('accounts/alice/projects/p/outputs/o/attempt-1/clip.mp4', 'clip.mp4', 'video/mp4', expiresAt);
+    assert.equal(url, 'https://storage.googleapis.com/signed-fixture');
+    assert.deepEqual(calls, [{
+      name: 'accounts/alice/projects/p/outputs/o/attempt-1/clip.mp4',
+      options: {
+        version: 'v4',
+        action: 'read',
+        expires: expiresAt,
+        responseDisposition: 'attachment; filename="clip.mp4"',
+        responseType: 'video/mp4',
+      },
+    }]);
+    await assert.rejects(storage.signDownload('accounts/alice/clip.mp4', 'bad"name.mp4', 'video/mp4', expiresAt), TypeError);
+  } finally { await disposeStorageDeletions(); await deleteApp(app); }
 });
 
 
@@ -257,10 +288,10 @@ test('read concurrency is finite, rejects without starting a worker, and release
     assert.throws(() => readStorageFile(f.bucket, 'excess'), { code: 'storage_read_busy' }); assert.equal(f.total(), maxConcurrentStorageReads);
     const storage = createOutputStorage(f.app, f.bucket.name);
     const api = createServer(createHandler({ verifyToken: async () => ({ uid: 'alice' }), loadGrant: async () => null,
-      generation: { asset: async () => ({ id: 'asset', storagePath: 'excess.mp4', contentType: 'video/mp4' }) } as unknown as Dependencies['generation'], readOutputAsset: path => storage.read(path) }));
+      projects: { thumbnail: async () => ({ id: 'project', storagePath: 'excess.jpg', contentType: 'image/jpeg' }) } as unknown as Dependencies['projects'], readThumbnail: path => storage.read(path) }));
     await new Promise<void>(resolve => api.listen(0, '127.0.0.1', resolve));
     try {
-      const response = await fetch(`http://127.0.0.1:${(api.address() as AddressInfo).port}/v1/projects/project/outputs/output/assets/asset/download`, { headers: { Authorization: 'Bearer fixture' } });
+      const response = await fetch(`http://127.0.0.1:${(api.address() as AddressInfo).port}/v1/projects/project/thumbnail`, { headers: { Authorization: 'Bearer fixture' } });
       assert.equal(response.status, 503); assert.equal((await response.json() as any).error.code, 'service_unavailable'); assert.equal(f.total(), maxConcurrentStorageReads);
     } finally { api.closeAllConnections(); await new Promise<void>(resolve => api.close(() => resolve())); }
     // A slot wait gives up at its deadline or on abort, and leaves no abort listener behind.

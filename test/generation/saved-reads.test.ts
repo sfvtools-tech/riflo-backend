@@ -6,7 +6,6 @@ import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { deleteApp, getApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
-import { getStorage } from 'firebase-admin/storage';
 import { createFirebaseDependencies } from '../../src/firebase.js';
 import { startTrial } from '../../src/access/lifecycle.js';
 import { createHandler } from '../../src/http/app.js';
@@ -19,16 +18,20 @@ test('saved generation reads and private downloads survive absent AI configurati
 }, async () => {
   const dependencies = createFirebaseDependencies(firebaseProject.id, undefined, firebaseProject.bucket);
   assert.ok(dependencies.generation, 'saved readers must not depend on provider keys');
+  assert.ok(dependencies.signOutputAsset, 'saved asset downloads must be wired when storage is configured');
   const app = getApp('riflo-backend');
   const db = getFirestore(app);
-  const bucket = getStorage(app).bucket(firebaseProject.bucket);
   const uid = `saved-reader-${randomUUID()}`;
   const projectId = randomUUID();
   const project = db.collection('accounts').doc(uid).collection('projects').doc(projectId);
   const now = Date.now();
   const blobs = [{id:'slide',feature:'carousels',type:'image/png',extension:'png'}, {id:'clip',feature:'short_videos',type:'video/mp4',extension:'mp4'}];
-  const paths: string[] = [];
-  const server = createServer(createHandler({...dependencies, verifyToken: async token => ({uid:token}), loadGrant: async () => null}));
+  const server = createServer(createHandler({
+    ...dependencies,
+    verifyToken: async token => ({uid:token}),
+    loadGrant: async () => null,
+    signOutputAsset: async (_path, filename) => `https://signed.example.test/${filename}`,
+  }));
   try {
     await db.collection('subscriptionGrants').doc(uid).set({ ...startTrial(null, `trial-${uid}`, now - 29 * 86_400_000), retention: { version: 1, paidTenureId: null } });
     await project.set({uid,id:projectId,status:'source_expired'});
@@ -37,8 +40,6 @@ test('saved generation reads and private downloads survive absent AI configurati
     await project.collection('outputs').doc('text').set({...fields,id:'text',feature:'x_posts'});
     for (const blob of blobs) {
       const path=`accounts/${uid}/projects/${projectId}/${blob.id}.${blob.extension}`;
-      paths.push(path);
-      await bucket.file(path).save(Buffer.from(`fixture-${blob.id}`),{resumable:false,metadata:{contentType:blob.type}});
       await project.collection('outputs').doc(blob.id).set({...fields,id:blob.id,feature:blob.feature,assets:[{id:blob.id,storagePath:path,contentType:blob.type,bytes:12,width:1,height:1}]});
     }
     await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -50,7 +51,7 @@ test('saved generation reads and private downloads survive absent AI configurati
       assert.equal(response.headers.get('cache-control'),'no-store');
       const body=await response.text();
       assert.ok(!body.includes(`accounts/${uid}`),'private storage paths must remain internal');
-      if(suffix.endsWith('/download'))assert.ok(body.includes(suffix.includes('/assets/')?`fixture-${suffix.includes('/clip/')?'clip':'slide'}`:'Saved content'));
+      if(suffix.endsWith('/download'))assert.ok(body.includes(suffix.includes('/assets/')?`https://signed.example.test/${suffix.includes('/clip/')?'clip.mp4':'slide.png'}`:'Saved content'));
       const other=await request(base+suffix,'other-owner');
       assert.equal(other.status,404,suffix);
     }
@@ -63,7 +64,6 @@ test('saved generation reads and private downloads survive absent AI configurati
     assert.equal((await db.collection('generationJobs').doc(projectId).get()).exists,false);
   } finally {
     if(server.listening)await new Promise<void>(resolve=>server.close(()=>resolve()));
-    await Promise.all(paths.map(path=>bucket.file(path).delete({ignoreNotFound:true})));
     await db.recursiveDelete(db.collection('accounts').doc(uid));
     await db.collection('subscriptionGrants').doc(uid).delete();
     await db.terminate();

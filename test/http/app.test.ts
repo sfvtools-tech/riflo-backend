@@ -181,18 +181,18 @@ test('source readiness comes from the backend and does not hide existing project
   assert.equal(result.body.data.subscription.active, false);
 });
 
-test('asset download reports mid-stream errors to onError when client has not disconnected', async () => {
+test('thumbnail streaming reports mid-stream errors to onError when client has not disconnected', async () => {
   const reported: unknown[] = [];
   const streamError = new Error('storage_read_broken');
   const server = createServer(createHandler({
     verifyToken: async () => ({ uid: 'alice' }),
     loadGrant: async () => grant(),
     now: () => now,
-    generation: { asset: async () => ({ id: 'clip', storagePath: 'clip.mp4', contentType: 'video/mp4' }) } as unknown as Parameters<typeof createHandler>[0]['generation'],
-    readOutputAsset: async (_path, signal) => {
+    projects: { thumbnail: async () => ({ id: 'p', storagePath: 'poster.jpg', contentType: 'image/jpeg' }) } as unknown as Parameters<typeof createHandler>[0]['projects'],
+    readThumbnail: async (_path, signal) => {
       assert.ok(signal instanceof AbortSignal);
       return {
-        contentType: 'video/mp4',
+        contentType: 'image/jpeg',
         body: new ReadableStream<Uint8Array>({
           start(controller) { controller.enqueue(new Uint8Array([1, 2, 3])); },
           pull() { throw streamError; },
@@ -203,7 +203,7 @@ test('asset download reports mid-stream errors to onError when client has not di
   }));
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
-    const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/projects/p/outputs/o/assets/clip/download`, {
+    const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/projects/p/thumbnail`, {
       headers: { authorization: 'Bearer alice' },
     });
     assert.equal(response.status, 200);
@@ -215,22 +215,81 @@ test('asset download reports mid-stream errors to onError when client has not di
   }
 });
 
-test('asset download bounds per-account concurrency, avoids premature 200 on first-chunk errors, and releases slots', async () => {
+test('asset download signs URLs concurrently without a per-account cap and maps signer errors safely', async () => {
   const reported: unknown[] = [];
-  const pending: Array<() => void> = [];
-  let mode: 'hold' | 'not_found' | 'timeout' | 'ok' = 'hold';
+  const signError = new Error('iam signBlob denied for accounts/alice/clip.mp4');
+  let failSign = false;
+  let waiting = 0;
+  let releaseGate!: () => void;
+  const gate = new Promise<void>(resolve => { releaseGate = resolve; });
+  const nowWithMillis = now.getTime() + 789;
+  const expectedExpiresAt = Math.floor((nowWithMillis + 5 * 60 * 1000) / 1000) * 1000;
+  const server = createServer(createHandler({
+    verifyToken: async token => ({ uid: token }),
+    loadGrant: async () => grant(),
+    now: () => nowWithMillis,
+    generation: { asset: async () => ({ id: 'clip', storagePath: 'accounts/alice/clip.mp4', contentType: 'video/mp4' }) } as unknown as Parameters<typeof createHandler>[0]['generation'],
+    signOutputAsset: async (_path, filename, contentType, expiresAt) => {
+      if (failSign) throw signError;
+      assert.equal(filename, 'clip.mp4');
+      assert.equal(contentType, 'video/mp4');
+      assert.equal(expiresAt, expectedExpiresAt);
+      waiting++;
+      if (waiting === 5) releaseGate();
+      await gate;
+      return 'https://signed.example.test/clip-token';
+    },
+    onError: error => reported.push(error),
+  }));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const download = (uid: string) => fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/projects/p/outputs/o/assets/clip/download`, {
+    headers: { authorization: `Bearer ${uid}` },
+  });
+  try {
+    // All 5 concurrent requests enter signOutputAsset simultaneously, proving the old cap of 2 is gone.
+    const concurrent = await Promise.all([download('alice'), download('alice'), download('alice'), download('alice'), download('alice')]);
+    for (const response of concurrent) {
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      const body = await response.json() as any;
+      assert.deepEqual(body, { data: { url: 'https://signed.example.test/clip-token', expiresAt: new Date(expectedExpiresAt).toISOString() } });
+    }
+    failSign = true;
+    const failed = await download('alice');
+    assert.equal(failed.status, 503);
+    const failedText = await failed.text();
+    assert.equal(JSON.parse(failedText).error.code, 'service_unavailable');
+    assert.ok(!failedText.includes('accounts/alice'));
+    assert.ok(!failedText.includes('signBlob'));
+    assert.deepEqual(reported, [signError]);
+
+    const unconfigured = await request({
+      verifyToken: async () => ({ uid: 'alice' }),
+      loadGrant: async () => grant(),
+      generation: { asset: async () => ({ id: 'clip', storagePath: 'accounts/alice/clip.mp4', contentType: 'video/mp4' }) } as unknown as Parameters<typeof createHandler>[0]['generation'],
+    }, '/v1/projects/p/outputs/o/assets/clip/download', 'Bearer alice');
+    assert.equal(unconfigured.status, 503);
+    assert.equal(unconfigured.body.error.code, 'generation_not_configured');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('thumbnail download avoids premature 200 on first-chunk errors and releases slots', async () => {
+  const reported: unknown[] = [];
+  let mode: 'not_found' | 'timeout' | 'ok' = 'not_found';
   const server = createServer(createHandler({
     verifyToken: async token => ({ uid: token }),
     loadGrant: async () => grant(),
     now: () => now.getTime(),
-    generation: { asset: async () => ({ id: 'clip', storagePath: 'clip.mp4', contentType: 'video/mp4' }) } as unknown as Parameters<typeof createHandler>[0]['generation'],
-    readOutputAsset: async () => ({
-      contentType: 'video/mp4',
+    projects: { thumbnail: async () => ({ id: 'p', storagePath: 'poster.jpg', contentType: 'image/jpeg' }) } as unknown as Parameters<typeof createHandler>[0]['projects'],
+    readThumbnail: async () => ({
+      contentType: 'image/jpeg',
       body: new ReadableStream<Uint8Array>({
         async pull(controller) {
           if (mode === 'not_found') throw Object.assign(new Error('404'), { code: 404 });
           if (mode === 'timeout') throw Object.assign(new Error('storage_read_timeout'), { code: 'storage_read_timeout' });
-          if (mode === 'hold') await new Promise<void>(resolve => pending.push(resolve));
           controller.enqueue(new Uint8Array([9, 8, 7]));
           controller.close();
         },
@@ -239,34 +298,22 @@ test('asset download bounds per-account concurrency, avoids premature 200 on fir
     onError: error => reported.push(error),
   }));
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const download = (uid: string) => fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/projects/p/outputs/o/assets/clip/download`, {
+  const thumb = (uid: string) => fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/projects/p/thumbnail`, {
     headers: { authorization: `Bearer ${uid}` },
   });
   try {
-    const first = download('alice');
-    const second = download('alice');
-    while (pending.length < 2) await new Promise(resolve => setTimeout(resolve, 5));
-    const third = await download('alice');
-    assert.equal(third.status, 429);
-    assert.equal(third.headers.get('retry-after'), '5');
-    assert.equal((await third.json() as any).error.code, 'asset_download_busy');
-    while (pending.length) pending.shift()!();
-    assert.deepEqual(new Uint8Array(await (await first).arrayBuffer()), new Uint8Array([9, 8, 7]));
-    assert.deepEqual(new Uint8Array(await (await second).arrayBuffer()), new Uint8Array([9, 8, 7]));
-
-    mode = 'not_found';
-    const missing = await download('alice');
+    const missing = await thumb('alice');
     assert.equal(missing.status, 404);
-    assert.equal((await missing.json() as any).error.code, 'asset_not_found');
+    assert.equal((await missing.json() as any).error.code, 'thumbnail_not_found');
 
     mode = 'timeout';
-    const timedOut = await download('alice');
+    const timedOut = await thumb('alice');
     assert.equal(timedOut.status, 503);
     assert.equal(timedOut.headers.get('retry-after'), '5');
     assert.equal((await timedOut.json() as any).error.code, 'service_unavailable');
 
     mode = 'ok';
-    const recovered = await download('alice');
+    const recovered = await thumb('alice');
     assert.equal(recovered.status, 200);
     assert.deepEqual(new Uint8Array(await recovered.arrayBuffer()), new Uint8Array([9, 8, 7]));
     assert.equal(reported.length, 0);
@@ -320,7 +367,7 @@ test('generation defaults compute real availability and thread availability, and
   assert.equal(bug.body.error.code, 'internal_error');
 });
 
-test('protocol-relative URLs, chunked empty bodies, non-streaming SSE accept, callback cookie clearing, and shutdown asset aborts behave safely', async () => {
+test('protocol-relative URLs, chunked empty bodies, non-streaming SSE accept, callback cookie clearing, and shutdown thumbnail aborts behave safely', async () => {
   const reported: unknown[] = [];
   const shutdown = new AbortController();
   let readerCancelled = false;
@@ -337,9 +384,9 @@ test('protocol-relative URLs, chunked empty bodies, non-streaming SSE accept, ca
       status: async () => ({ configured: true, connected: false }),
       disconnect: async () => ({ configured: true, connected: false, revocation: 'not_needed' }),
     } as unknown as NonNullable<Parameters<typeof createHandler>[0]['drive']>,
-    generation: { asset: async () => ({ id: 'clip', storagePath: 'clip.mp4', contentType: 'video/mp4' }) } as unknown as Parameters<typeof createHandler>[0]['generation'],
-    readOutputAsset: async () => ({
-      contentType: 'video/mp4',
+    projects: { thumbnail: async () => ({ id: 'p', storagePath: 'poster.jpg', contentType: 'image/jpeg' }) } as unknown as Parameters<typeof createHandler>[0]['projects'],
+    readThumbnail: async () => ({
+      contentType: 'image/jpeg',
       body: new ReadableStream<Uint8Array>({
         pull() { releaseRead(); return new Promise(() => {}); },
         async cancel() { await new Promise(resolve => setTimeout(resolve, 10)); readerCancelled = true; },
@@ -385,7 +432,7 @@ test('protocol-relative URLs, chunked empty bodies, non-streaming SSE accept, ca
     assert.equal(failedCallback.status, 503);
     assert.match(String(failedCallback.setCookie), /riflo_drive_oauth=.*Max-Age=0/);
 
-    const downloadPromise = fetch(`http://127.0.0.1:${port}/v1/projects/p/outputs/o/assets/clip/download`, {
+    const downloadPromise = fetch(`http://127.0.0.1:${port}/v1/projects/p/thumbnail`, {
       headers: { authorization: 'Bearer alice' },
     });
     await reading;
